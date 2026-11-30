@@ -303,6 +303,9 @@ cp -a "$app" "$root/backup/compose" && cp -a "$root/etc/mndt/datanalysis" "$root
   || die backup "the guide's backups could not be made"
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
 own
+roles_before=absent; [ -f "$data/roles.json" ] && roles_before=$(sha256sum < "$data/roles.json")
+briefings_done() { docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); console.log(s.missions.filter(m => m.kind === "briefing" && m.status === "done").length)' 2>/dev/null || echo '?'; }
+briefings_before=$(briefings_done)
 tenant "$deploy" || die tenant "create-tenant.sh of this version failed"
 MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/model.env" || die routes "the LLM routes of this version were not written"
 fake_scaleway
@@ -354,6 +357,19 @@ MNDT_HOME=$data python3 "$app/gateway/render-connectors.py"; rendered=$?; echo "
 if [ "$(sha256sum < "$web_patch" 2>/dev/null)" != "$patch_before" ]; then echo "the renderer changed the patch: restart"; docker restart $project-workbench >/dev/null; else echo "the renderer changed nothing"; fi
 if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; fi
 
+# The space's models by role, on an instance that had none: create-tenant.sh wrote
+# the default policy (or kept the operator's, byte for byte), the workbench is
+# told where it is and reads it, and it declares what a mission may cost. Without
+# it, the first morning's briefing would be refused.
+roles_read=$(docker exec $project-workbench node -e 'const p = JSON.parse(require("fs").readFileSync(process.env.DSH_MNDT_MODEL_ROLES_FILE, "utf8")); console.log(p.missionEurMax > 0 ? "missionEurMax=" + p.missionEurMax : "no missionEurMax")' 2>&1 | tail -1)
+roles_kept=1; [ "$roles_before" = absent ] || [ "$roles_before" = "$(sha256sum < "$data/roles.json")" ] || roles_kept=0
+case "$roles_read" in
+  missionEurMax=*) roles_ok=$roles_kept ;;
+  *) roles_ok=0 ;;
+esac
+if [ "$roles_ok" = 1 ]; then echo "OK  roles-installed  before the update: ${roles_before%% *}; the workbench reads its policy: $roles_read"
+else echo "KO  roles-installed  before the update: ${roles_before%% *}, kept $roles_kept; the workbench reads « $roles_read »"; fi
+
 step "B4. both patch files, then the connectors without any model"
 checked=0
 for file in "$data/home/cordis.patch.yml" "$web_patch"; do
@@ -401,6 +417,13 @@ MNDT_REHEARSAL_CATALOG="$app/gateway/catalog.json" node "$here/drive.mjs" "$play
 # A drive that dies prints no KO for the checks it never reached: say it, or
 # the TOTAL reads ko=0 over a run cut short.
 [ "$driven" = 0 ] || echo "KO  drive-exit  drive.mjs exited $driven: the checks after its last line were not run"
+# The drive ran a briefing on the updated instance: done, under the new policy.
+briefings_after=$(briefings_done)
+if [ "$briefings_before" != '?' ] && [ "$briefings_after" != '?' ] && [ "$briefings_after" -gt "$briefings_before" ]; then
+  echo "OK  briefing-after-update  briefings done: $briefings_before before the update, $briefings_after after the drive"
+else
+  echo "KO  briefing-after-update  briefings done: $briefings_before before the update, $briefings_after after the drive"
+fi
 
 step "B6. the members' computers, new with this version (runtime $REHEARSAL_RUNTIME)"
 bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?

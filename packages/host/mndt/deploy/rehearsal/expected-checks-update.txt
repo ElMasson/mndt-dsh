@@ -70,3 +70,5 @@ viewer-team
 web-log-gone
 web-token-gone
 workbench-alive
+roles-installed
+briefing-after-update

@@ -98,6 +98,22 @@ if [ -z "$root" ] && [ "$(id -u)" != 0 ]; then
   echo "refused: run create-tenant.sh as root; nothing was written" >&2; exit 1
 fi
 
+# The space's models by role (roles.json), checked before anything is written, as
+# the workbench will read it: the tenant's own when it has one, else the default,
+# naming only the routes its model.env configures. Beside the price grid and the
+# model environment it will find (the tenant's own, or the shipped ones).
+kept_or() { if [ -f "$root$data/$1" ]; then echo "$root$data/$1"; else echo "$2"; fi; }
+roles_prices=$(kept_or prices.json "$here/llm/prices.json"); roles_env=$(kept_or model.env "$here/llm/llm.env.example")
+roles_default=''
+if [ -f "$root$data/roles.json" ]; then
+  python3 "$here/llm/check-roles.py" "$root$data/roles.json" "$roles_prices" "$roles_env" || { echo "nothing was written" >&2; exit 1; }
+else
+  roles_default=$(mktemp)
+  python3 "$here/llm/check-roles.py" --default "$here/llm/roles.json" "$roles_prices" "$roles_env" > "$roles_default" \
+    || { rm -f "$roles_default"; echo "nothing was written" >&2; exit 1; }
+  grep -q vllm-qwen "$roles_default" || echo "  no VLLM_QWEN_MODEL in model.env: the volume roles keep their agent's model (once it is set, remove $data/roles.json and run this again)"
+fi
+
 # What the computers never reach, beyond every private, local and metadata
 # address the egress proxy refuses by itself, named here all the same: this
 # instance's public address (NATed at Scaleway, so absent from `hostname -I`:
@@ -307,6 +323,10 @@ if [ ! -f "$root$data/prices.json" ] && [ -f "$here/llm/prices.json" ]; then
   cp "$here/llm/prices.json" "$root$data/prices.json"
 fi
 [ -f "$root$data/prices.json" ] || echo "  no price grid yet: copy deploy/llm/prices.json to $data/prices.json, or every agent turn is refused"
+# The space's models by role, checked above, before anything was written. Kept once written.
+if [ -n "$roles_default" ]; then
+  mv "$roles_default" "$root$data/roles.json" && chmod 644 "$root$data/roles.json"
+fi
 [ -f "$root$data/state.json" ] || printf '{\n  "version": 1,\n  "missions": [],\n  "briefs": [],\n  "memories": [],\n  "approvals": [],\n  "events": [],\n  "mandates": []\n}\n' > "$root$data/state.json"
 
 # The proxy's side, LAST, right before `up -d`: who may sign in, its
