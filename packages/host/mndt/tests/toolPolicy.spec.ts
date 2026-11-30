@@ -399,6 +399,14 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const long = fakeCtx({ outputCap: 8192, window: 1000 })
     expect(String(await run(long, 'x'.repeat(3003)))).toContain('la demande est trop longue pour le modèle')
     expect(long.seen.child).toBeUndefined()
+    // The system and the tools count too (15 000 tokens declared), for a refusal as for a failure:
+    // 1 000 tokens of prompt fit a 16 000 window, 1 001 do not.
+    const edge = (prompt: string) => run(fakeCtx({ outputCap: 8192, window: 16_000 }), prompt)
+    expect(await edge('x'.repeat(3000))).toBeUndefined()
+    expect(String(await edge('x'.repeat(3003)))).toContain('la demande est trop longue pour le modèle')
+    // A first message of 1 000 tokens, and 8 192 to write: 24 192 in all with the frame, over 24 000.
+    expect(await run(failing('SERVER', { window: 24_000 }), 'x'.repeat(3000))).not.toBeInstanceOf(RouteUnreachable)
+    expect(await run(failing('SERVER', { window: 25_000 }), 'x'.repeat(3000))).toBeInstanceOf(RouteUnreachable)
   })
 
   it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
