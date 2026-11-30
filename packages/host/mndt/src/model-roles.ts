@@ -38,6 +38,22 @@ export interface ModelRoles {
   readonly roles: Readonly<Partial<Record<StepRole, string>>>
   /** The most one mission or briefing may cost, in euros: it has no agent, so no monthly ceiling. Required to run one. */
   readonly missionEurMax?: number
+  /**
+   * By route name, what a step does while that route is marked unreachable: the
+   * name of the route it takes instead (paid, at its price), or « refuse » (no
+   * call). A route absent here is called all the same, and fails by itself.
+   */
+  readonly onUnreachable?: Readonly<Record<string, string>>
+}
+
+/** Where a step is played, once its role and its route's state are known. */
+export interface Played extends ModelRoute {
+  /** The route's name, absent for the agent's own model. */
+  readonly route?: string
+  /** The unreachable route it is the fallback of. */
+  readonly fallbackFrom?: string
+  /** Its route is marked and the policy gives no way round: no call is made. */
+  readonly unreachable?: true
 }
 
 /** No policy: every step keeps its agent's model. */
@@ -104,11 +120,30 @@ export function parseModelRoles(
     if (role === 'author' && value !== 'agent') return { ok: false, reason: 'roles.json : l’auteur garde le modèle de son agent (author: "agent")' }
     roles[role as StepRole] = value
   }
+  const rules = rest.onUnreachable === undefined ? {} : rest.onUnreachable
+  if (rules === null || typeof rules !== 'object' || Array.isArray(rules)) return { ok: false, reason: 'roles.json : onUnreachable doit être un objet' }
+  for (const [name, value] of Object.entries(rules)) {
+    if (!Object.hasOwn(routes, name)) return { ok: false, reason: `roles.json : onUnreachable nomme une route inconnue « ${name} »` }
+    if (value === 'refuse') continue
+    if (typeof value !== 'string' || !Object.hasOwn(routes, value) || value === name) {
+      return { ok: false, reason: `roles.json : onUnreachable.${name} doit être une autre route, ou « refuse »` }
+    }
+    // One step, never a chain: the route of a fallback must itself be the last.
+    if (Object.hasOwn(rules, value)) return { ok: false, reason: `roles.json : onUnreachable.${name} va vers ${value}, qui a lui-même un repli : un seul repli` }
+  }
   const bound = rest.missionEurMax
   if (bound !== undefined && (typeof bound !== 'number' || !Number.isFinite(bound) || bound <= 0 || bound > MAX_EUR_PER_COORDINATED_TURN)) {
     return { ok: false, reason: `roles.json : missionEurMax doit être un montant en euros, de 0 (exclu) à ${MAX_EUR_PER_COORDINATED_TURN}` }
   }
-  return { ok: true, policy: { routes, roles, ...(bound === undefined ? {} : { missionEurMax: bound as number }) } }
+  const onUnreachable = rules as Record<string, string>
+  return {
+    ok: true,
+    policy: {
+      routes, roles,
+      ...(Object.keys(onUnreachable).length === 0 ? {} : { onUnreachable }),
+      ...(bound === undefined ? {} : { missionEurMax: bound as number }),
+    },
+  }
 }
 
 /**
@@ -121,6 +156,25 @@ export function resolveModel(policy: ModelRoles, role: StepRole, agent: Pick<Age
   const name = policy.roles[role] ?? 'agent'
   const route = name === 'agent' ? undefined : policy.routes[name]
   return route === undefined ? { provider: agent.provider, model: agent.model } : { ...route, route: name }
+}
+
+/**
+ * @param policy - the space's policy. @param role - the step's role. @param agent - the agent that plays it.
+ * @param marked - whether a route is marked unreachable now.
+ * @returns where the step is played: its role's route; while that route is
+ * marked, the one the policy declares instead. An agent's own model is never
+ * replaced (it answers on it, or says it cannot).
+ */
+export function playedOn(
+  policy: ModelRoles, role: StepRole, agent: Pick<Agent, 'provider' | 'model'>, marked: (route: ModelRoute) => boolean,
+): Played {
+  const chosen = resolveModel(policy, role, agent)
+  if (chosen.route === undefined || !marked(chosen)) return chosen
+  const rule = policy.onUnreachable?.[chosen.route]
+  if (rule === undefined) return chosen
+  const instead = rule === 'refuse' ? undefined : policy.routes[rule]
+  if (instead === undefined || marked(instead)) return { ...chosen, unreachable: true }
+  return { ...instead, route: rule, fallbackFrom: chosen.route }
 }
 
 /**

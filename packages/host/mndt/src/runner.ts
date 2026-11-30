@@ -18,7 +18,7 @@ import { dateLine, instanceTimeZone } from './core/index.ts'
 import type { Mission, MissionResult } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
 import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
-import { eurOf, priceOf, Refusal } from './core/index.ts'
+import { eurOf, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
 import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, scopeToolPolicy } from './tool-policy.ts'
@@ -27,7 +27,7 @@ import type { ToolsRegistryLike } from './tools-ready.ts'
 import type { PolicyHostLike, ToolPolicy } from './tool-policy.ts'
 import { clearOperatorWarning, warnOperator, warnOperatorOnce } from './operator-log.ts'
 import { withoutThought } from './thought-text.ts'
-import { NO_MODEL_ROLES } from './model-roles.ts'
+import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 
 /** What the runner needs from the host. */
@@ -67,6 +67,12 @@ export interface DshRunnerOptions {
    * that says « agent », or no policy: the workstation's default model.
    */
   readonly modelRoles?: () => Promise<ModelRolesRead>
+  /** The routes' marks (WorkbenchService): read before a mission, moved by how its route answered. */
+  readonly routes?: {
+    readonly unreachable: () => Promise<ReadonlyMap<string, unknown>>
+    readonly failed: (key: string) => Promise<unknown>
+    readonly reached: (key: string) => Promise<unknown>
+  }
   /** The instance's IANA time zone, for the date line the mission's prompt opens with (default: the process's). */
   readonly timeZone?: string
   /** The clock (tests). */
@@ -263,9 +269,16 @@ export class DshMissionRunner {
     const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
     if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
     const policy = roles?.policy ?? NO_MODEL_ROLES
-    const routeName = policy.roles[mission.kind === 'briefing' ? 'briefing' : 'mission']
-    const route = routeName === undefined || routeName === 'agent' ? undefined : policy.routes[routeName]
-    const selection = route ?? (model === undefined ? undefined : model.currentSelection())
+    // A role on « agent », or no policy: the workstation's default model.
+    const fallback = model === undefined ? undefined : model.currentSelection()
+    const marks = this.#options.routes === undefined ? new Map<string, unknown>() : await this.#options.routes.unreachable()
+    const played = playedOn(policy, mission.kind === 'briefing' ? 'briefing' : 'mission', fallback ?? { provider: '', model: '' },
+      candidate => marks.has(routeKey(candidate)))
+    if (played.unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
+    const selection = played.route === undefined ? fallback : { provider: played.provider, model: played.model }
+    if (played.fallbackFrom !== undefined) {
+      warnOperatorOnce(this.#ctx, `mission-fallback-${played.fallbackFrom}`, `mndt: the route « ${played.fallbackFrom} » is unreachable: missions are played on ${routeKey(played)}, at its price`)
+    }
     // A mission has no agent, so no monthly ceiling: the policy declares what one
     // may cost, and a mission without that bound, or without a price to hold it
     // to, is not run. With no policy at all (a solo workstation), as before.
@@ -303,6 +316,8 @@ export class DshMissionRunner {
     // settled run carries no counters of its own, so they are summed here.
     const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     let overBudget = false
+    // Its route could not be reached, by the engine's own code (after its retries).
+    let routeDown = false
     const outputCap = bound === undefined || selection === undefined ? RESERVED_OUTPUT_TOKENS : await modelOutputCap(this.#ctx, selection)
     const stopAgentEnd = this.#ctx.on('workflow/agent-end', (_info, agent) => {
       if (agent.outcome === 'failed') failures.push(`agent step ${agent.seq} ended failed`)
@@ -338,6 +353,7 @@ export class DshMissionRunner {
       const reason = event.data.reason
       if (reason.kind !== 'completed') {
         failures.push(reason.kind === 'error' ? `the agent turn failed: ${reason.error.message}` : `the agent turn ended ${reason.kind}`)
+        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) routeDown = true
       }
     })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
@@ -356,12 +372,26 @@ export class DshMissionRunner {
         meta: { name: 'mndt-mission', description: `mndt mission ${mission.kind}` },
         parent: created.agent,
       })
-      const settled = await run.result.catch((error: unknown) => {
+      const settled = await run.result.catch(async (error: unknown) => {
+        if (routeDown && selection !== undefined) {
+          await this.#options.routes?.failed(routeKey(selection))
+          warnOperator(this.#ctx, `mndt: mission ${mission.id}: ${failures.join('; ')}`)
+          throw new Refusal(ROUTE_UNREACHABLE)
+        }
         // Stopped at its bound: the disposal made it fail.
         if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
         throw error
       })
       if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
+      if (selection !== undefined) {
+        if (routeDown) await this.#options.routes?.failed(routeKey(selection))
+        else if (failures.length === 0) await this.#options.routes?.reached(routeKey(selection))
+      }
+      if (routeDown) {
+        // The engine's words (an address) to the operator's log; the mission says the route does not answer.
+        warnOperator(this.#ctx, `mndt: mission ${mission.id}: ${failures.join('; ')}`)
+        throw new Refusal(ROUTE_UNREACHABLE)
+      }
       if (failures.length > 0) throw new Error(failures.join('; '))
       const text = textOf(settled)
       if (text.trim() === '') {
@@ -375,6 +405,8 @@ export class DshMissionRunner {
       return {
         title: titleOf(mission, text), markdown: text, sources: [], ...(tokens === undefined ? {} : { tokens }),
         ...(tokens === undefined || price === undefined ? {} : { eur: eurOf(tokens, price) }),
+        ...(selection === undefined ? {} : { model: routeKey(selection) }),
+        ...(played.fallbackFrom === undefined ? {} : { fallbackFrom: played.fallbackFrom }),
         ...(mission.kind === 'briefing' && !facts ? { toolsUnavailable: ['workbench_facts'] } : {}),
       }
     } finally {

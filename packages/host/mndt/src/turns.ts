@@ -13,8 +13,8 @@ import { randomUUID } from 'node:crypto'
 import { takeToolRefusals } from './machine-tools.ts'
 import { reservedFor, reserveSpend, TURN_RESERVE_EUR } from './spend-reservations.ts'
 import { join } from 'node:path'
-import { NO_MODEL_ROLES, resolveModel, stepRole } from './model-roles.ts'
-import type { ModelRolesRead } from './model-roles.ts'
+import { NO_MODEL_ROLES, playedOn, resolveModel, stepRole } from './model-roles.ts'
+import type { ModelRolesRead, ModelRoute } from './model-roles.ts'
 import type {
   Agent,
   Channel,
@@ -58,6 +58,8 @@ import {
   turnServers,
   verifierPrompt,
   Refusal,
+  ROUTE_UNREACHABLE,
+  routeKey,
 } from './core/index.ts'
 import type { MessageNotice, TurnFailureKind } from './core/index.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
@@ -92,9 +94,26 @@ type StepTools = 'all' | 'none' | 'no-cards'
  */
 type StepCall = ((
   who: Agent, suffix: string, text: string, tools?: StepTools, budgetEur?: number,
-) => Promise<{ output: TurnOutput; eur: number | undefined; model: string }>) & {
+) => Promise<Answered>) & {
   /** @returns the agent as the step with this suffix plays it: its role's model. */
-  readonly played: (who: Agent, suffix: string) => Agent
+  readonly played: (who: Agent, suffix: string) => Player
+}
+
+/** An agent as a step plays it, on the model its role takes (model-roles.ts). */
+type Player = Agent & { readonly fallbackFrom?: string; readonly unreachable?: true }
+
+/** What one step's call gave. */
+interface Answered {
+  readonly output: TurnOutput
+  readonly eur: number | undefined
+  readonly model: string
+  /** The unreachable route it was the fallback of. */
+  readonly fallbackFrom?: string
+}
+
+/** @param answered - a step's call. @returns the fields its record carries of where it was played. */
+function playedFields(answered: Answered): { readonly model: string; readonly fallbackFrom?: string } {
+  return { model: answered.model, ...(answered.fallbackFrom === undefined ? {} : { fallbackFrom: answered.fallbackFrom }) }
 }
 
 /** What a worker of « en parallèle puis synthèse » is told of its role. */
@@ -227,6 +246,30 @@ export class TurnScheduler {
   readonly #options: TurnSchedulerOptions
   /** The operator's log: where the engine's or a provider's own words go, never served. */
   readonly #log = (line: string): void => { this.#options.warn?.(line) }
+
+  /** The mark (its first moment) whose fallback was last said to the operator, by route: once per mark. */
+  readonly #saidFallback = new Map<string, string>()
+
+  /** Say to the operator, once per mark, that a route's steps go to its fallback, paid. */
+  #sayFallback(name: string, from: ModelRoute, to: ModelRoute, marks: ReadonlyMap<string, { readonly since: string }>): void {
+    const since = marks.get(routeKey(from))?.since ?? ''
+    if (this.#saidFallback.get(name) === since) return
+    this.#saidFallback.set(name, since)
+    this.#log(`mndt: the route « ${name} » (${routeKey(from)}) is unreachable since ${since}: its steps are played on ${routeKey(to)}, at its price`)
+  }
+
+  /** @returns the agents whose advice could not be played now (the « peer » role's route marked, with no way round). */
+  async unreachablePeers(): Promise<readonly string[]> {
+    const marks = await this.#options.service.unreachableRoutes()
+    if (marks.size === 0) return []
+    const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
+    const policy = roles?.ok === true ? roles.policy : NO_MODEL_ROLES
+    const cut = (agent: Agent): boolean => {
+      const on = playedOn(policy, 'peer', agent, route => marks.has(routeKey(route)))
+      return on.unreachable === true || marks.has(routeKey(on))
+    }
+    return (await this.#options.service.listAgents(true)).filter(cut).map(agent => agent.id)
+  }
   #queue: Promise<unknown> = Promise.resolve()
   readonly #pending = new Set<Promise<unknown>>()
   readonly #running = new Map<string, Running>()
@@ -369,7 +412,7 @@ export class TurnScheduler {
       const worker = agents.find(candidate =>
         candidate.id === workerId && candidate.retiredAt === undefined && channel.agents.includes(candidate.id))
       const name = worker === undefined ? workerId : `@${worker.handle}`
-      const prompt = worker === undefined ? '' : `${turnPrompt(worker, channel, history, message, agents, await service.promptMarkOf(channel.id), await this.#skillsFor(worker))}\n\n${WORKER_FRAME}`
+      const prompt = worker === undefined ? '' : `${turnPrompt(worker, channel, history, message, agents, await service.promptMarkOf(channel.id), await this.#skillsFor(worker), await this.unreachablePeers())}\n\n${WORKER_FRAME}`
       const why = worker === undefined
         ? 'n’est plus un agent actif de ce canal'
         : ceilingRefusal(call.played(worker, `w${index + 1}`), prices, spentThisMonth((await service.snapshot()).messages ?? [], worker.id, new Date().toISOString()))
@@ -383,7 +426,7 @@ export class TurnScheduler {
         const answered = await call(worker, `w${index + 1}`, prompt, 'no-cards', bound - spent())
         const text = answered.output.text.trim()
         steps.push({
-          role: 'worker', agentId: worker.id, model: answered.model,
+          role: 'worker', agentId: worker.id, ...playedFields(answered),
           ...(answered.output.tokens === undefined ? {} : { tokens: answered.output.tokens }),
           ...(answered.eur === undefined ? {} : { eur: answered.eur }),
           ...(text === '' ? { verdict: 'skipped' as const, notes: ['aucun texte'] } : { text: answered.output.text }),
@@ -426,7 +469,7 @@ export class TurnScheduler {
     try {
       const synthesis = await call(synthesizer, 's', prompt, 'none', bound - spent())
       steps.push({
-        role: 'synthesis', agentId: synthesizer.id, model: synthesis.model,
+        role: 'synthesis', agentId: synthesizer.id, ...playedFields(synthesis),
         ...(synthesis.output.tokens === undefined ? {} : { tokens: synthesis.output.tokens }),
         ...(synthesis.eur === undefined ? {} : { eur: synthesis.eur }),
       })
@@ -934,6 +977,9 @@ export class TurnScheduler {
       const tokens = sumTokens(live)
       return { steps: [...live], ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
     }
+    // The routes a step found unreachable and left for their fallback.
+    const fell = new Set<string>()
+    const fellSoFar = (): Partial<Pick<Turn, 'fallbackFrom'>> => (fell.size === 0 ? {} : { fallbackFrom: [...fell] })
     /** @returns the tools refused during the turn (taken once: the turn settles once). */
     const refusedSoFar = (): Partial<Pick<Turn, 'toolRefusals'>> => {
       const refused = takeToolRefusals(turn.id)
@@ -948,6 +994,7 @@ export class TurnScheduler {
         finishedAt: new Date().toISOString(),
         ...spentSoFar(),
         ...refusedSoFar(),
+        ...fellSoFar(),
       })
     }
     const before = await this.#stale(messageId, turn.agentId)
@@ -1007,7 +1054,8 @@ export class TurnScheduler {
       const agents = await service.listAgents(true)
       // The channel's stable mark (never served): the turns keep one prefix, the blocks stay closed.
       const channelMark = await service.promptMarkOf(channel.id)
-      const prompt = turnPrompt(agent, channel, history, message, agents, channelMark, await this.#skillsFor(agent))
+      const cut = await this.unreachablePeers()
+      const prompt = turnPrompt(agent, channel, history, message, agents, channelMark, await this.#skillsFor(agent), cut)
       // The space's models by role, read now: a policy that does not read refuses the turn, said.
       const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
       if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
@@ -1024,11 +1072,17 @@ export class TurnScheduler {
       // identity. same-model holds after resolution: a verifier that would play on
       // the author's model keeps its own agent's (refused at its setting if that one
       // is the same too).
-      const played = (who: Agent, suffix: string): Agent => {
+      let marks = await service.unreachableRoutes()
+      const marked = (route: ModelRoute): boolean => marks.has(routeKey(route))
+      const played = (who: Agent, suffix: string): Player => {
         const role = stepRole(suffix)
-        let chosen = resolveModel(policy, role, who)
+        let chosen = playedOn(policy, role, who, marked)
         if (role === 'verifier' && chosen.provider === agent.provider && chosen.model === agent.model) chosen = { provider: who.provider, model: who.model }
-        return { ...who, provider: chosen.provider, model: chosen.model }
+        return {
+          ...who, provider: chosen.provider, model: chosen.model,
+          ...(chosen.fallbackFrom === undefined ? {} : { fallbackFrom: chosen.fallbackFrom }),
+          ...(chosen.unreachable === undefined ? {} : { unreachable: chosen.unreachable }),
+        }
       }
       const call: StepCall = Object.assign(async (
         who: Agent,
@@ -1036,12 +1090,19 @@ export class TurnScheduler {
         text: string,
         tools: StepTools = 'all',
         budgetEur?: number,
-      ): Promise<{ output: TurnOutput; eur: number | undefined; model: string }> => {
+      ): Promise<Answered> => {
         if (controller.signal.aborted) throw new Error('turn stopped')
-        const player = played(who, suffix)
+        marks = await service.unreachableRoutes()
+        const { fallbackFrom, unreachable, ...player } = played(who, suffix)
+        // Its route is marked and the policy declares no way round: no call, nothing paid.
+        if (unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
+        if (fallbackFrom !== undefined) {
+          fell.add(fallbackFrom)
+          this.#sayFallback(fallbackFrom, resolveModel(policy, stepRole(suffix), who), player, marks)
+        }
         const price = priceOf(prices, player)
-        // Its model route answered, or could not be reached: the agent's mark
-        // (Agent.routeUnreachable) follows its last attempt, whatever role it played.
+        // Its route answered, or could not be reached: the route's mark follows its
+        // last call, whichever agent played it and in whatever role.
         const output = await engine.run({
           turnId: suffix === '' ? turn.id : `${turn.id}-${suffix}`,
           runId: turn.id,
@@ -1059,11 +1120,16 @@ export class TurnScheduler {
           ...(budgetEur === undefined || price === undefined ? {} : { budget: { eur: budgetEur, price } }),
           signal: controller.signal,
         }).catch(async (error: unknown) => {
-          if (error instanceof RouteUnreachable) await service.noteRouteFailure(who.id)
+          if (error instanceof RouteUnreachable) await service.noteRouteFailure(routeKey(player))
           throw error
         })
-        await service.clearRouteUnreachable(who.id)
-        return { output, eur: output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price), model: `${player.provider}/${player.model}` }
+        await service.clearRouteUnreachable(routeKey(player))
+        return {
+          output,
+          eur: output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price),
+          model: `${player.provider}/${player.model}`,
+          ...(fallbackFrom === undefined ? {} : { fallbackFrom }),
+        }
       }, { played })
       // « En parallèle puis synthèse »: a turn of the channel's synthesizer has each
       // worker answer on its own (its own connectors, its own ceiling), then the
@@ -1133,6 +1199,10 @@ export class TurnScheduler {
         if (verifier === undefined) {
           notice = 'unverified-no-verifier'
           steps.push({ role: 'verifier', agentId: coordination.verifierId, verdict: 'skipped', notes: ['le vérificateur n’est plus un agent actif de ce canal'] })
+        } else if (checker?.unreachable === true) {
+          // The draft is not lost for a verifier that cannot be played.
+          notice = 'unverified-route-unreachable'
+          steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [ROUTE_UNREACHABLE] })
         } else if (sameModel) {
           notice = 'unverified-same-model'
           steps.push({ role: 'verifier', agentId: verifier.id, model: `${checker.provider}/${checker.model}`, verdict: 'skipped', reasonKind: 'same-model', notes: ['même modèle'] })
@@ -1146,7 +1216,7 @@ export class TurnScheduler {
           const verdict = parseVerdict(checked.output.text)
           if (verdict.kind === 'unreadable') notice = 'unverified-unreadable'
           steps.push({
-            role: 'verifier', agentId: verifier.id, model: checked.model, verdict: verdict.kind,
+            role: 'verifier', agentId: verifier.id, ...playedFields(checked), verdict: verdict.kind,
             ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),
             ...(checked.output.tokens === undefined ? {} : { tokens: checked.output.tokens }),
             ...(checked.eur === undefined ? {} : { eur: checked.eur }),
@@ -1171,7 +1241,7 @@ export class TurnScheduler {
             const unchanged = revisedText === first.output.text.trim()
             const replaced = revisedText !== '' && !unchanged
             steps.push({
-              role: 'revision', agentId: agent.id, model: revised.model, replaced,
+              role: 'revision', agentId: agent.id, ...playedFields(revised), replaced,
               ...(replaced ? {} : { notes: [revisedText === '' ? 'correction vide, brouillon publié' : 'correction identique au brouillon'] }),
               ...(revised.output.tokens === undefined ? {} : { tokens: revised.output.tokens }),
               ...(revised.eur === undefined ? {} : { eur: revised.eur }),
@@ -1212,6 +1282,7 @@ export class TurnScheduler {
         ...(first.model === undefined ? {} : { model: first.model }),
         ...(first.output.toolsUnavailable === undefined ? {} : { toolsUnavailable: first.output.toolsUnavailable }),
         ...refusedSoFar(),
+        ...fellSoFar(),
       })
     } catch (error) {
       const after = await this.#stale(messageId, turn.agentId)
@@ -1229,6 +1300,7 @@ export class TurnScheduler {
         finishedAt: new Date().toISOString(),
         ...spentSoFar(),
         ...refusedSoFar(),
+        ...fellSoFar(),
       })
     } finally {
       release()

@@ -38,7 +38,7 @@ import type { GrantSource } from './policy.ts'
 import { mandateState, missionRefusal } from './mandates.ts'
 import type { PageState } from './types.ts'
 import type { TurnScheduler } from './turns.ts'
-import { spentThisMonth, unattributedCouncilEur } from './core/index.ts'
+import { routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
 import type { Channel } from './core/index.ts'
 
 /** One request as the handler sees it. */
@@ -483,11 +483,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const now = new Date().toISOString()
         const messages = (await service.snapshot()).messages ?? []
         const agents = await service.listAgents()
+        const marks = await service.unreachableRoutes()
         return respond(200, {
-          // The route's mark, only while it lasts (the screen says « route du modèle injoignable »).
-          agents: agents.map(({ routeUnreachable, routeFailedAt: _pending, ...agent }) => ({
+          // Its own model's route's mark, only while it lasts (the screen says « route du modèle injoignable »).
+          agents: agents.map(({ routeUnreachable: _stored, routeFailedAt: _pending, ...agent }) => ({
             ...agent,
-            ...(routeUnreachable !== undefined && routeUnreachable.until > now ? { routeUnreachable } : {}),
+            ...(marks.has(routeKey(agent)) ? { routeUnreachable: marks.get(routeKey(agent)) } : {}),
             eurThisMonth: spentThisMonth(messages, agent.id, now, true),
           })),
           // Councils closed without naming their members: one sum for the space, never per agent.
@@ -1149,7 +1150,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const help = await service.askPeers(turn.messageId, turn.turnId, turn.agent.id, {
             task: said('task'), tried: said('tried'), blocker: said('blocker'), options: list('options'),
             need: need === 'fact' || need === 'opinion' || need === 'check' || need === 'choice' ? need : ('' as never),
-          }, list('peers'))
+          }, list('peers'), await options.turns?.unreachablePeers() ?? [])
           return respond(201, { help: { state: help.state, peers: help.peerIds.length, capEur: help.capEur } })
         } catch (error) {
           if (error instanceof HelpRefusal) return respond(error.code === 'not-running' ? 400 : 409, { error: failure(error, 'refused', 'a help failed'), code: error.code })
