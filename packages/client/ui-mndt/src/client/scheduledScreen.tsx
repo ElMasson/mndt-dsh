@@ -7,10 +7,12 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import type { ChatAgent } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { AutomationRow, MissionRow, MndtFace } from './face.ts'
 import { when } from './format.ts'
-import { cadenceWords, runTime } from './schedule.tsx'
+import { ScheduleList, cadenceWords, runTime } from './schedule.tsx'
+import type { ScheduleFace, ScheduleRow } from './schedule.tsx'
 
 const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/u
 
@@ -62,10 +64,13 @@ export function ScheduledScreen(props: {
   /** Read the page state again after a mission gesture. */
   readonly onMissionsChanged?: (() => void) | undefined
   readonly onLane: () => void
+  /** The tasks of the owner's lane (the migrated briefing among them), when the page knows it. */
+  readonly tasks?: { readonly face: ScheduleFace; readonly channelId: string; readonly agents: readonly ChatAgent[] } | undefined
   readonly title: string
   readonly t: ChatTranslate
 }): ReactNode {
   const { api, t } = props
+  const [tasks, setTasks] = useState<readonly ScheduleRow[]>([])
   const [rows, setRows] = useState<readonly AutomationRow[] | undefined>(undefined)
   const [zone, setZone] = useState<string | undefined>(undefined)
   // How long the scheduler has been silent, on the server's clock alone; undefined when unknown.
@@ -146,6 +151,9 @@ export function ScheduledScreen(props: {
       setSaid({ id: row.id, error: t('scheduledToggleRefused') })
     }
   })
+  // The briefing is one task once migrated: never two lines of it, whatever is served during the change.
+  const briefed = tasks.some(task => task.briefing)
+  const shown = rows?.filter(row => !(briefed && row.id === 'auto_briefing'))
   return (
     <section className="mw-screen" data-testid="team-scheduled">
       <h1 className="mw-title">{props.title}</h1>
@@ -157,10 +165,10 @@ export function ScheduledScreen(props: {
         </p>
       )}
       {rows === undefined && !failed ? <p className="mw-empty">{t('scheduledLoading')}</p> : undefined}
-      {rows !== undefined && rows.length === 0 ? <div className="mw-empty-state"><p>{t('scheduledNone')}</p></div> : undefined}
-      {rows === undefined || rows.length === 0 ? undefined : (
+      {shown !== undefined && shown.length === 0 && tasks.length === 0 ? <div className="mw-empty-state"><p>{t('scheduledNone')}</p></div> : undefined}
+      {shown === undefined || shown.length === 0 ? undefined : (
         <div className="mw-card">
-          {rows.map(row => (
+          {shown.map(row => (
             <div key={row.id} className="mw-ctx-row" data-testid="scheduled-row" data-enabled={row.enabled ? 'true' : 'false'}>
               <p className="mw-ctx-small">
                 <span className="mw-ctx-strong">{row.name}</span>
@@ -217,6 +225,15 @@ export function ScheduledScreen(props: {
             </div>
           ))}
         </div>
+      )}
+      {props.tasks === undefined ? undefined : (
+        <ScheduleList
+          face={props.tasks.face}
+          query={{ channelId: props.tasks.channelId }}
+          agents={props.tasks.agents}
+          onRows={setTasks}
+          t={t}
+        />
       )}
       {props.missions === undefined || props.missions.length === 0 ? undefined : (
         <RecentRuns missions={props.missions} api={api} onChanged={props.onMissionsChanged} t={t} />

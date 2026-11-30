@@ -263,6 +263,8 @@ export interface ChatFace {
   pauseSchedule?(id: string): Promise<void>
   resumeSchedule?(id: string): Promise<void>
   deleteSchedule?(id: string): Promise<void>
+  /** Run a task now (`POST /schedules/:id/run`, 202): its result is published in its destination. */
+  runSchedule?(id: string): Promise<void>
   /**
    * The person's own computer (« Mon ordinateur », #163): its state as served (`GET /me/machine`),
    * read row by row by the page; start and stop it; the owner's list of who has one on

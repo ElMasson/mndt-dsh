@@ -562,6 +562,12 @@ export const chatEn = {
   stepFallback: 'fallback of {route}',
   missionReasonRoute: 'the model\'s route does not answer',
   endRoute: 'the model\'s route does not answer',
+  scheduleStarted: 'Started: its result will arrive in its destination.',
+  scheduleAlreadyRunning: 'This task is already running.',
+  scheduleCeiling: 'Its agent\'s ceiling does not allow it, or its model has no price.',
+  scheduleNoAgent: 'Its agent is no longer there.',
+  scheduleNoRequester: 'Whoever asked for it no longer has access.',
+  scheduleLaunchedBy: 'run by {name}',
 } as const
 
 /** One copy key. */
@@ -1124,6 +1130,12 @@ export const chatFr: Record<ChatKey, string> = {
   stepFallback: 'repli de {route}',
   missionReasonRoute: 'la route du modèle ne répond pas',
   endRoute: 'la route du modèle ne répond pas',
+  scheduleStarted: 'Lancée : son résultat arrivera dans sa destination.',
+  scheduleAlreadyRunning: 'Cette tâche est déjà en cours.',
+  scheduleCeiling: 'Le plafond de son agent ne le permet pas, ou son modèle n\'a pas de tarif.',
+  scheduleNoAgent: 'Son agent n\'est plus là.',
+  scheduleNoRequester: 'Son demandeur n\'y a plus accès.',
+  scheduleLaunchedBy: 'lancée par {name}',
 }
 
 /** The same slot, mirrored: the registry requires zh. */

@@ -150,6 +150,7 @@ export function createHttpChat(
     },
     pauseSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/pause`, {}) },
     resumeSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/resume`, {}) },
+    runSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/run`, {}) },
     deleteSchedule: async (scheduleId) => { await remove<Record<string, unknown>>(`/schedules/${id(scheduleId)}`) },
     deleteSkill: async (slug) => { await post<Record<string, unknown>>(`/skills/${id(slug)}/delete`, {}) },
     mounted: async () => {

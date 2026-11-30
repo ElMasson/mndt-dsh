@@ -913,6 +913,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // On a phone the rail is hidden: one switcher reaches the team channels (the lane first) and the
   // legacy ones, whichever view is open.
   const switched = view === 'chat' && chatId !== undefined ? `chat:${chatId}` : `legacy:${channelId}`
+  const laneOfOwner = chatChannels?.find(c => c.kind === 'solo')
   const mobileSwitcher = team !== undefined ? undefined : (
     <div className="mndt-mobile-bar" data-testid="mobile-switcher">
       <select
@@ -2000,10 +2001,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               api={api}
               missions={state.missions}
               onMissionsChanged={() => { void load() }}
+              tasks={laneOfOwner === undefined || chat === undefined
+                ? undefined
+                : { face: chat, channelId: laneOfOwner.id, agents: chatAgents }}
               title={t('shell.scheduled')}
               onLane={() => {
-                const lane = chatChannels?.find(c => c.kind === 'solo')
-                if (lane !== undefined) setChatId(lane.id)
+                if (laneOfOwner !== undefined) setChatId(laneOfOwner.id)
                 setView('chat')
               }}
               t={tc}

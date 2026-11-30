@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ChatRefusal } from '../src/client/chat.ts'
+import type { ChatMessage } from '../src/client/chat.ts'
+import { chatFrench } from '../src/client/chatLocales.ts'
+import { createMockChat } from '../src/client/mockChat.ts'
+import { ScheduleList } from '../src/client/schedule.tsx'
+import type { ScheduleFace } from '../src/client/schedule.tsx'
+import { ScheduledScreen } from '../src/client/scheduledScreen.tsx'
+import { WebMessage } from '../src/client/TeamFeed.tsx'
+
+afterEach(() => { cleanup(); vi.useRealTimers() })
+
+const you = 'stephane@datanalysis.re'
+const at = '2026-11-30T08:00:00.000Z'
+const task = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: 'sch_1', title: 'Briefing du matin', agentId: 'agt_1', state: 'active', nextRuns: [], destination: { kind: 'lane', member: you },
+  can: { pause: false, resume: false, delete: false, run: true }, ...over,
+})
+const faceOf = (...rows: readonly Record<string, unknown>[]): ScheduleFace => ({
+  schedules: async () => rows, runSchedule: vi.fn(async () => undefined),
+})
+const draw = async (face: ScheduleFace): Promise<void> => {
+  cleanup()
+  render(<ScheduleList face={face} query={{ channelId: 'chn_1' }} agents={[]} t={chatFrench} />)
+  await screen.findByTestId('schedule-row')
+}
+const button = (): HTMLElement | null => screen.queryByRole('button', { name: 'Lancer maintenant' })
+const click = (): void => { const b = button(); if (b !== null) fireEvent.click(b) }
+
+describe('run a task now', () => {
+  it('one click, then « en cours » and no second run offered', async () => {
+    const chat = createMockChat({ you, agents: [], channels: [], schedules: [task()] }, () => Date.parse(at))
+    const face: ScheduleFace = { schedules: async () => [...await chat.schedules({ agentId: 'agt_1' })], runSchedule: id => chat.runSchedule(id) }
+    await draw(face)
+    click()
+    expect(await screen.findByTestId('schedule-running')).toBeTruthy()
+    expect(screen.getByTestId('schedule-started').textContent).toBe('Lancée : son résultat arrivera dans sa destination.')
+    expect(button()).toBeNull()
+  })
+
+  it('offered only when the host says so in so many words, on a paused task too', async () => {
+    for (const can of [undefined, {}, { run: 'yes' }, { run: false }, { pause: true, resume: true }]) {
+      await draw(faceOf(task({ can })))
+      expect(button()).toBeNull()
+    }
+    await draw(faceOf(task({ state: 'paused' })))
+    expect(button()).toBeTruthy()
+    await draw({ schedules: async () => [task()] })
+    expect(button()).toBeNull()
+  })
+
+  it('two quick clicks start one run', async () => {
+    const face = faceOf(task())
+    await draw(face)
+    click()
+    click()
+    await waitFor(() => { expect(screen.getByTestId('schedule-started')).toBeTruthy() })
+    expect(face.runSchedule).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refusal is said by its code, kept after the list is read again, never the served text', async () => {
+    for (const [code, status, said] of [
+      ['schedule-running', 409, 'Cette tâche est déjà en cours.'],
+      ['ceiling-reached', 409, 'Le plafond de son agent ne le permet pas, ou son modèle n\'a pas de tarif.'],
+      ['agent-retired', 409, 'Son agent n\'est plus là.'], ['agent-left', 409, 'Son agent n\'est plus là.'],
+      ['requester-left', 409, 'Son demandeur n\'y a plus accès.'], ['not-allowed', 403, 'Vous ne pouvez pas faire cela sur cette tâche.'],
+      ['constructor', 409, 'Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.'],
+      [undefined, 404, 'Cette tâche n\'existe plus.'],
+    ] as const) {
+      await draw({ schedules: async () => [task()], runSchedule: async () => { throw new ChatRefusal('sk-live 10.0.0.4', status, code) } })
+      click()
+      expect((await screen.findByRole('alert')).textContent).toBe(said)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(screen.getByRole('alert').textContent).toBe(said)
+      expect(screen.queryByTestId('schedule-started')).toBeNull()
+    }
+  })
+
+  it('read again only while it runs', async () => {
+    let running = true
+    const schedules = vi.fn(async () => [task({ running })])
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await draw({ schedules })
+    running = false
+    await vi.advanceTimersByTimeAsync(5100)
+    await waitFor(() => { expect(screen.queryByTestId('schedule-running')).toBeNull() })
+    const reads = schedules.mock.calls.length
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(schedules.mock.calls.length).toBe(reads)
+  })
+})
+
+describe('Tâches planifiées, the briefing migrated', () => {
+  const row = (id: string, name: string): Record<string, unknown> => ({ id, name, at: '07:30', enabled: true })
+  const screenOf = async (tasks: readonly Record<string, unknown>[]): Promise<void> => {
+    cleanup()
+    const api = { automations: async () => ({ items: [row('auto_briefing', 'Briefing'), row('auto_x', 'Autre')] }) }
+    const face = faceOf(...tasks)
+    render((
+      <ScheduledScreen
+        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} tasks={{ face, channelId: 'chn_1', agents: [] }}
+      />
+    ))
+    await screen.findAllByTestId('scheduled-row')
+  }
+  it('one line only: the task replaces the former automation, the others stay', async () => {
+    await screenOf([task({ kind: 'briefing' })])
+    await waitFor(() => { expect(screen.getAllByTestId('scheduled-row')).toHaveLength(1) })
+    expect(screen.getByTestId('scheduled-row').textContent).toContain('Autre')
+    expect(screen.getByTestId('schedule-row').textContent).toContain('Briefing du matin')
+  })
+  it('a task that is not the briefing hides nothing', async () => {
+    await screenOf([task({ kind: 'custom' })])
+    await screen.findByTestId('schedule-row')
+    expect(screen.getAllByTestId('scheduled-row')).toHaveLength(2)
+  })
+})
+
+describe('who ran it', () => {
+  it('said on the published result, by name; nothing for a run of its cadence or another shape', () => {
+    const said = (mission: Record<string, unknown>): string | null | undefined => {
+      cleanup()
+      const m = {
+        id: 'm', channelId: 'c', author: { kind: 'system' }, text: 'x', mentions: [], createdAt: at, updatedAt: at,
+        mission: { id: 'r', kind: 'scheduled', title: 'x', status: 'done', ...mission },
+      } as unknown as ChatMessage
+      render(<WebMessage message={m} header agents={new Map()} cards={[]} canDecide onDecide={vi.fn()} names={{ [you]: 'Stéphane' }} t={chatFrench} />)
+      return screen.queryByTestId('mission-launched-by')?.textContent
+    }
+    expect(said({ launchedBy: you })).toBe('lancée par Stéphane')
+    for (const odd of [undefined, 7, '', 'the model says so', {}]) expect(said({ launchedBy: odd })).toBeUndefined()
+  })
+})
