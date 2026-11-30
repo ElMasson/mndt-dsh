@@ -7,6 +7,8 @@
  * whether a turn runs or is refused, what it cost. A message never decides anything; a card is
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
+import { noticeWords, noticedBy } from './notice.ts'
+import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
 import { helpOf } from './help.tsx'
@@ -301,6 +303,8 @@ function MessageView(props: {
       ) : (
         <p className="mndt-message-text">{m.text}</p>
       )}
+      {/* Never an answer that looks verified when the host says it is not (#178 took it out of the text). */}
+      {noticeWords(m, t) === undefined ? undefined : <p className="mndt-hint" role="note" data-testid="answer-notice">{noticeWords(m, t)}</p>}
       {(m.turns ?? []).map(turn => (
         <TurnLine key={turn.id} turn={turn} agent={agents.get(turn.agentId)} openTrace={props.openTrace} t={t} />
       ))}
@@ -499,6 +503,7 @@ export function ChannelThread(props: {
               <WebMessage
                 message={m}
                 staleAfterFailure={turnFailedFor(m, thread)}
+                noticed={noticedBy(m, thread, t)}
                 header={place.header}
                 agents={byAgent}
                 cards={cardsOf(m.id)}
@@ -771,7 +776,8 @@ function Composer(props: {
           className="mndt-mention"
           onMouseDown={(event) => { event.preventDefault(); pick(a.handle) }}
         >
-          <b>@{a.handle}</b> <span className="mndt-hint">{a.name}</span>
+          <b>@{a.handle}</b>{' '}
+          <span className="mndt-hint">{a.name}{routeDown(a) ? ` · ${t('agentRouteDown')}` : ''}</span>
         </li>
       ))}
     </ul>
