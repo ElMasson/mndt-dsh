@@ -348,9 +348,9 @@ export function originOf(card: ThreadCard): 'lane' | 'channel' | undefined {
 }
 
 /** A failed mission's own categories, in its words; a turn's categories (a scheduled run) after them. */
-const REASON_WORDS: ReadonlyMap<string, 'missionReasonNoAnswer' | 'missionReasonCut' | 'missionReasonCancelled' | 'missionReasonTools' | 'missionReasonFailed'> = new Map([
+const REASON_WORDS: ReadonlyMap<string, 'missionReasonNoAnswer' | 'missionReasonCut' | 'missionReasonCancelled' | 'missionReasonTools' | 'missionReasonFailed' | 'missionReasonBudget'> = new Map([
   ['no-answer', 'missionReasonNoAnswer'], ['cut', 'missionReasonCut'], ['cancelled', 'missionReasonCancelled'],
-  ['tools', 'missionReasonTools'], ['failed', 'missionReasonFailed'],
+  ['tools', 'missionReasonTools'], ['failed', 'missionReasonFailed'], ['budget', 'missionReasonBudget'],
 ] as const)
 
 /** @param kind - a served category. @param t - the copy. @returns its words; an unknown one, the generic failure. */
