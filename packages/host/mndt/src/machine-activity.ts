@@ -3,14 +3,18 @@
  * as each action answers and taken once when the turn settles, as the refused
  * tools are (machine-tools.ts). The capture is the last one only, by sobriety.
  */
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { join } from 'node:path'
-import type { MachineActivityEntry } from './core/index.ts'
+import type { MachineActivityEntry, WorkbenchService } from './core/index.ts'
+import { errorShape } from './operator-log.ts'
 
 /** The entries a turn keeps, the last ones. */
 export const MAX_MACHINE_ACTIVITY = 20
-/** The longest command kept on an entry. */
-export const MAX_ACTIVITY_COMMAND = 200
+/** A command's first word, when it is a plain program name: an assignment, a path or anything else is not kept. */
+const PROGRAM = /^[A-Za-z][A-Za-z0-9._+-]{0,23}$/
+/** A capture over this is not kept. */
+export const MAX_CAPTURE_BYTES = 8 * 1024 * 1024
 /** A run that never settles (a crash) must not grow the map without end. */
 const MAX_RUNS_NOTED = 200
 /**
@@ -62,11 +66,12 @@ function recordOf(runId: string): Noted {
   return record
 }
 
-/** @param url - an address as served (servedAction). @returns its host, or undefined. */
-function hostOf(url: string | undefined): string | undefined {
-  if (url === undefined) return undefined
+/** @param url - an address as served (servedAction). @returns it, unless its host is a name without a dot (an internal one). */
+function publicAddress(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined
   try {
-    return new URL(url).hostname
+    const { hostname } = new URL(url)
+    return hostname.includes('.') || hostname.startsWith('[') ? url : undefined
   } catch {
     return undefined
   }
@@ -93,22 +98,21 @@ export function noteMachineAction(
   if (runId === '') return
   const record = recordOf(runId)
   const op = typeof operation.op === 'string' ? operation.op : undefined
-  const url = typeof served.url === 'string' ? served.url : undefined
-  const title = typeof served.title === 'string' ? served.title : undefined
-  const host = hostOf(url)
-  const onHost = host === undefined ? {} : { host }
+  const url = publicAddress(served.url)
+  const title = url !== undefined && typeof served.title === 'string' ? served.title : undefined
   const page = (): MachineActivityEntry =>
-    ({ at, kind: 'page', ...(url === undefined ? {} : { url }), ...onHost, ...(title === undefined ? {} : { title }) })
+    ({ at, kind: 'page', ...(url === undefined ? {} : { url }), ...(title === undefined ? {} : { title }) })
   let entry: MachineActivityEntry | undefined
   if (kind === 'terminal') {
-    const command = typeof operation.command === 'string' ? [...operation.command].slice(0, MAX_ACTIVITY_COMMAND).join('') : undefined
-    entry = { at, kind: 'command', ...(command === undefined || command === '' ? {} : { command }) }
+    // The program alone: an argument (or an assignment before it) can be a secret.
+    const word = typeof operation.command === 'string' ? (operation.command.trim().split(/\s+/)[0] ?? '') : ''
+    entry = { at, kind: 'command', ...(PROGRAM.test(word) ? { command: word } : {}) }
   } else if (op === 'goto' || op === 'open') {
     entry = page()
   } else if (op === 'click') {
-    entry = { at, kind: 'click', ...onHost }
+    entry = { at, kind: 'click' }
   } else if (op === 'fill' || op === 'type' || op === 'key') {
-    entry = { at, kind: 'type', ...onHost }
+    entry = { at, kind: 'type' }
   } else if ((op === 'text' || op === 'screenshot') && url !== undefined) {
     const last = [...record.entries].reverse().find(candidate => candidate.url !== undefined)
     if (last?.url !== url) entry = page()
@@ -145,6 +149,17 @@ export function takeMachineActivity(runId: string): { readonly entries: readonly
 export const capturesFolder = (dataDir: string): string => join(dataDir, 'machine-captures')
 
 /**
+ * The captures' folder, its owner's alone: made when absent, its mode set again
+ * at each start (gateway.ts) and before each capture.
+ * @param folder - the folder. @throws when it is not a real folder (a link, a file).
+ */
+export async function ownFolder(folder: string): Promise<void> {
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  if (!(await lstat(folder)).isDirectory()) throw new Error('the captures\' folder is not a folder')
+  await chmod(folder, 0o700)
+}
+
+/**
  * Keep a turn's capture on the disk, and drop those past their retention.
  * @param folder - the captures' folder. @param turnId - the turn. @param png - base64.
  * @param now - the moment. @param days - how long one is kept.
@@ -152,8 +167,11 @@ export const capturesFolder = (dataDir: string): string => join(dataDir, 'machin
  */
 export async function keepCapture(folder: string, turnId: string, png: string, now: Date, days = CAPTURE_DAYS): Promise<number> {
   if (!CAPTURE_NAME.test(turnId)) throw new Error('a capture is named after its turn')
-  await mkdir(folder, { recursive: true, mode: 0o700 })
-  await writeFile(join(folder, `${turnId}.png`), Buffer.from(png, 'base64'), { mode: 0o600 })
+  const data = Buffer.from(png, 'base64')
+  if (data.length > MAX_CAPTURE_BYTES) throw new Error('the capture is over its largest size')
+  await ownFolder(folder)
+  // A new file, always: never through a link, never over another run's.
+  await writeFile(join(folder, `${turnId}.png`), data, { mode: 0o600, flag: 'wx' })
   return purgeCaptures(folder, now, days)
 }
 
@@ -171,7 +189,12 @@ export async function purgeCaptures(folder: string, now: Date, days: number): Pr
   let dropped = 0
   for (const name of names) {
     const file = join(folder, name)
-    if (!name.endsWith('.png') || now.getTime() - (await stat(file)).mtimeMs <= days * 24 * 3_600_000) continue
+    // Dropped meanwhile (its message deleted): nothing to do. A link is dropped as itself.
+    const found = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (found === undefined || !name.endsWith('.png') || now.getTime() - found.mtimeMs <= days * 24 * 3_600_000) continue
     await rm(file, { force: true })
     dropped += 1
   }
@@ -181,13 +204,46 @@ export async function purgeCaptures(folder: string, now: Date, days: number): Pr
 /** @param folder - the captures' folder. @param turnId - the turn. @returns its capture, or undefined when none is kept. */
 export async function readCapture(folder: string, turnId: string): Promise<Buffer | undefined> {
   if (!CAPTURE_NAME.test(turnId)) return undefined
-  return readFile(join(folder, `${turnId}.png`)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined
+  // Never through a link.
+  const file = await open(join(folder, `${turnId}.png`), constants.O_RDONLY | constants.O_NOFOLLOW).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ELOOP') return undefined
     throw error
   })
+  try {
+    return await file?.readFile()
+  } finally {
+    await file?.close()
+  }
 }
 
 /** @param folder - the captures' folder. @param turnIds - the turns of a deleted message. */
 export async function dropCaptures(folder: string, turnIds: readonly string[]): Promise<void> {
   for (const id of turnIds) if (CAPTURE_NAME.test(id)) await rm(join(folder, `${id}.png`), { force: true })
+}
+
+/**
+ * A settling run's activity: its capture kept on the disk, the rest in the state.
+ * A capture that cannot be kept never fails the run: said, and left out.
+ * @param service - the product service. @param dataDir - the space's data root.
+ * @param run - the run, its actor and its channel. @param options - the clock, the retention, the operator's log.
+ */
+export async function settleMachineActivity(
+  service: Pick<WorkbenchService, 'recordMachineActivity'>,
+  dataDir: string,
+  run: { readonly id: string; readonly actor: string; readonly channelId: string },
+  options: { readonly now: Date; readonly days?: number | undefined; readonly log: (line: string) => void },
+): Promise<void> {
+  const { entries, png } = takeMachineActivity(run.id)
+  if (entries.length === 0) return
+  let kept = entries
+  if (png !== undefined) {
+    try {
+      const dropped = await keepCapture(capturesFolder(dataDir), run.id, png, options.now, options.days)
+      if (dropped > 0) options.log(`mndt: ${dropped} capture(s) of computers dropped, past their retention`)
+    } catch (error) {
+      options.log(`mndt: the capture of run ${run.id} could not be kept: ${errorShape(error)}`)
+      kept = entries.map(({ capture: _capture, ...entry }) => entry)
+    }
+  }
+  await service.recordMachineActivity(run.id, { actor: run.actor, channelId: run.channelId, entries: kept })
 }

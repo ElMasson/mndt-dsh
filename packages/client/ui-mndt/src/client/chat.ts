@@ -25,6 +25,8 @@ export interface ChatAgent {
   /** The space's skills it reads, by slug. */
   readonly skills?: readonly string[]
   readonly retiredAt?: string
+  /** Its model route does not answer (served only while it lasts): read by `routeDown`. */
+  readonly routeUnreachable?: unknown
 }
 
 /** A channel: a team one, or the person's own lane (`solo`). */
@@ -112,6 +114,8 @@ export interface ChatMessage {
   readonly text: string
   /** Ids of the agents mentioned. */
   readonly mentions: readonly string[]
+  /** The agents the text names that got no turn, and why (#171): read by `ignoredMentionsOf`. */
+  readonly mentionsIgnored?: unknown
   /** An agent's answer points to the message that mentioned it. */
   readonly replyTo?: string
   /** On a human message: one turn per agent mentioned. */

@@ -21,11 +21,14 @@
  * that reason, checked at each pass and just before its run. Deleted tasks are forgotten after TOMBSTONE_DAYS.
  */
 import { randomUUID } from 'node:crypto'
-import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
+import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
 import type { Agent, Channel, Message, PriceGrid, Schedule, WorkbenchService, WorkbenchState } from './core/index.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
 import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
+import { NO_MODEL_ROLES, resolveModel } from './model-roles.ts'
+import type { ModelRolesRead } from './model-roles.ts'
+import { settleMachineActivity } from './machine-activity.ts'
 import { channelFolder, RouteUnreachable } from './turns.ts'
 import type { TurnEngine } from './turns.ts'
 
@@ -75,12 +78,16 @@ export interface TaskSchedulerOptions {
   /** The role table: a requester gone from it, or now a viewer, no longer acts. */
   readonly grants: GrantSource
   /** Where each channel's folder lives (the run's working directory). */
+  /** How many days a computer's capture is kept (machine-activity.ts). */
+  readonly captureDays?: number
   readonly dataDir: string
   readonly timeZone: string
   /** The operator's line. */
   readonly warn: (line: string) => void
   /** The clock (tests). */
   readonly now?: () => Date
+  /** The space's models by role (model-roles.ts): a run takes the « scheduled » role's. Absent: its agent's model. */
+  readonly modelRoles?: () => Promise<ModelRolesRead>
 }
 
 /**
@@ -251,6 +258,12 @@ export class TaskScheduler {
     const startedAt = started.toISOString()
     let release = (): void => undefined
     let agentId: string | undefined
+    // Whose computer its tools act on, once it runs.
+    let ran: { readonly actor: string; readonly channelId: string } | undefined
+    const keepMachine = async (): Promise<void> => {
+      if (ran === undefined) return
+      await settleMachineActivity(service, dataDir, { id: runId, ...ran }, { now: this.#now(), days: this.#options.captureDays, log: warn })
+    }
     try {
       // Read again under a write: still active, not deleted. Otherwise nothing runs.
       const schedule = await service.confirmScheduleRun(id)
@@ -273,8 +286,15 @@ export class TaskScheduler {
       // in flight reserved, plus this run's bound. A model without a price never
       // runs. A refusal is not a failure: the task runs again by itself next month.
       const spent = spentThisMonth(state.messages ?? [], agent.id, startedAt) + reservedFor(agent.id)
-      const refused = ceilingRefusal(agent, prices, spent) ?? (spent + schedule.eurPerRun > agent.eurPerMonth ? 'over the ceiling with this run' : undefined)
-      const price = priceOf(prices, agent)
+      // The model the « scheduled » role takes (roles.json), priced as it: a policy that does not read refuses the run, said.
+      const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
+      if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
+      const chosen = resolveModel(roles?.policy ?? NO_MODEL_ROLES, 'scheduled', agent)
+      const player: Agent = { ...agent, provider: chosen.provider, model: chosen.model }
+      const price = priceOf(prices, player)
+      // The ceiling is its agent's, the price its played model's (C on #178): an
+      // agent without a price of its own runs on a priced route.
+      const refused = ceilingRefusal(player, prices, spent) ?? (spent + schedule.eurPerRun > agent.eurPerMonth ? 'over the ceiling with this run' : undefined)
       if (refused !== undefined || price === undefined) {
         await service.recordScheduleRefusal(id, startedAt)
         this.#sayDaily(started, `refused-${id}`, `mndt: task ${id} not run: its agent's ceiling is reached, or its model has no price`)
@@ -295,11 +315,12 @@ export class TaskScheduler {
       const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}\n\n${dateLine(started, timeZone)}`
       // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
       release = reserveSpend(agent.id, schedule.eurPerRun)
+      ran = { actor: schedule.requestedBy, channelId: channel.id }
       const output = await engine.run({
         turnId: runId,
         runId,
         measureKey: await service.promptMeasureKey(),
-        agent,
+        agent: player,
         channel,
         // As its requester: their connections, their computer; never the owner's.
         actor: schedule.requestedBy,
@@ -316,6 +337,7 @@ export class TaskScheduler {
       await service.clearRouteUnreachable(agent.id)
       const eur = output.tokens === undefined ? undefined : eurOf(output.tokens, price)
       const text = output.text.trim()
+      await keepMachine()
       await service.publishScheduleRun(id, {
         runId,
         text: text === '' ? NO_RUN_TEXT : text,
@@ -330,6 +352,7 @@ export class TaskScheduler {
       if (error instanceof RouteUnreachable && agentId !== undefined) await service.noteRouteFailure(agentId)
       // The engine's or a provider's words go to the operator's log; the destination reads the host's sentence.
       const failed = turnFailure(error, warn, `task ${id} (run ${runId})`)
+      await keepMachine()
       await service.publishScheduleRun(id, { runId, text: failed.reason, status: 'failed', startedAt, reasonKind: failed.kind })
     } finally {
       release()

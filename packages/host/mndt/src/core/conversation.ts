@@ -9,8 +9,8 @@
  */
 import { Refusal } from './refusal.ts'
 import type {
-  Agent, Channel, CouncilSlot, HelpAdvice, HelpNeed, HelpReading, HelpRequest, MachineActivityEntry, Message, Mission,
-  Skill, Turn, TurnCouncil, TurnHelp,
+  Agent, Channel, CouncilSlot, HelpAdvice, HelpNeed, HelpReading, HelpRequest, MachineActivity, Message, Mission,
+  ServedMachineEntry, Skill, Turn, TurnCouncil, TurnHelp,
 } from './types.ts'
 import { randomUUID } from 'node:crypto'
 
@@ -702,37 +702,57 @@ export function parseHelpReading(text: string): ParsedReading {
 }
 
 /**
- * A turn's machine activity as one reader gets it. The person it acted for
- * reads it whole, the capture by its address; anyone else the kind of each
- * action and the host only: never a path, a title, a command nor the capture.
- * @param message - its message. @param turn - a turn. @param reader - who reads.
+ * A run's activity on a computer as one reader gets it. The person it acted for
+ * reads it whole, the capture by its address; anyone else when and which kind:
+ * never a site, a title, a command nor the capture.
+ * @param message - its message. @param runId - the run. @param activity - what it did. @param reader - who reads.
  * @returns the entries to serve.
  */
-function servedMachineActivity(message: Message, turn: Turn, reader: string): readonly MachineActivityEntry[] {
-  const own = turn.actor !== undefined && turn.actor.trim().toLowerCase() === reader.trim().toLowerCase()
-  return (turn.machineActivity ?? []).map(({ capture, ...entry }) => own
-    ? { ...entry, ...(capture === true ? { imageUrl: `/channels/${message.channelId}/messages/${message.id}/turns/${turn.id}/capture` } : {}) }
-    : { at: entry.at, kind: entry.kind, ...(entry.host === undefined ? {} : { host: entry.host }) })
+function servedMachineEntries(message: Message, runId: string, activity: MachineActivity, reader: string): readonly ServedMachineEntry[] {
+  const own = activity.actor.trim().toLowerCase() === reader.trim().toLowerCase()
+  return activity.entries.map(({ capture, ...entry }) => own
+    ? { ...entry, ...(capture === true ? { imageUrl: `/channels/${message.channelId}/messages/${message.id}/turns/${runId}/capture` } : {}) }
+    : { at: entry.at, kind: entry.kind })
 }
+
+/** A message as one reader may get it: the only form an answer carries (servedMessage makes it). */
+export type ServedMessage = Message & { readonly [SERVED]: true }
+declare const SERVED: unique symbol
 
 /**
  * A message as served to one reader: a help's peers stay anonymous until the
- * asker has read their advices (reading set), and a computer's activity is its
- * person's alone. The core withholds them; a screen cannot show what it never
- * received.
+ * asker has read their advices (reading set), and what a run did on a computer
+ * is its person's alone. The core withholds them; a screen cannot show what it
+ * never received.
  * @param message - a stored message.
  * @param reader - who reads.
+ * @param activities - what each run did (WorkbenchState.machineActivity).
  * @returns the message to serve.
  */
-export function servedMessage(message: Message, reader: string): Message {
+export function servedMessage(
+  message: Message, reader: string, activities: Readonly<Record<string, MachineActivity>> | undefined,
+): ServedMessage {
   const served = withoutHidden(message)
-  if (!(served.turns ?? []).some(turn => turn.machineActivity !== undefined)) return served
+  const of = (runId: string | undefined): MachineActivity | undefined => {
+    const found = runId === undefined || message.deletedAt !== undefined ? undefined : activities?.[runId]
+    return found?.channelId === message.channelId ? found : undefined
+  }
+  const mission = served.mission
+  const ran = of(mission?.kind === 'scheduled' ? mission.id : undefined)
   return {
     ...served,
-    turns: (served.turns ?? []).map(turn => turn.machineActivity === undefined
-      ? turn
-      : { ...turn, machineActivity: servedMachineActivity(message, turn, reader) }),
-  }
+    ...(served.turns === undefined
+      ? {}
+      : {
+        turns: served.turns.map((turn) => {
+          const did = of(turn.id)
+          return did === undefined ? turn : { ...turn, machineActivity: servedMachineEntries(message, turn.id, did, reader) }
+        }),
+      }),
+    ...(mission === undefined || ran === undefined
+      ? {}
+      : { mission: { ...mission, machineActivity: servedMachineEntries(message, mission.id, ran, reader) } }),
+  } as ServedMessage
 }
 
 /** @param message - a stored message. @returns it without the peers and members not revealed yet. */

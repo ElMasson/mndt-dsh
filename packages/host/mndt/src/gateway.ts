@@ -32,7 +32,9 @@ import { TEAM_MISSION_POLICY } from './tool-policy.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
-import { captureDays, capturesFolder, purgeCaptures } from './machine-activity.ts'
+import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
+import { readModelRoles } from './model-roles.ts'
+import type { ModelRolesRead } from './model-roles.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { parsePrices } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
@@ -284,6 +286,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     // One engine for the conversations' turns and the scheduled tasks' runs: one
     // at a time (its actor is published for the connectors).
     const engine = new DshTurnRunner(ctx, this.readinessFor(ctx), this.requiredConfigured())
+    // The space's models by role (roles.json beside grants.json), read at each turn.
+    const modelRoles = modelRolesReader(ctx, prices)
     const turns = new TurnScheduler({
       service: this.service,
       engine,
@@ -292,12 +296,15 @@ export class WorkbenchGateway extends TypertRemoteService {
       captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
       warn: (message) => { warnOperator(ctx, message) },
       timeZone: this.timeZoneFor(ctx),
+      modelRoles,
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
       service: this.service,
       engine,
       prices,
+      modelRoles,
+      captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
       grants: this.grants,
       dataDir: dirname(this.statePath),
       timeZone: this.timeZoneFor(ctx),
@@ -406,7 +413,9 @@ export class WorkbenchGateway extends TypertRemoteService {
       const day = `${wall.year}-${String(wall.month).padStart(2, '0')}-${String(wall.day).padStart(2, '0')}`
       if (purgedOn !== day) {
         purgedOn = day
-        purgeCaptures(capturesFolder(dirname(this.statePath)), now, keptDays).then((dropped) => {
+        // Its mode first: the owner's alone, at each start too.
+        const captures = capturesFolder(dirname(this.statePath))
+        ownFolder(captures).then(() => purgeCaptures(captures, now, keptDays)).then((dropped) => {
           if (dropped > 0) warnOperator(ctx, `mndt: ${dropped} capture(s) of computers dropped, past their ${keptDays} days`)
         }).catch((error: unknown) => {
           warnOperatorDaily(ctx, 'captures-purge', `mndt: the old captures of computers could not be dropped (${day}): ${errorShape(error)}`, day)
@@ -538,9 +547,10 @@ export class WorkbenchGateway extends TypertRemoteService {
     const factsConfigured = (): boolean => configuredInSpace(dirname(this.statePath))('workbench_facts')
     // What a mission cost, from the same grid as the turns' (read at each runner).
     const prices = readPrices(process.env.MNDT_PRICES_FILE ?? join(dirname(this.statePath), 'prices.json'))
+    const modelRoles = modelRolesReader(ctx, prices)
     return new DshMissionRunner(ctx, soloWorkstation(this.proxyUserHeader)
-      ? { readiness, configured, timeZone, factsConfigured, prices }
-      : { tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices })
+      ? { readiness, configured, timeZone, factsConfigured, prices, modelRoles }
+      : { tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices, modelRoles })
   }
 
   /**
@@ -826,4 +836,22 @@ function readPrices(path: string): PriceGrid {
     throw error
   }
   return parsePrices(text)
+}
+
+/**
+ * @param ctx - the host context (the operator's log).
+ * @param prices - the space's price grid.
+ * @returns the reader of the space's models by role (DSH_MNDT_MODEL_ROLES_FILE, roles.json):
+ * read at each call, so a change applies from the next turn.
+ */
+export function modelRolesReader(ctx: Context, prices: PriceGrid): () => Promise<ModelRolesRead> {
+  return async () => {
+    const file = process.env.DSH_MNDT_MODEL_ROLES_FILE
+    const read = await readModelRoles(file, process.env, prices)
+    if (!read.ok) {
+      const day = new Date().toISOString().slice(0, 10)
+      warnOperatorDaily(ctx, 'model-roles', `mndt: the space's models by role (${file ?? '?'}) refuse every turn (${day}): ${read.reason}`, day)
+    }
+    return read
+  }
 }

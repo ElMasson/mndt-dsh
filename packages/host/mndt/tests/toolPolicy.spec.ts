@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +16,8 @@ import type { LineageAgentLike, ScopedToolsLike } from '../src/tool-policy.ts'
 import type { Mission } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
+import { parseModelRoles } from '../src/model-roles.ts'
+import { actorFilePath } from '../src/machine-tools.ts'
 
 /** The engine's default composition, as a turn's agent would inherit it, plus MCP servers. */
 const ENGINE_DEFAULTS = [
@@ -243,6 +246,10 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       messagesAtAgentDispose?: number
       /** The script the run was started with. */
       script?: string
+      /** The actor record the tools read while it ran. */
+      published?: unknown
+      /** The model the agent was created on. */
+      agentOptions?: { provider: string; model: string }
     }
     const seen: Seen = {}
     let runDisposed = false
@@ -255,6 +262,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       ...(provider === 'unreadable' ? {} : { config: { provider: provider.name ?? 'spawn' } }),
       start: (spec?: { script?: string }) => {
         if (spec?.script !== undefined) seen.script = spec.script
+        if (existsSync(actorFilePath())) seen.published = JSON.parse(readFileSync(actorFilePath(), 'utf8'))
         // The workflow child: the agent that actually calls the model.
         const child = agentOf('child_1', seen.root!.session.header.id)
         announce(child)
@@ -298,8 +306,9 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       } as Record<string, unknown>)[name],
       agents: {
         get: host.agents.get,
-        create: async (create: { sessionId: string }) => {
+        create: async (create: { sessionId: string; agentOptions?: { provider: string; model: string } }) => {
           seen.guardsAtCreate = guards.size
+          if (create.agentOptions !== undefined) seen.agentOptions = create.agentOptions
           const root = agentOf(options.createdAs ?? create.sessionId)
           announce(root)
           seen.root = root
@@ -370,6 +379,12 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(seen.root).toBeUndefined()
   })
 
+  it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
+    const { ctx, seen } = fakeCtx()
+    await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
+    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1' })
+  })
+
   it('a mission or a turn made of thought alone is refused, and its error carries the form of the run, never a word of it', async () => {
     const thought = 'PENSEE-SECRETE du modèle sur le client\n</think>\n'
     const custom = { id: 'msn_t', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
@@ -384,6 +399,61 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       .then(() => undefined, (error: unknown) => error)
     expect(String(turnError)).toContain(`the agent returned no text (settled: string, text ${thought.length + 7} chars, <think> 1, </think> 1)`)
     expect(String(turnError)).not.toContain('PENSEE')
+  })
+
+  it('a mission plays on the « mission » role\'s route and a briefing on the « briefing » one (roles.json), each priced for it', async () => {
+    const custom = { id: 'msn_r', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const briefing = { id: 'msn_b', kind: 'briefing', prompt: 'Le briefing', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const defaultModel = { provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash' }
+    const prices = {
+      'scaleway-genapi/deepseek-v4.1-flash': { input: 0.2, output: 0.8 },
+      'scaleway-genapi/glm-5.3': { input: 1, output: 2 },
+      'vllm-qwen/*': { input: 0, output: 0 },
+    }
+    const policy = '{"routes": {"volume": "vllm-qwen/qwen3.5", "jugement": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "volume", "briefing": "jugement"}, "missionEurMax": 1.5}'
+    const modelRoles = async () => parseModelRoles(policy, {}, prices)
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver([...APPROVALS, 'mcp__workbench_facts__get_facts']), prices, modelRoles }
+    const asMission = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 0 }] })
+    expect((await new DshMissionRunner(asMission.ctx, options).run(custom)).eur).toBe(0)
+    expect(asMission.seen.agentOptions).toEqual({ provider: 'vllm-qwen', model: 'qwen3.5' })
+    const asBriefing = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 0 }] })
+    expect((await new DshMissionRunner(asBriefing.ctx, options).run(briefing)).eur).toBeCloseTo(1, 6)
+    expect(asBriefing.seen.agentOptions).toEqual({ provider: 'scaleway-genapi', model: 'glm-5.3' })
+    // Without a policy: the workstation's default model, as before.
+    const unset = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 0 }] })
+    const noPolicy = async () => parseModelRoles(undefined, {}, prices)
+    expect((await new DshMissionRunner(unset.ctx, { ...options, modelRoles: noPolicy }).run(custom)).eur).toBeCloseTo(0.2, 6)
+    expect(unset.seen.agentOptions).toEqual(defaultModel)
+    // A policy that cannot be read: refused, no agent created.
+    const refused = fakeCtx({ defaultModel })
+    await expect(new DshMissionRunner(refused.ctx, { ...options, modelRoles: async () => ({ ok: false as const, reason: 'roles.json n’est pas un JSON valide' }) }).run(custom))
+      .rejects.toThrow('la politique des modèles de l’espace ne se lit pas : roles.json n’est pas un JSON valide')
+    expect(refused.seen.root).toBeUndefined()
+  })
+
+  it('a mission is bounded by the policy\'s missionEurMax: stopped before a message that would pass it, refused without a bound or a price', async () => {
+    const custom = { id: 'msn_e', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 2 } }
+    const policy = (bound: string) => async () => parseModelRoles(`{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}${bound}}`, {}, prices)
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices }
+    // 0.4 € spent, then a next message of 0.4 M tokens and its reserve would pass 0.5 €: the second is never sent.
+    const long = fakeCtx({ messages: [{ input: 400_000, output: 0, toolCalls: 1 }, { input: 400_000, output: 0 }] })
+    await expect(new DshMissionRunner(long.ctx, { ...options, modelRoles: policy(', "missionEurMax": 0.5') }).run(custom))
+      .rejects.toThrow('le coût de la mission a atteint sa borne')
+    expect(long.seen.messagesAtAgentDispose).toBe(1)
+    // The first message alone would not fit: the engine is not started.
+    const tight = fakeCtx()
+    await expect(new DshMissionRunner(tight.ctx, { ...options, modelRoles: policy(', "missionEurMax": 0.001') }).run(custom))
+      .rejects.toThrow('le coût de la mission a atteint sa borne')
+    expect(tight.seen.child).toBeUndefined()
+    // A policy that declares no bound, or a model with no price: not run, no agent created.
+    const undeclared = fakeCtx()
+    await expect(new DshMissionRunner(undeclared.ctx, { ...options, modelRoles: policy('') }).run(custom)).rejects.toThrow('missionEurMax')
+    expect(undeclared.seen.root).toBeUndefined()
+    const unpriced = fakeCtx({ defaultModel: { provider: 'p', model: 'm' } })
+    const onDefault = async () => parseModelRoles('{"missionEurMax": 1}', {}, prices)
+    await expect(new DshMissionRunner(unpriced.ctx, { ...options, modelRoles: onDefault }).run(custom)).rejects.toThrow('n’a pas de prix')
+    expect(unpriced.seen.root).toBeUndefined()
   })
 
   it('a mission reports its cost when its model\'s price is known, and none when it is not', async () => {

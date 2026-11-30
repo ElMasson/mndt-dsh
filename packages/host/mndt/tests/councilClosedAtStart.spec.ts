@@ -38,7 +38,7 @@ describe('a council left open by a previous process is closed at start', () => {
   it('no member is named once closed: without a decision, the served council keeps them withheld', async () => {
     const service = await left([council('critiquing')])
     await service.closeInterruptedCouncils(new Date().toISOString())
-    const served = servedMessage(((await service.snapshot()).messages ?? [])[0] as never, '')
+    const served = servedMessage(((await service.snapshot()).messages ?? [])[0] as never, '', undefined)
     const c = served.turns?.[0]?.council
     expect(c?.positions.every(p => p.agentId === undefined && p.model === undefined && p.eur === undefined)).toBe(true)
     expect(c?.skipped.at(-1)).toEqual({ reason: 'avis non obtenu : redémarrage' })

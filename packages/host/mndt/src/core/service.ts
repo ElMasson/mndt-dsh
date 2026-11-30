@@ -43,7 +43,7 @@ import type {
   WorkbenchState,
 } from './types.ts'
 import type { WorkbenchStore } from './store.ts'
-import type { Mandate, MissionFailureKind, TurnFailureKind } from './types.ts'
+import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
@@ -425,6 +425,7 @@ export class UnreadableApproval extends Refusal {
 export function missionFailureKind(reason: string): MissionFailureKind {
   if (reason.startsWith('cancelled by ')) return 'cancelled'
   if (reason.startsWith('outils indisponibles')) return 'tools'
+  if (reason.startsWith('le coût de la mission a atteint sa borne')) return 'budget'
   if (/ended max-tokens|ended length/.test(reason)) return 'cut'
   if (/returned no text|no usable content/.test(reason)) return 'no-answer'
   return 'failed'
@@ -478,6 +479,7 @@ const FAILURE_SENTENCE: Readonly<Record<MissionFailureKind, string>> = {
   cut: 'réponse coupée (limite de longueur atteinte).',
   cancelled: 'annulé.',
   tools: 'des outils n’étaient pas disponibles ; il n’a pas été lancé.',
+  budget: 'son coût a atteint sa borne.',
   failed: 'erreur pendant l’exécution.',
 }
 
@@ -2689,6 +2691,7 @@ export class WorkbenchService {
       const message = (state.messages ?? []).find(candidate => candidate.id === id && candidate.channelId === channelId)
       if (message === undefined) throw new Refusal(`no message ${id}`)
       if (message.author.kind !== 'human' || message.author.email !== actor) throw new Refusal('only its author deletes a message')
+      const runs = new Set((message.turns ?? []).map(turn => turn.id))
       const at = this.#at()
       const next: Message = {
         ...message,
@@ -2704,7 +2707,13 @@ export class WorkbenchService {
           }),
       }
       return {
-        state: { ...state, messages: (state.messages ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        state: {
+          ...state,
+          messages: (state.messages ?? []).map(candidate => (candidate.id === id ? next : candidate)),
+          ...(state.machineActivity === undefined
+            ? {}
+            : { machineActivity: Object.fromEntries(Object.entries(state.machineActivity).filter(([runId]) => !runs.has(runId))) }),
+        },
         event: { at, actor, action: 'message.deleted', subject: id, detail: channelId },
         value: next,
       }
@@ -2739,11 +2748,24 @@ export class WorkbenchService {
   }
 
   /**
+   * Keep what a run did on its actor's computer, apart from its turn or message.
+   * @param runId - the run. @param activity - what it did.
+   */
+  recordMachineActivity(runId: string, activity: MachineActivity): Promise<void> {
+    if (activity.entries.length === 0) return Promise.resolve()
+    return this.#write(state => ({
+      state: { ...state, machineActivity: { ...state.machineActivity, [runId]: activity } }, event: [], value: undefined,
+    }))
+  }
+
+  /**
    * Write an agent's answer, or a system notice, in the thread of a message.
    * @param channelId - the channel.
    * @param replyTo - the mentioning message.
    * @param author - the agent, or the system.
    * @param text - the answer.
+   * @param escalationOf - the turn whose escalation it publishes.
+   * @param notice - what the host says of it, beside its text.
    * @returns the message.
    */
   reply(
@@ -2752,6 +2774,7 @@ export class WorkbenchService {
     author: Exclude<MessageAuthor, { kind: 'human' }>,
     text: string,
     escalationOf?: string,
+    notice?: MessageNotice,
   ): Promise<Message> {
     return this.#write((state) => {
       const at = this.#at()
@@ -2764,6 +2787,7 @@ export class WorkbenchService {
         replyTo,
         createdAt: at,
         updatedAt: at,
+        ...(notice === undefined ? {} : { notice }),
       }
       // The turn whose escalation this reply publishes names it in the same write:
       // never a moment where the question is published and not yet linked.

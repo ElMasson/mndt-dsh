@@ -360,24 +360,39 @@ export function coordinationAgents(coordination: Coordination): readonly string[
 
 /** One step of a coordinated turn: who did what, at what cost. */
 /** A tool refused during a turn: its server, and why in a word the screen says in its own. */
-/** One action of a turn on its actor's computer. */
+/** One action of a run on its actor's computer, as kept. */
 export interface MachineActivityEntry {
   readonly at: string
   /** A page visited, a command run, a click, a text or a key typed (never the text itself). */
   readonly kind: 'page' | 'command' | 'click' | 'type'
-  /** The page's address, without its query nor its fragment (servedAction): the actor's only. */
+  /** The page's address, without its query nor its fragment, never an internal one (servedAction). */
   readonly url?: string
-  /** The page's host: served to every reader. */
-  readonly host?: string
-  /** The page's title, one plain line: the actor's only. */
+  /** The page's title, one plain line. */
   readonly title?: string
-  /** The command run, clipped: the actor's only. */
+  /** The command's first word (git, python…), never an argument. */
   readonly command?: string
-  /** The turn's capture (one at most, the last) was taken here: served to the actor as imageUrl. */
+  /** The run's capture (one at most, the last) was taken here. */
   readonly capture?: true
-  /** As served to the actor: the capture's address under the API. Never stored. */
-  readonly imageUrl?: string
 }
+
+/**
+ * What a run did on its actor's computer: kept apart from the turns and the
+ * messages, so that nothing that serves those can serve this. Added to a message
+ * by servedMessage alone, by reader.
+ */
+export interface MachineActivity {
+  /** Whose computer: the one reader who gets it whole. */
+  readonly actor: string
+  readonly channelId: string
+  readonly entries: readonly MachineActivityEntry[]
+}
+
+/**
+ * An entry as served: to the actor, whole, with the capture's address under the
+ * API; to anyone else, when and which kind, nothing more.
+ */
+export type ServedMachineEntry = Pick<MachineActivityEntry, 'at' | 'kind'>
+  & Partial<Pick<MachineActivityEntry, 'url' | 'title' | 'command'>> & { readonly imageUrl?: string }
 
 export interface TurnToolRefusal {
   readonly server: string
@@ -388,10 +403,14 @@ export interface TurnToolRefusal {
 export interface TurnStep {
   readonly role: 'author' | 'verifier' | 'revision' | 'worker' | 'synthesis'
   readonly agentId: string
+  /** The model that played it (`provider/model`): its agent's, or its role's (roles.json). */
+  readonly model?: string
   readonly tokens?: Mission['tokens']
   readonly eur?: number
   /** The verifier's reading: nothing to fix, things to fix, or no usable verdict. */
   readonly verdict?: 'ok' | 'issues' | 'unreadable' | 'skipped'
+  /** A verifier skipped because it would play on the author's very model, once the roles resolved (« non vérifiée : même modèle »). */
+  readonly reasonKind?: 'same-model'
   /** What the verifier asked to fix, or why the check did not happen. */
   readonly notes?: readonly string[]
   /**
@@ -422,6 +441,8 @@ export interface Turn {
   readonly id: string
   readonly agentId: string
   readonly status: TurnStatus
+  /** The model that answered (`provider/model`), for a turn of one call: its agent's, or its role's (roles.json). */
+  readonly model?: string
   /** The DSH session of the turn: its trace. */
   readonly sessionId?: string
   readonly tokens?: Mission['tokens']
@@ -445,11 +466,10 @@ export interface Turn {
   /** The tools refused during the turn, by server and kind (« Mon ordinateur »: the four computers busy). */
   readonly toolRefusals?: readonly TurnToolRefusal[]
   /**
-   * What the turn did on its actor's computer (« Mon ordinateur »), MAX_MACHINE_ACTIVITY
-   * entries at most, the last ones. Served by reader (servedMessage): the actor
-   * reads each entry whole and the last capture; anyone else the kind and the host only.
+   * As served to its actor and, reduced, to the others (servedMessage): what it
+   * did on its actor's computer. Never stored on a turn (WorkbenchState.machineActivity).
    */
-  readonly machineActivity?: readonly MachineActivityEntry[]
+  readonly machineActivity?: readonly ServedMachineEntry[]
   /** A coordinated turn's steps, in order; each step's cost counts for its own agent. */
   readonly steps?: readonly TurnStep[]
   /**
@@ -633,7 +653,22 @@ export interface Message {
    * `done`, never the host's word; the host's own short line when `failed`.
    */
   readonly mission?: MessageMission
+  /** On an agent's answer: what the host says of it, beside its text. */
+  readonly notice?: MessageNotice
 }
+
+/**
+ * What the host says beside an agent's answer, as a code the screen puts in
+ * words: never in the answer's text, which the next turns read back.
+ * unverified-*: « auteur puis vérificateur » published an answer its verifier
+ * did not check (its model is the author's, it is no longer an active agent of
+ * the channel, its ceiling is reached, its model has no price) or whose verdict
+ * could not be read. remarks-not-corrected: the verifier's remarks (on its step)
+ * were not taken in, the author's ceiling being reached.
+ */
+export type MessageNotice =
+  'unverified-same-model' | 'unverified-no-verifier' | 'unverified-ceiling' | 'unverified-no-price' | 'unverified-unreadable'
+  | 'remarks-not-corrected'
 
 /** The mission a lane's system message reports (see Message.mission). */
 export interface MessageMission {
@@ -650,13 +685,15 @@ export interface MessageMission {
   /** On a task's run: the task, and the agent that ran it (its cost counts on that agent's ceiling). */
   readonly scheduleId?: string
   readonly agentId?: string
+  /** As served (servedMessage): what a task's run did on its requester's computer. */
+  readonly machineActivity?: readonly ServedMachineEntry[]
 }
 
 /**
  * Why a mission did not finish, by kind: what is served (the runtime's or the
  * provider's own words may carry an internal detail; they go to the journal).
  */
-export type MissionFailureKind = 'no-answer' | 'cut' | 'cancelled' | 'tools' | 'failed'
+export type MissionFailureKind = 'no-answer' | 'cut' | 'cancelled' | 'tools' | 'budget' | 'failed'
 
 /**
  * Why a turn did not finish, by kind: a mission's kinds; the engine's known
@@ -677,6 +714,8 @@ export interface WorkbenchState {
   readonly mandates: readonly Mandate[]
   /** Absent in a state written before the channels: read as empty. */
   readonly agents?: readonly Agent[]
+  /** What each run (a turn's id, a task run's id) did on its actor's computer. */
+  readonly machineActivity?: Readonly<Record<string, MachineActivity>>
   readonly channels?: readonly Channel[]
   /** The space's library of reusable skills (a SKILL.md each), attached to agents by people. */
   readonly skills?: readonly Skill[]

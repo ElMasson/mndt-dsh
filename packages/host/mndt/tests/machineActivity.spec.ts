@@ -1,19 +1,21 @@
 /**
- * What a turn did on its actor's computer, served by reader: the actor reads it
- * whole, with its last capture; anyone else the kind of each action and the host.
+ * What a run did on its actor's computer, served by reader: the actor reads it
+ * whole, with its last capture; anyone else when and which kind, nothing more.
+ * Kept apart from the turns and the messages: no other surface can serve it.
  */
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import { mkdtempSync } from 'node:fs'
-import { readdir, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
-import type { MachineActivityEntry, Message } from '../src/core/index.ts'
+import type { Message, ServedMachineEntry } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
-import { CAPTURE_DAYS, captureDays, capturesFolder, MAX_MACHINE_ACTIVITY, keepCapture, noteMachineAction, purgeCaptures, readCapture, takeMachineActivity } from '../src/machine-activity.ts'
+import { CAPTURE_DAYS, captureDays, capturesFolder, MAX_MACHINE_ACTIVITY, keepCapture, MAX_CAPTURE_BYTES, noteMachineAction, ownFolder, purgeCaptures, readCapture, takeMachineActivity } from '../src/machine-activity.ts'
 import { clearActor, publishActor } from '../src/machine-tools.ts'
+import { TaskScheduler } from '../src/task-runs.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
@@ -35,7 +37,7 @@ async function sidecar(): Promise<string> {
     let raw = ''
     request.on('data', (chunk) => { raw += String(chunk) })
     request.on('end', () => {
-      const body = JSON.parse(raw) as { op?: string; kind?: string }
+      const body = (raw === '' ? {} : JSON.parse(raw)) as { op?: string; kind?: string }
       const page = { ok: true, url: 'https://clients.example.org/dossier/orange?jeton=SECRET#x', title: 'Dossier SECRET-ORANGE' }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify(body.kind === 'terminal' ? { ok: true, exitCode: 0, stdout: 'x' } : body.op === 'screenshot' ? { ...page, png: PNG } : page))
@@ -53,8 +55,10 @@ async function bench(operations: readonly Record<string, unknown>[], blocked = f
   if (blocked) await writeFile(capturesFolder(dataDir), 'x')
   const service = new WorkbenchService({ store: new MemoryStore() })
   let act: (body: unknown) => Promise<unknown> = async () => undefined
+  const inputs: TurnInput[] = []
   const engine: TurnEngine = {
     run: async (input: TurnInput): Promise<TurnOutput> => {
+      inputs.push(input)
       // As the runner does: the actor published for the turn's tools.
       await publishActor(input.actor, input.runId ?? input.turnId)
       for (const operation of operations) await act(operation)
@@ -78,14 +82,15 @@ async function bench(operations: readonly Record<string, unknown>[], blocked = f
   const channel = await service.createChannel({ title: 'Equipe', members: [actor, viewer], agents: [agent.id] }, owner)
   const posted = (await call('POST', `/channels/${channel.id}/messages`, actor, { text: '@nav va voir' })).body as { message: Message }
   await turns.settled()
-  const read = async (who: string): Promise<{ raw: string; message: Message; activity: readonly MachineActivityEntry[] }> => {
+  const read = async (who: string): Promise<{ raw: string; message: Message; activity: readonly ServedMachineEntry[] }> => {
     const body = (await call('GET', `/channels/${channel.id}/messages`, who)).body as { messages: Message[] }
     const message = body.messages.find(m => m.id === posted.message.id) as Message
     return { raw: JSON.stringify(body), message, activity: message.turns?.[0]?.machineActivity ?? [] }
   }
   const poll = (since: string, who: string) =>
     handler({ method: 'GET', path: `/channels/${channel.id}/messages`, query: { since }, authorization: `Bearer ${who}` })
-  return { service, dataDir, call, channel, read, poll }
+  const search = (q: string, who: string) => handler({ method: 'GET', path: '/search', query: { q }, authorization: `Bearer ${who}` })
+  return { service, search, dataDir, call, channel, agent, read, poll, inputs, engine, turns, ask: async (text: string) => { await call('POST', `/channels/${channel.id}/messages`, actor, { text }); await turns.settled() } }
 }
 
 const BROWSE = [
@@ -95,27 +100,30 @@ const BROWSE = [
   { kind: 'browser', op: 'screenshot' },
 ]
 
-describe('a turn\'s machine activity, by reader', () => {
+describe('a run\'s machine activity, by reader', () => {
   it('the actor reads it whole: the page without its query, the title, the command, the last capture; never the text typed', async () => {
     const b = await bench(BROWSE)
     const { activity, raw, message } = await b.read(actor)
     const turn = message.turns?.[0]
     expect(activity.map(entry => entry.kind)).toEqual(['page', 'type', 'command'])
-    expect(activity[0]).toMatchObject({ url: 'https://clients.example.org/dossier/orange', host: 'clients.example.org', title: 'Dossier SECRET-ORANGE' })
-    expect(activity[2]).toMatchObject({ command: 'cat SECRET-FILE', imageUrl: `/channels/${b.channel.id}/messages/${message.id}/turns/${turn?.id ?? ''}/capture` })
-    expect(raw).not.toMatch(/MOT-DE-PASSE|jeton|"capture":/)
+    expect(activity[0]).toMatchObject({ url: 'https://clients.example.org/dossier/orange', title: 'Dossier SECRET-ORANGE' })
+    // The program alone, never its arguments.
+    expect(activity[2]).toMatchObject({ command: 'cat', imageUrl: `/channels/${b.channel.id}/messages/${message.id}/turns/${turn?.id ?? ''}/capture` })
+    expect(raw).not.toMatch(/MOT-DE-PASSE|jeton|SECRET-FILE|"capture":/)
+    expect(JSON.stringify(await b.service.snapshot())).not.toMatch(/MOT-DE-PASSE|jeton|SECRET-FILE/)
     const capture = await b.call('GET', activity[2]?.imageUrl ?? '', actor)
     expect(capture).toMatchObject({ status: 200, file: { contentType: 'image/png', private: true } })
     expect(capture.file?.data.toString()).toBe('a capture')
   })
 
-  it('a viewer of the channel, and its owner, read the kinds and the host only, and get no capture', async () => {
+  it('a viewer of the channel, and its owner, read when and which kinds only, and get no capture', async () => {
     const b = await bench(BROWSE)
     const imageUrl = (await b.read(actor)).activity[2]?.imageUrl ?? ''
     for (const who of [viewer, owner]) {
       const { activity, raw } = await b.read(who)
-      expect(activity.map(({ at: _at, ...entry }) => entry)).toEqual([{ kind: 'page', host: 'clients.example.org' }, { kind: 'type', host: 'clients.example.org' }, { kind: 'command' }])
-      expect(raw).not.toMatch(/dossier|SECRET|imageUrl|capture/)
+      expect(activity.map(entry => Object.keys(entry).sort())).toEqual([['at', 'kind'], ['at', 'kind'], ['at', 'kind']])
+      expect(activity.map(entry => entry.kind)).toEqual(['page', 'type', 'command'])
+      expect(raw).not.toMatch(/clients\.example|dossier|SECRET|imageUrl|capture|"cat"/)
       expect(await b.call('GET', imageUrl, who)).toMatchObject({ status: 404, body: { code: 'no-capture' } })
     }
   })
@@ -126,12 +134,13 @@ describe('a turn\'s machine activity, by reader', () => {
     const since = new Date(0).toISOString()
     const poll = async (who: string) => JSON.stringify((await b.poll(since, who)).body)
     expect(await poll(actor)).toMatch(/dossier.*imageUrl/)
-    expect(await poll(viewer)).toContain('clients.example.org')
-    expect(await poll(viewer)).not.toMatch(/dossier|imageUrl/)
+    expect(await poll(viewer)).toContain('machineActivity')
+    expect(await poll(viewer)).not.toMatch(/clients\.example|dossier|imageUrl/)
     expect(await readdir(capturesFolder(b.dataDir))).toHaveLength(1)
     await b.call('POST', `/channels/${b.channel.id}/messages/${message.id}/delete`, actor)
     expect(await readdir(capturesFolder(b.dataDir))).toEqual([])
     expect((await b.call('GET', activity[2]?.imageUrl ?? '', actor)).status).toBe(404)
+    expect((await b.service.snapshot()).machineActivity).toEqual({})
   })
 
   it('a turn that did nothing on a computer carries no activity; one that failed to keep its capture is served without it', async () => {
@@ -140,6 +149,75 @@ describe('a turn\'s machine activity, by reader', () => {
     expect(message.turns?.[0]?.status).toBe('done')
     expect(activity.map(entry => entry.kind)).toEqual(['page', 'type', 'command'])
     expect(JSON.stringify(activity)).not.toContain('imageUrl')
+  })
+})
+
+describe('no other surface serves it', () => {
+  it('neither a turn nor a message carries it in the state; every other route, for the viewer and the owner, and the next turn\'s prompt, say nothing of it', async () => {
+    const b = await bench(BROWSE)
+    const snapshot = await b.service.snapshot()
+    expect(Object.keys(snapshot.machineActivity ?? {})).toHaveLength(1)
+    expect(JSON.stringify(snapshot.messages)).not.toMatch(/machineActivity|clients\.example|SECRET/)
+    const paths = ['/state', '/events', '/journal', '/search', '/channels', `/channels/${b.channel.id}`, '/agents', '/missions', '/briefs', '/approvals',
+      '/schedules', '/me', '/org', '/automations', '/memory', '/members', '/mandates', '/machines', '/machines/members', '/me/machine', '/health']
+    for (const who of [viewer, owner]) {
+      for (const path of paths) {
+        const answer = await b.call('GET', path, who)
+        expect([path, /clients\.example|dossier|SECRET|imageUrl/.test(JSON.stringify(answer.body ?? ''))]).toEqual([path, false])
+      }
+      for (const q of ['orange', 'clients.example', 'cat']) {
+        expect(JSON.stringify((await b.search(q, who)).body)).not.toMatch(/clients\.example|dossier|SECRET/)
+      }
+    }
+    await b.ask('@nav et maintenant ?')
+    expect(b.inputs.at(-1)?.prompt).toContain('@nav va voir')
+    expect(b.inputs.at(-1)?.prompt).not.toMatch(/clients\.example|dossier\/orange|SECRET|machineActivity/)
+  })
+
+  it('the run a step\'s tools name is its turn, for every step of a coordinated one', async () => {
+    const b = await bench([{ kind: 'browser', op: 'goto', url: 'https://clients.example.org/dossier' }])
+    const second = await b.service.createAgent({ handle: 'deux', name: 'Deux', provider: 'p', model: 'autre', eurPerMonth: 5 }, owner)
+    await b.call('POST', `/channels/${b.channel.id}/agents`, owner, { add: [second.id] })
+    await b.call('POST', `/channels/${b.channel.id}/coordination`, owner, { mode: 'author-verifier', author: b.agent.id, verifier: second.id })
+    b.inputs.length = 0
+    await b.ask('@nav rédige')
+    const turn = ((await b.service.messages(b.channel.id)) as readonly Message[]).flatMap(message => message.turns ?? []).at(-1)
+    expect(b.inputs.length).toBeGreaterThan(1)
+    expect(new Set(b.inputs.map(input => input.runId))).toEqual(new Set([turn?.id]))
+    expect((await b.service.snapshot()).machineActivity?.[turn?.id ?? '']?.entries.length).toBe(b.inputs.length)
+  })
+
+  it('a scheduled run\'s shows on its message, by reader too, its capture included', async () => {
+    const b = await bench(BROWSE)
+    let clock = new Date()
+    const tasks = new TaskScheduler({
+      service: b.service, engine: b.engine, prices: { 'p/*': { input: 0, output: 0 } }, dataDir: b.dataDir, timeZone: 'Indian/Reunion',
+      warn: () => undefined, now: () => clock,
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: actor, role: 'operator' }] }) },
+    })
+    const card = await b.service.requestApproval({
+      kind: 'propose_schedule', title: 'Tâche', requestedBy: actor, channelId: b.channel.id, requestedByAgent: { id: b.agent.id, handle: 'nav' },
+      scheduleProposal: {
+        title: 'Veille', instructions: 'Va voir.', cadence: { every: 'day', at: '08:00' }, agentId: b.agent.id,
+        destination: { kind: 'channel', channelId: b.channel.id }, eurPerRun: 0.4,
+      },
+    })
+    await b.service.approveScheduleProposal(card.id, owner)
+    const next = new Date(Date.now() + 36 * 3_600_000)
+    clock = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), next.getUTCDate(), 4, 2))
+    await tasks.tick()
+    await tasks.settled()
+    const ranOf = async (who: string) => {
+      const body = (await b.call('GET', `/channels/${b.channel.id}/messages`, who)).body as { messages: Message[] }
+      return body.messages.find(message => message.mission?.kind === 'scheduled')?.mission?.machineActivity ?? []
+    }
+    const own = await ranOf(actor)
+    expect(own.map(entry => entry.kind)).toEqual(['page', 'type', 'command'])
+    expect((await b.call('GET', own[2]?.imageUrl ?? '', actor)).status).toBe(200)
+    for (const who of [viewer, owner]) {
+      expect((await ranOf(who)).map(entry => Object.keys(entry).sort())).toEqual([['at', 'kind'], ['at', 'kind'], ['at', 'kind']])
+      expect((await b.call('GET', own[2]?.imageUrl ?? '', who)).status).toBe(404)
+    }
   })
 })
 
@@ -175,17 +253,52 @@ describe('the record of a run', () => {
     expect(held[11]?.png).toBe('p11')
   })
 
-  it('a capture is written owner-only, dropped past its retention, and never named outside its folder', async () => {
+  it('a command is its program alone: no argument, no assignment, no path', () => {
+    for (const command of ['git clone https://u:SECRET@h/x', 'TOKEN=SECRET curl h', '/home/user/SECRET/x', 'python3', '  npm  run x', '"SECRET" x', '']) {
+      noteMachineAction('run-cmd', 'terminal', { command }, {}, 'a')
+    }
+    const { entries } = takeMachineActivity('run-cmd')
+    expect(entries.map(entry => entry.command)).toEqual(['git', undefined, undefined, 'python3', 'npm', undefined, undefined])
+  })
+
+  it('a page on a name without a dot is not kept, nor its title', () => {
+    noteMachineAction('run-int', 'browser', { op: 'goto' }, { url: 'http://intranet/paie', title: 'Paie' }, 'a')
+    expect(takeMachineActivity('run-int').entries).toEqual([{ at: 'a', kind: 'page' }])
+  })
+
+  it('a capture is a new file of its owner\'s alone, never through a link, never over another, never too large; the folder\'s mode is set again', async () => {
     const folder = join(mkdtempSync(join(tmpdir(), 'keep-')), 'machine-captures')
+    await mkdir(folder, { mode: 0o755 })
+    await chmod(folder, 0o755)
     await keepCapture(folder, 'trn_old', PNG, new Date())
+    expect((await stat(folder)).mode & 0o777).toBe(0o700)
     const past = new Date(Date.now() - CAPTURE_DAYS * 24 * 3_600_000 - 60_000)
     await utimes(join(folder, 'trn_old.png'), past, past)
     await writeFile(join(folder, 'other.txt'), 'kept')
     expect(await keepCapture(folder, 'trn_new', PNG, new Date())).toBe(1)
     expect((await readdir(folder)).sort()).toEqual(['other.txt', 'trn_new.png'])
     expect((await stat(join(folder, 'trn_new.png'))).mode & 0o777).toBe(0o600)
+    await expect(keepCapture(folder, 'trn_new', PNG, new Date())).rejects.toThrow('EEXIST')
+    const outside = join(mkdtempSync(join(tmpdir(), 'out-')), 'secret')
+    await writeFile(outside, 'secret')
+    await symlink(outside, join(folder, 'trn_link.png'))
+    await expect(keepCapture(folder, 'trn_link', PNG, new Date())).rejects.toThrow('EEXIST')
+    expect(await readCapture(folder, 'trn_link')).toBeUndefined()
+    await expect(keepCapture(folder, 'trn_big', Buffer.alloc(MAX_CAPTURE_BYTES + 1).toString('base64'), new Date())).rejects.toThrow('largest size')
     await expect(keepCapture(folder, '../x', PNG, new Date())).rejects.toThrow()
     expect(await readCapture(folder, '../other')).toBeUndefined()
+    const linked = join(mkdtempSync(join(tmpdir(), 'linked-')), 'machine-captures')
+    await symlink(folder, linked)
+    await expect(ownFolder(linked)).rejects.toThrow()
+  })
+
+  it('a purge meets a capture dropped meanwhile: nothing fails', async () => {
+    const folder = join(mkdtempSync(join(tmpdir(), 'race-')), 'machine-captures')
+    for (let n = 0; n < 40; n += 1) await keepCapture(folder, `trn_${n}`, PNG, new Date())
+    const later = new Date(Date.now() + 8 * 24 * 3_600_000)
+    const [first, second] = await Promise.all([purgeCaptures(folder, later, 7), purgeCaptures(folder, later, 7)])
+    expect(first + second).toBeGreaterThanOrEqual(40)
+    expect(await readdir(folder)).toEqual([])
   })
 
   it('kept 7 days, or what the space sets, 30 at most; a space with no computer left drops them too', async () => {
