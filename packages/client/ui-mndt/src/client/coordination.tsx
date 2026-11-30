@@ -5,7 +5,7 @@
  * serves, defensively: a value of another shape shows nothing rather than breaking the page.
  */
 import { modelLabel } from './TeamAgentForm.tsx'
-import { playedModel } from './notice.ts'
+import { playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -39,6 +39,8 @@ export interface TurnStep {
   readonly agentId: string
   /** The model that played it (#178): its agent's, or its role's. */
   readonly model?: { readonly provider: string; readonly model: string }
+  /** The unreachable route it was played on the fallback of (#182). */
+  readonly fallbackFrom?: string
   /** A verifier skipped because it would play on the author's very model (#178). */
   readonly sameModel?: boolean
   /** A worker's part, the only source of the parts (#85). */
@@ -142,11 +144,13 @@ export function stepsOf(turn: ChatTurn): readonly TurnStep[] {
         : undefined
     const eur = amountOf(s.eur)
     const model = playedModel(s.model)
+    const [left] = typeof s.fallbackFrom === 'string' ? routesLeft(s.fallbackFrom) : []
     const text = typeof s.text === 'string' && s.text.trim() !== '' ? s.text.slice(0, 20_000) : undefined
     steps.push({
       role: s.role as TurnStep['role'],
       agentId,
       ...(model === undefined ? {} : { model }),
+      ...(left === undefined ? {} : { fallbackFrom: left }),
       ...(s.reasonKind === 'same-model' ? { sameModel: true } : {}),
       ...(text === undefined ? {} : { text }),
       ...(typeof s.replaced === 'boolean' ? { replaced: s.replaced } : {}),
@@ -557,6 +561,7 @@ function stepsList(steps: readonly TurnStep[], agents: ReadonlyMap<string, ChatA
             {s.model === undefined ? undefined : (
               <span data-testid="step-model" title={`${s.model.provider} · ${s.model.model}`}> · {modelLabel(s.model, t)}</span>
             )}
+            {s.fallbackFrom === undefined ? undefined : <span data-testid="step-fallback"> · {t('stepFallback', { route: s.fallbackFrom })}</span>}
             {s.verdict === undefined || (s.role === 'worker' && s.verdict === 'skipped') ? ''
               : ` · ${s.sameModel === true && s.verdict === 'skipped' ? t('coordStepSameModel') : t(VERDICT_WORDS[s.verdict])}`}
             {s.eur === undefined ? '' : ` · ${euros(s.eur)}`}

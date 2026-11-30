@@ -43,6 +43,7 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
     expect(box?.innerHTML).not.toContain('sk-live')
     expect(box?.querySelector('a')).toBeNull()
     expect(box?.querySelector('img')?.getAttribute('src')).toBe(`/mndt-api${image}`)
+    expect(box?.querySelector('img')?.getAttribute('referrerpolicy')).toBe('no-referrer')
   })
 
   it('anyone else reads whose computer and how much, nothing to unfold, even if more was served', () => {

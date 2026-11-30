@@ -92,6 +92,7 @@ function Capture(props: { readonly src: string; readonly t: ChatTranslate }): Re
         src={props.src}
         alt={props.t('captureAlt')}
         loading="lazy"
+        referrerPolicy="no-referrer"
         style={{ maxWidth: large ? '100%' : '240px', height: 'auto' }}
         onError={() => { setGone(true) }}
       />
