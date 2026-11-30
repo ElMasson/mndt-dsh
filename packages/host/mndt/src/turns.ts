@@ -10,6 +10,7 @@
  */
 import { turnFailure } from './public-failure.ts'
 import { randomUUID } from 'node:crypto'
+import { settleMachineActivity, takeMachineActivity } from './machine-activity.ts'
 import { takeToolRefusals } from './machine-tools.ts'
 import { reservedFor, reserveSpend, TURN_RESERVE_EUR } from './spend-reservations.ts'
 import { join } from 'node:path'
@@ -217,6 +218,8 @@ export interface TurnSchedulerOptions {
   readonly warn?: (message: string) => void
   /** The instance's IANA time zone, for the date line of every prompt (default: the process's). */
   readonly timeZone?: string
+  /** How many days a computer's capture is kept (machine-activity.ts). */
+  readonly captureDays?: number
   /** The clock (tests). */
   readonly now?: () => Date
   /**
@@ -985,8 +988,20 @@ export class TurnScheduler {
       const refused = takeToolRefusals(turn.id)
       return refused.length === 0 ? {} : { toolRefusals: refused }
     }
+    // Whose computer its tools act on, once it runs.
+    let ran: { readonly actor: string; readonly channelId: string } | undefined
+    /** Keep what the turn did on its actor's computer (taken once, whatever its end), before the turn is written. */
+    const keepMachine = async (): Promise<void> => {
+      if (ran === undefined) return
+      await settleMachineActivity(service, dataDir, { id: turn.id, ...ran }, {
+        now: (this.#options.now ?? (() => new Date()))(), days: this.#options.captureDays, log: this.#log,
+      })
+    }
     /** @param reason - the host's sentence. @param kind - its kind: a stop, or a turn gone stale. */
     const cancel = async (reason: string, kind: TurnFailureKind = 'cancelled'): Promise<void> => {
+      // Its message deleted, or its agent gone: nothing of it is kept.
+      if (kind === 'stale') takeMachineActivity(turn.id)
+      else await keepMachine()
       await service.updateTurn(messageId, turn.id, {
         status: 'cancelled',
         reason,
@@ -1042,6 +1057,7 @@ export class TurnScheduler {
       controller,
     })
     const actor = message.author.kind === 'human' ? message.author.email : ''
+    if (actor !== '') ran = { actor, channelId: channel.id }
     await service.updateTurn(messageId, turn.id, {
       status: 'running',
       startedAt: now,
@@ -1269,6 +1285,7 @@ export class TurnScheduler {
       if (!helpClosed) {
         await service.reply(channel.id, messageId, { kind: 'agent', agentId: agent.id }, published, turn.id, notice)
       }
+      await keepMachine()
       await service.updateTurn(messageId, turn.id, {
         status: 'done',
         finishedAt: new Date().toISOString(),
@@ -1293,6 +1310,7 @@ export class TurnScheduler {
       // The engine's or the provider's words go to the operator's log only; the
       // turn serves the host's sentence for its kind.
       const failed = turnFailure(error, this.#log, `turn ${turn.id} of @${agent.handle} failed`)
+      await keepMachine()
       await service.updateTurn(messageId, turn.id, {
         status: 'failed',
         reason: failed.reason,

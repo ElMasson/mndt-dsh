@@ -32,6 +32,7 @@ import { TEAM_MISSION_POLICY } from './tool-policy.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
+import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
 import { readModelRoles } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 import { existsSync, readFileSync } from 'node:fs'
@@ -292,6 +293,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       engine,
       prices,
       dataDir: dirname(this.statePath),
+      captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
       warn: (message) => { warnOperator(ctx, message) },
       timeZone: this.timeZoneFor(ctx),
       modelRoles,
@@ -302,6 +304,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       engine,
       prices,
       modelRoles,
+      captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
       grants: this.grants,
       dataDir: dirname(this.statePath),
       timeZone: this.timeZoneFor(ctx),
@@ -341,6 +344,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),
+        capturesDir: capturesFolder(dirname(this.statePath)),
         schedulePath: this.schedulePath,
         automationsPath: this.automationsPath,
         schedulerAt: () => this.#schedulerAt,
@@ -395,6 +399,9 @@ export class WorkbenchGateway extends TypertRemoteService {
     // One pass at a time: a slow pass (a slow disk, a slow role table) never
     // overlaps the next, which would start an automation twice.
     let ticking = false
+    // The old captures of the members' computers: at the first pass, then once a day.
+    let purgedOn = ''
+    const keptDays = captureDays(process.env.MNDT_CAPTURE_DAYS, (line) => { warnOperator(ctx, line) })
     const tick = (): void => {
       const now = new Date()
       // Its sign of life, first: a pass skipped or failing still says the scheduler runs.
@@ -404,6 +411,21 @@ export class WorkbenchGateway extends TypertRemoteService {
       // A reason that blocks every pass is said once a day at most, in the instance's zone.
       const wall = wallClock(now, timeZone)
       const day = `${wall.year}-${String(wall.month).padStart(2, '0')}-${String(wall.day).padStart(2, '0')}`
+      if (purgedOn !== day) {
+        purgedOn = day
+        // Its mode first: the owner's alone, at each start too.
+        const captures = capturesFolder(dirname(this.statePath))
+        this.service.purgeMachineActivity(new Date(now.getTime() - keptDays * 24 * 3_600_000).toISOString()).then((dropped) => {
+          if (dropped > 0) warnOperator(ctx, `mndt: what ${dropped} run(s) did on computers forgotten, past ${keptDays} days`)
+        }).catch((error: unknown) => {
+          warnOperatorDaily(ctx, 'activity-purge', `mndt: the old activity on computers could not be forgotten (${day}): ${errorShape(error)}`, day)
+        })
+        ownFolder(captures).then(() => purgeCaptures(captures, now, keptDays)).then((dropped) => {
+          if (dropped > 0) warnOperator(ctx, `mndt: ${dropped} capture(s) of computers dropped, past their ${keptDays} days`)
+        }).catch((error: unknown) => {
+          warnOperatorDaily(ctx, 'captures-purge', `mndt: the old captures of computers could not be dropped (${day}): ${errorShape(error)}`, day)
+        })
+      }
       void (async () => {
         try {
           let items = await readAutomations(this.automationsPath, legacyAt)
