@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ChannelThread } from '../src/client/ChannelView.tsx'
 import type { ChatMessage, ChatTurn } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
+import { createMockChat } from '../src/client/mockChat.ts'
 import { routesLeft } from '../src/client/notice.ts'
 import { WebMessage } from '../src/client/TeamFeed.tsx'
 
@@ -59,5 +61,27 @@ describe('a route that did not answer (#182)', () => {
     expect(document.body.textContent).toContain('la route du modèle ne répond pas')
     draw({ author: { kind: 'agent', agentId: 'agt_1' }, text: 'x', notice: 'unverified-route-unreachable' })
     expect(screen.getByTestId('answer-notice').textContent).toBe('Non vérifiée : la route du modèle ne répond pas.')
+  })
+
+  it('the older look says it too, on a turn and on a scheduled run', async () => {
+    const channel = {
+      id: 'chn_1', name: 'x', title: 'x', kind: 'team' as const, members: ['a@x.re'], agents: [], connectors: [], createdBy: 'a@x.re', createdAt: at,
+    }
+    const rows = [
+      { author: { kind: 'human', email: 'a@x.re' }, turns: [turn({ fallbackFrom: ['qwen'] })] },
+      { author: { kind: 'system' }, mission: { id: 'm', kind: 'scheduled', title: 'x', status: 'done', fallbackFrom: 'glm' } },
+      { author: { kind: 'human', email: 'a@x.re' }, turns: [turn({ id: 'trn_2', fallbackFrom: ['http://10.0.0.4'] })] },
+    ].map((over, i) => ({
+      id: `msg_${i}`, channelId: 'chn_1', text: 'x', mentions: [], createdAt: at, updatedAt: at, ...over,
+    }) as unknown as ChatMessage)
+    for (const look of [undefined, 'mndt-web'] as const) {
+      cleanup()
+      const chat = createMockChat({ you: 'a@x.re', agents: [], channels: [channel], messages: rows }, () => Date.parse(at))
+      render((
+        <ChannelThread chat={chat} channel={channel} agents={[]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look={look} />
+      ))
+      expect((await screen.findByTestId('turn-fallback')).textContent).toBe('La route qwen ne répondait pas : joué sur son repli.')
+      expect(screen.getByTestId('mission-fallback').textContent).toBe('La route glm ne répondait pas : joué sur son repli.')
+    }
   })
 })
