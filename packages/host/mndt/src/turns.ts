@@ -1157,6 +1157,7 @@ export class TurnScheduler {
               spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (first.eur ?? 0))
             : undefined
           if (verdict.kind === 'issues' && authorRefusal !== undefined) {
+            notice = 'remarks-not-corrected'
             steps.push({ role: 'revision', agentId: agent.id, verdict: 'skipped', notes: [authorRefusal] })
           } else if (verdict.kind === 'issues') {
             // A second mark, drawn after the verdict: the verifier read the first one
@@ -1188,16 +1189,10 @@ export class TurnScheduler {
         ? (helpEur === undefined ? first.eur : (first.eur ?? 0) + helpEur)
         : sumEur(steps)
       const tokens = steps === undefined ? output.tokens : sumTokens(steps)
-      // A check that did not happen, or could not be read, is said beside the text
-      // (notice), never in it: the next turns read the text back.
-      // Remarks found but not corrected (the author's ceiling): said in the text too.
-      const uncorrected = steps?.find(step => step.role === 'revision' && step.verdict === 'skipped')
-      const remarks = steps?.find(step => step.role === 'verifier' && step.verdict === 'issues')?.notes ?? []
-      const published = parallel?.note !== undefined
-        ? `${output.text}\n\n${parallel.note}`
-        : uncorrected !== undefined
-          ? `${output.text}\n\nVérifié, remarques non corrigées (plafond atteint) : ${remarks.join(' ; ')}.`
-          : output.text
+      // A check that did not happen or could not be read, remarks not corrected (the
+      // author's ceiling): said beside the text (notice), never in it, which the next
+      // turns read back. The remarks themselves are on the verifier's step.
+      const published = parallel?.note !== undefined ? `${output.text}\n\n${parallel.note}` : output.text
       // A help a person closed by answering publishes nothing beside them.
       // An escalated question names the message that publishes it, in the same
       // write: a person answers it there.

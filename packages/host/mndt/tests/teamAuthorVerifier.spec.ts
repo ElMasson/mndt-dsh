@@ -343,7 +343,8 @@ describe('what each step may do (review of #84)', () => {
     b.engine.verdict = '{"ok": false, "issues": ["ajoute la date"]}'
     const { asked, replies } = await ask(b, channel, '@auteur fais le point')
     expect(asked?.turns?.[0]?.steps?.[2]).toMatchObject({ role: 'revision', verdict: 'skipped' })
-    expect(replies.at(-1)?.text).toBe('premier brouillon\n\nVérifié, remarques non corrigées (plafond atteint) : ajoute la date.')
+    expect(replies.at(-1)).toMatchObject({ text: 'premier brouillon', notice: 'remarks-not-corrected' })
+    expect(asked?.turns?.[0]?.steps?.[1]).toMatchObject({ role: 'verifier', verdict: 'issues', notes: ['ajoute la date'] })
     expect(b.engine.seen).toHaveLength(2)
   })
 })

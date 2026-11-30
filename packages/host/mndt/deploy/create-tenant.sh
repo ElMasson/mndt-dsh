@@ -312,6 +312,10 @@ fi
 if [ ! -f "$root$data/roles.json" ] && [ -f "$here/llm/roles.json" ]; then
   cp "$here/llm/roles.json" "$root$data/roles.json"
 fi
+# Both are kept once written: checked together here, before anything restarts.
+if [ -f "$root$data/roles.json" ] && [ -f "$root$data/prices.json" ]; then
+  python3 "$here/llm/check-roles.py" "$root$data/roles.json" "$root$data/prices.json" "$root$data/model.env" || exit 1
+fi
 [ -f "$root$data/state.json" ] || printf '{\n  "version": 1,\n  "missions": [],\n  "briefs": [],\n  "memories": [],\n  "approvals": [],\n  "events": [],\n  "mandates": []\n}\n' > "$root$data/state.json"
 
 # The proxy's side, LAST, right before `up -d`: who may sign in, its

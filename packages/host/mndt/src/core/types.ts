@@ -624,10 +624,12 @@ export interface Message {
  * unverified-*: « auteur puis vérificateur » published an answer its verifier
  * did not check (its model is the author's, it is no longer an active agent of
  * the channel, its ceiling is reached, its model has no price) or whose verdict
- * could not be read.
+ * could not be read. remarks-not-corrected: the verifier's remarks (on its step)
+ * were not taken in, the author's ceiling being reached.
  */
 export type MessageNotice =
   'unverified-same-model' | 'unverified-no-verifier' | 'unverified-ceiling' | 'unverified-no-price' | 'unverified-unreadable'
+  | 'remarks-not-corrected'
 
 /** The mission a lane's system message reports (see Message.mission). */
 export interface MessageMission {
