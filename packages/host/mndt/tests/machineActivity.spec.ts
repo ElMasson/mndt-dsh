@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { MachineActivityEntry, Message } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
-import { CAPTURE_RETENTION_MS, capturesFolder, MAX_MACHINE_ACTIVITY, keepCapture, noteMachineAction, readCapture, takeMachineActivity } from '../src/machine-activity.ts'
+import { CAPTURE_DAYS, captureDays, capturesFolder, MAX_MACHINE_ACTIVITY, keepCapture, noteMachineAction, purgeCaptures, readCapture, takeMachineActivity } from '../src/machine-activity.ts'
 import { clearActor, publishActor } from '../src/machine-tools.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
@@ -178,7 +178,7 @@ describe('the record of a run', () => {
   it('a capture is written owner-only, dropped past its retention, and never named outside its folder', async () => {
     const folder = join(mkdtempSync(join(tmpdir(), 'keep-')), 'machine-captures')
     await keepCapture(folder, 'trn_old', PNG, new Date())
-    const past = new Date(Date.now() - CAPTURE_RETENTION_MS - 60_000)
+    const past = new Date(Date.now() - CAPTURE_DAYS * 24 * 3_600_000 - 60_000)
     await utimes(join(folder, 'trn_old.png'), past, past)
     await writeFile(join(folder, 'other.txt'), 'kept')
     expect(await keepCapture(folder, 'trn_new', PNG, new Date())).toBe(1)
@@ -186,5 +186,21 @@ describe('the record of a run', () => {
     expect((await stat(join(folder, 'trn_new.png'))).mode & 0o777).toBe(0o600)
     await expect(keepCapture(folder, '../x', PNG, new Date())).rejects.toThrow()
     expect(await readCapture(folder, '../other')).toBeUndefined()
+  })
+
+  it('kept 7 days, or what the space sets, 30 at most; a space with no computer left drops them too', async () => {
+    const lines: string[] = []
+    const days = (raw?: string) => captureDays(raw, (line) => { lines.push(line) })
+    expect([days(), days(''), days('1'), days('30')]).toEqual([7, 7, 1, 30])
+    expect(lines).toEqual([])
+    expect([days('31'), days('0'), days('2.5'), days('toujours')]).toEqual([7, 7, 7, 7])
+    expect(lines).toHaveLength(4)
+    const folder = join(mkdtempSync(join(tmpdir(), 'purge-')), 'machine-captures')
+    expect(await purgeCaptures(folder, new Date(), 7)).toBe(0)
+    await keepCapture(folder, 'trn_a', PNG, new Date(), 30)
+    const later = new Date(Date.now() + 8 * 24 * 3_600_000)
+    expect(await purgeCaptures(folder, later, 30)).toBe(0)
+    expect(await purgeCaptures(folder, later, 7)).toBe(1)
+    expect(await readCapture(folder, 'trn_a')).toBeUndefined()
   })
 })

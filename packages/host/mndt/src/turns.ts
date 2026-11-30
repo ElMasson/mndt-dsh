@@ -187,6 +187,8 @@ export interface TurnSchedulerOptions {
   readonly warn?: (message: string) => void
   /** The instance's IANA time zone, for the date line of every prompt (default: the process's). */
   readonly timeZone?: string
+  /** How many days a computer's capture is kept (machine-activity.ts). */
+  readonly captureDays?: number
   /** The clock (tests). */
   readonly now?: () => Date
 }
@@ -935,7 +937,8 @@ export class TurnScheduler {
       if (entries.length === 0) return {}
       try {
         if (png !== undefined) {
-          const dropped = await keepCapture(capturesFolder(dataDir), turn.id, png, (this.#options.now ?? (() => new Date()))())
+          const at = (this.#options.now ?? (() => new Date()))()
+          const dropped = await keepCapture(capturesFolder(dataDir), turn.id, png, at, this.#options.captureDays)
           if (dropped > 0) this.#log(`mndt: ${dropped} capture(s) of computers dropped, past their retention`)
         }
         return { machineActivity: entries }

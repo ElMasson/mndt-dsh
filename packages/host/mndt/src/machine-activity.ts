@@ -19,8 +19,24 @@ const MAX_RUNS_NOTED = 200
  * a mission or a scheduled run never takes its own.
  */
 const MAX_CAPTURES_HELD = 8
-/** A capture is kept this long on the disk. */
-export const CAPTURE_RETENTION_MS = 30 * 24 * 3_600_000
+/** How long a capture is kept on the disk: it can show its person's mailbox or files (coordination, 30/11). */
+export const CAPTURE_DAYS = 7
+/** The most a space may set (MNDT_CAPTURE_DAYS in its model.env). */
+export const MAX_CAPTURE_DAYS = 30
+
+/**
+ * @param raw - the space's MNDT_CAPTURE_DAYS.
+ * @param warn - told when it is not usable.
+ * @returns the days a capture is kept: 1 to MAX_CAPTURE_DAYS, CAPTURE_DAYS when unset or unusable.
+ */
+export function captureDays(raw: string | undefined, warn: (line: string) => void): number {
+  const value = (raw ?? '').trim()
+  if (value === '') return CAPTURE_DAYS
+  const days = Number(value)
+  if (Number.isInteger(days) && days >= 1 && days <= MAX_CAPTURE_DAYS) return days
+  warn(`mndt: MNDT_CAPTURE_DAYS is not a whole number of days from 1 to ${MAX_CAPTURE_DAYS}: captures are kept ${CAPTURE_DAYS} days`)
+  return CAPTURE_DAYS
+}
 const CAPTURE_NAME = /^[A-Za-z0-9_-]{1,80}$/
 
 interface Noted {
@@ -130,18 +146,32 @@ export const capturesFolder = (dataDir: string): string => join(dataDir, 'machin
 
 /**
  * Keep a turn's capture on the disk, and drop those past their retention.
- * @param folder - the captures' folder. @param turnId - the turn. @param png - base64. @param now - the moment.
+ * @param folder - the captures' folder. @param turnId - the turn. @param png - base64.
+ * @param now - the moment. @param days - how long one is kept.
  * @returns how many old captures were dropped.
  */
-export async function keepCapture(folder: string, turnId: string, png: string, now: Date): Promise<number> {
+export async function keepCapture(folder: string, turnId: string, png: string, now: Date, days = CAPTURE_DAYS): Promise<number> {
   if (!CAPTURE_NAME.test(turnId)) throw new Error('a capture is named after its turn')
   await mkdir(folder, { recursive: true, mode: 0o700 })
   await writeFile(join(folder, `${turnId}.png`), Buffer.from(png, 'base64'), { mode: 0o600 })
+  return purgeCaptures(folder, now, days)
+}
+
+/**
+ * Drop the captures past their retention: at each new one, and once a day
+ * (gateway.ts), so that a space whose computers are no longer used keeps none.
+ * @param folder - the captures' folder. @param now - the moment. @param days - how long one is kept.
+ * @returns how many were dropped.
+ */
+export async function purgeCaptures(folder: string, now: Date, days: number): Promise<number> {
+  const names = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
   let dropped = 0
-  for (const name of await readdir(folder)) {
+  for (const name of names) {
     const file = join(folder, name)
-    const age = now.getTime() - (await stat(file)).mtimeMs
-    if (!name.endsWith('.png') || age <= CAPTURE_RETENTION_MS) continue
+    if (!name.endsWith('.png') || now.getTime() - (await stat(file)).mtimeMs <= days * 24 * 3_600_000) continue
     await rm(file, { force: true })
     dropped += 1
   }

@@ -32,7 +32,7 @@ import { TEAM_MISSION_POLICY } from './tool-policy.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
-import { capturesFolder } from './machine-activity.ts'
+import { captureDays, capturesFolder, purgeCaptures } from './machine-activity.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { parsePrices } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
@@ -289,6 +289,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       engine,
       prices,
       dataDir: dirname(this.statePath),
+      captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
       warn: (message) => { warnOperator(ctx, message) },
       timeZone: this.timeZoneFor(ctx),
     })
@@ -391,6 +392,9 @@ export class WorkbenchGateway extends TypertRemoteService {
     // One pass at a time: a slow pass (a slow disk, a slow role table) never
     // overlaps the next, which would start an automation twice.
     let ticking = false
+    // The old captures of the members' computers: at the first pass, then once a day.
+    let purgedOn = ''
+    const keptDays = captureDays(process.env.MNDT_CAPTURE_DAYS, (line) => { warnOperator(ctx, line) })
     const tick = (): void => {
       const now = new Date()
       // Its sign of life, first: a pass skipped or failing still says the scheduler runs.
@@ -400,6 +404,14 @@ export class WorkbenchGateway extends TypertRemoteService {
       // A reason that blocks every pass is said once a day at most, in the instance's zone.
       const wall = wallClock(now, timeZone)
       const day = `${wall.year}-${String(wall.month).padStart(2, '0')}-${String(wall.day).padStart(2, '0')}`
+      if (purgedOn !== day) {
+        purgedOn = day
+        purgeCaptures(capturesFolder(dirname(this.statePath)), now, keptDays).then((dropped) => {
+          if (dropped > 0) warnOperator(ctx, `mndt: ${dropped} capture(s) of computers dropped, past their ${keptDays} days`)
+        }).catch((error: unknown) => {
+          warnOperatorDaily(ctx, 'captures-purge', `mndt: the old captures of computers could not be dropped (${day}): ${errorShape(error)}`, day)
+        })
+      }
       void (async () => {
         try {
           let items = await readAutomations(this.automationsPath, legacyAt)
