@@ -109,4 +109,30 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
       expect((await screen.findByTestId('machine-activity')).tagName).toBe(you === actor ? 'DETAILS' : 'P')
     }
   })
+
+  it('a scheduled run in its destination follows the same rule; a mission run by hand shows none', () => {
+    const published = (mission: Record<string, unknown>, you: string): HTMLElement | null => {
+      cleanup()
+      const m = {
+        id: 'msg_1', channelId: 'chn_1', author: { kind: 'system' }, text: 'Fait.', mentions: [], createdAt: at, updatedAt: at,
+        mission: { id: 'trn_1', title: 'x', status: 'done', machineActivity: whole, ...mission },
+      } as unknown as ChatMessage
+      render((
+        <WebMessage
+          message={m} header agents={new Map()} cards={[]} canDecide onDecide={vi.fn()} you={you} names={{ [actor]: 'Sophie' }} t={chatFrench}
+        />
+      ))
+      return screen.queryByTestId('machine-activity')
+    }
+    expect(published({ kind: 'scheduled', actor }, actor)?.tagName).toBe('DETAILS')
+    expect(published({ kind: 'scheduled', actor }, 'owner@datanalysis.re')?.textContent).toContain('l\'ordinateur de Sophie')
+    const unnamed = published({ kind: 'scheduled' }, actor)
+    expect(unnamed?.tagName).toBe('P')
+    expect(unnamed?.textContent).toContain('l\'ordinateur d\'un membre')
+    expect(published({ kind: 'custom', actor }, actor)).toBeNull()
+  })
+
+  it('an empty reader or actor never matches', () => {
+    expect(draw(turnOf({ actor: ' ' }), '')?.tagName).toBe('P')
+  })
 })

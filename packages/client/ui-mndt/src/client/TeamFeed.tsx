@@ -7,7 +7,7 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
-import { MachineActivity, machinesWereBusy } from './machineActivity.tsx'
+import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { noticeWords, playedModel } from './notice.ts'
 import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
@@ -454,6 +454,7 @@ export function WebMessage(props: {
   const agent = m.author.kind === 'agent' ? agents.get(m.author.agentId) : undefined
   // A mission's report is a model's text: labelled by its origin, never shown as the host's word.
   const published = publishedMissionOf(m)
+  const scheduledRun = scheduledRunOf(m)
   const name = m.author.kind === 'human'
     ? shownName(m.author.email, props.names)
     : m.author.kind === 'agent' ? agent?.name ?? `@${m.author.agentId}`
@@ -524,6 +525,7 @@ export function WebMessage(props: {
           {t('missionToolsUnavailable', { servers: published.servers.join(', ') })}
         </p>
       )}
+      {scheduledRun === undefined ? undefined : <MachineActivity run={scheduledRun} you={props.you} names={props.names} t={t} />}
       {/* Not verified, and why: said under the answer, which stays valid and is not greyed. */}
       {noticeWords(m, t) === undefined ? undefined : (
         <p className="mw-turn-unchecked" role="note" data-testid="answer-notice">{noticeWords(m, t)}</p>
@@ -550,12 +552,7 @@ export function WebMessage(props: {
           <Fragment key={turn.id}>
             <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} t={t} />
             <ToolsUnavailable turn={turn} t={t} />
-            <MachineActivity
-              turn={turn}
-              you={props.you}
-              whose={typeof turn.actor === 'string' ? shownName(turn.actor, props.names) : t('machineSomeone')}
-              t={t}
-            />
+            <MachineActivity run={turn} you={props.you} names={props.names} t={t} />
             {machinesWereBusy(turn) ? <p className="mw-turn-unchecked" role="note" data-testid="machines-busy">{t('machinesWereBusy')}</p> : undefined}
             {council === undefined ? undefined : (
               <CouncilThread

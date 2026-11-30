@@ -6,9 +6,10 @@
  */
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ChatTurn } from './chat.ts'
+import type { ChatMessage, ChatTurn } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { clock } from './format.ts'
+import { shownName } from './TeamFeed.tsx'
 
 const API = '/mndt-api'
 const CAPTURE = /^\/channels\/[\w-]+\/messages\/[\w-]+\/turns\/[\w-]+\/capture$/u
@@ -41,10 +42,22 @@ function addressOf(raw: unknown): string | undefined {
   }
 }
 
-/** @param turn - a turn. @returns its readable actions, twenty at most. */
-export function actionsOf(turn: ChatTurn): readonly Action[] {
-  if (!Array.isArray(turn.machineActivity)) return []
-  return turn.machineActivity.slice(-20).flatMap((row: unknown): Action[] => {
+/** What a run did on a computer, as served: a turn, or the scheduled run a message publishes. */
+export interface MachineRun { readonly actor?: unknown; readonly machineActivity?: unknown }
+
+/** @param m - a message. @returns the scheduled run it publishes; a mission run by hand shows no activity. */
+export function scheduledRunOf(m: ChatMessage): MachineRun | undefined {
+  if (m.author.kind !== 'system' || m.deletedAt !== undefined) return undefined
+  const raw: unknown = (m as { readonly mission?: unknown }).mission
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const run = raw as MachineRun & { readonly kind?: unknown }
+  return run.kind === 'scheduled' ? run : undefined
+}
+
+/** @param run - a run. @returns its readable actions, twenty at most. */
+export function actionsOf(run: MachineRun): readonly Action[] {
+  if (!Array.isArray(run.machineActivity)) return []
+  return run.machineActivity.slice(-20).flatMap((row: unknown): Action[] => {
     if (typeof row !== 'object' || row === null) return []
     const r = row as Record<string, unknown>
     const kind = KINDS.find(k => k === r.kind)
@@ -86,25 +99,26 @@ function Capture(props: { readonly src: string; readonly t: ChatTranslate }): Re
   )
 }
 
-/** The line under a turn that used its actor's computer; nothing when it did not. */
+/** The line under a run that used its actor's computer; nothing when it did not. */
 export function MachineActivity(props: {
-  readonly turn: ChatTurn
+  readonly run: MachineRun
   /** The reader's address; unknown, no detail is shown. */
   readonly you?: string | undefined
-  readonly whose: string
+  readonly names?: Readonly<Record<string, string>> | undefined
   readonly t: ChatTranslate
 }): ReactNode {
-  const { turn, t } = props
-  const actions = actionsOf(turn)
+  const { run, t } = props
+  const actions = actionsOf(run)
   if (actions.length === 0) return undefined
   const count = (...kinds: readonly Action['kind'][]): number => actions.filter(a => kinds.includes(a.kind)).length
   const pages = count('page')
   const commands = count('command')
   const gestures = count('click', 'type')
-  const mine = props.you !== undefined && typeof turn.actor === 'string'
-    && turn.actor.trim().toLowerCase() === props.you.trim().toLowerCase()
+  const actor = typeof run.actor === 'string' && run.actor.trim() !== '' ? run.actor.trim() : undefined
+  // Both known and the same: an empty reader never matches.
+  const mine = actor !== undefined && props.you !== undefined && actor.toLowerCase() === props.you.trim().toLowerCase()
   const line = [
-    mine ? t('machineUsedYours') : t('machineUsed', { name: props.whose }),
+    mine ? t('machineUsedYours') : actor === undefined ? t('machineUsedSomeone') : t('machineUsed', { name: shownName(actor, props.names) }),
     pages === 0 ? undefined : t(pages === 1 ? 'machinePage' : 'machinePages', { n: pages }),
     commands === 0 ? undefined : t(commands === 1 ? 'machineCommand' : 'machineCommands', { n: commands }),
     gestures === 0 ? undefined : t(gestures === 1 ? 'machineGesture' : 'machineGestures', { n: gestures }),
