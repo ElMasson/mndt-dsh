@@ -29,6 +29,9 @@ export interface ChatAgent {
   readonly routeUnreachable?: unknown
 }
 
+/** Whose a note is: a person's, a channel's, the company's, an agent's. */
+export type MemoryScope = 'person' | 'group' | 'company' | 'agent'
+
 /** A channel: a team one, or the person's own lane (`solo`). */
 export interface ChatChannel {
   readonly id: string
@@ -267,6 +270,16 @@ export interface ChatFace {
    * (`GET /machines/members`, rights.write), never what another's shows. Optional: the team page only.
    */
   machine?(): Promise<unknown>
+  /**
+   * The notes this reader may read in a scope (`GET /memory`, tenth jump), as served: read note by
+   * note by the page. Optional: the team page only.
+   */
+  memory?(query: {
+    readonly scope: MemoryScope
+    readonly channelId?: string
+    readonly agentId?: string
+    readonly q?: string
+  }): Promise<unknown>
   startMachine?(): Promise<unknown>
   stopMachine?(): Promise<unknown>
   machineMembers?(): Promise<unknown>

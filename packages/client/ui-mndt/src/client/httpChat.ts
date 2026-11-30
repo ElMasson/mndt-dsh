@@ -138,6 +138,7 @@ export function createHttpChat(
     },
     createSkill: async markdown => writtenOf(await post<Record<string, unknown>>('/skills', { markdown })),
     updateSkill: async (slug, change) => writtenOf(await post<Record<string, unknown>>(`/skills/${id(slug)}`, change)),
+    memory: async query => get<unknown>(`/memory?${new URLSearchParams(Object.entries(query)).toString()}`),
     machine: async () => get<unknown>('/me/machine'),
     startMachine: async () => (await post<{ machine?: unknown }>('/me/machine/start', {})).machine,
     stopMachine: async () => (await post<{ machine?: unknown }>('/me/machine/stop', {})).machine,

@@ -6,6 +6,7 @@
  * A channel is a perimeter of responsibility (the team, one mandate, the system),
  * every post is typed, and the approval card is the only place a decision is made.
  */
+import { MemoryScreen } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
@@ -1822,30 +1823,40 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             </section>
           )}
           {view !== 'memory' ? undefined : (
-            <section className="mw-screen" data-testid="team-memory">
-              <h1 className="mw-title">{t('shell.memory')}</h1>
-              <p className="mw-intro">{t('shell.memory-intro')}</p>
-              <div className="mw-memory-columns">
-                {MEMORY_COLUMNS.map((column) => {
-                  const notes = state.memories.filter(memory => memory.scope === column.scope)
-                  return (
-                    <section key={column.scope} className="mw-memory-column" aria-label={t(column.title)}>
-                      <h2 className="mw-memory-title"><Icon name={column.icon} />{t(column.title)}</h2>
-                      <p className="mw-memory-help">{t(column.help)}</p>
-                      {notes.length === 0 ? <p className="mw-memory-none">{t('shell.memory-none')}</p> : notes.map(memory => (
-                        <article key={memory.id} className="mw-memory-card" data-testid="team-memory-card">
-                          <p className="mw-memory-text">{memory.text}</p>
-                          <p className="mw-memory-meta">
-                            <span className="mw-chip">{t(kindOf(memory.kind))}</span>
-                            {t('shell.memory-kept-by', { name: shownName(memory.createdBy, team.names) })}
-                          </p>
-                        </article>
-                      ))}
-                    </section>
-                  )
-                })}
-              </div>
-            </section>
+            <MemoryScreen
+              face={chat ?? {}}
+              channels={chatChannels ?? []}
+              agents={chatAgents}
+              names={team.names}
+              title={t('shell.memory')}
+              t={tc}
+              fallback={(
+                <section className="mw-screen" data-testid="team-memory">
+                  <h1 className="mw-title">{t('shell.memory')}</h1>
+                  <p className="mw-intro">{t('shell.memory-intro')}</p>
+                  <div className="mw-memory-columns">
+                    {MEMORY_COLUMNS.map((column) => {
+                      const notes = state.memories.filter(memory => memory.scope === column.scope)
+                      return (
+                        <section key={column.scope} className="mw-memory-column" aria-label={t(column.title)}>
+                          <h2 className="mw-memory-title"><Icon name={column.icon} />{t(column.title)}</h2>
+                          <p className="mw-memory-help">{t(column.help)}</p>
+                          {notes.length === 0 ? <p className="mw-memory-none">{t('shell.memory-none')}</p> : notes.map(memory => (
+                            <article key={memory.id} className="mw-memory-card" data-testid="team-memory-card">
+                              <p className="mw-memory-text">{memory.text}</p>
+                              <p className="mw-memory-meta">
+                                <span className="mw-chip">{t(kindOf(memory.kind))}</span>
+                                {t('shell.memory-kept-by', { name: shownName(memory.createdBy, team.names) })}
+                              </p>
+                            </article>
+                          ))}
+                        </section>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+            />
           )}
           {view !== 'channels' ? undefined : (
             <section className="mw-screen" data-testid="team-channels">
