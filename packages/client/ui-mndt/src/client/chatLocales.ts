@@ -526,6 +526,9 @@ export const chatEn = {
   ctxAgentsOfSpace: 'The space\'s agents:',
   ctxAddAgentLane: 'Add an agent to my lane:',
   ctxAddAgentChannel: 'Add an agent to this channel:',
+  mentionNotHere: '@{handle} is not in this channel: no turn was started.',
+  mentionRetired: '@{handle} is retired: no turn was started.',
+  agentRouteDown: 'model route unreachable',
 } as const
 
 /** One copy key. */
@@ -1052,6 +1055,9 @@ export const chatFr: Record<ChatKey, string> = {
   ctxAgentsOfSpace: 'Les agents de l\'espace :',
   ctxAddAgentLane: 'Ajouter un agent à ma lane :',
   ctxAddAgentChannel: 'Ajouter un agent à ce canal :',
+  mentionNotHere: '@{handle} n\'est pas dans ce canal : aucun tour n\'est parti.',
+  mentionRetired: '@{handle} est retiré : aucun tour n\'est parti.',
+  agentRouteDown: 'route du modèle injoignable',
 }
 
 /** The same slot, mirrored: the registry requires zh. */

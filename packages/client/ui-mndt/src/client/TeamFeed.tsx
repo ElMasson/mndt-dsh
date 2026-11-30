@@ -394,6 +394,23 @@ export function publishedMissionOf(m: ChatMessage): PublishedMission | undefined
   }
 }
 
+/**
+ * The agents a message names that got no turn (#171), read defensively: a row of another shape, or of
+ * a reason the page does not know, is not shown.
+ * @param m - a message. @returns each handle with the key of its sentence.
+ */
+export function ignoredMentionsOf(m: ChatMessage): readonly { readonly handle: string; readonly key: 'mentionNotHere' | 'mentionRetired' }[] {
+  if (!Array.isArray(m.mentionsIgnored)) return []
+  return m.mentionsIgnored.flatMap((row: unknown) => {
+    if (typeof row !== 'object' || row === null) return []
+    const { handle, reason } = row as { readonly handle?: unknown; readonly reason?: unknown }
+    if (typeof handle !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(handle)) return []
+    const key: 'mentionNotHere' | 'mentionRetired' | undefined = reason === 'not-in-channel' ? 'mentionNotHere'
+      : reason === 'retired' ? 'mentionRetired' : undefined
+    return key === undefined ? [] : [{ handle, key }]
+  })
+}
+
 export function WebMessage(props: {
   readonly message: ChatMessage
   /** An agent's answer whose turn then failed: shown greyed, with what it announced said void. */
@@ -498,6 +515,10 @@ export function WebMessage(props: {
           {t('missionToolsUnavailable', { servers: published.servers.join(', ') })}
         </p>
       )}
+      {/* An agent named that got no turn: said, so nobody waits for an answer that cannot come. */}
+      {m.deletedAt !== undefined ? undefined : ignoredMentionsOf(m).map(({ handle, key }) => (
+        <p key={`${key}-${handle}`} className="mw-turn-unchecked" role="note" data-testid="mention-ignored">{t(key, { handle })}</p>
+      ))}
       {props.asks === undefined ? undefined : (
         <PendingQuestion
           escalation={props.asks}
