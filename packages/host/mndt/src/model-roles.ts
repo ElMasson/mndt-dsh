@@ -11,9 +11,9 @@
  * `agent`, and what one mission may cost (`missionEurMax`). No variable naming
  * the file: every step keeps its agent's model, as before. A file that is gone or
  * does not read (an unknown role, an unknown or unpriced route, an author that
- * is not `agent`) refuses the turn, said; never a silent fallback. A route whose
- * variable is empty (a space without Qwen) is unavailable: its roles keep their
- * agent's model, and the operator's log says so once.
+ * is not `agent`, a route whose variable is empty) refuses the turn, said; never
+ * a silent fallback. A space without Qwen declares no such route: create-tenant.sh
+ * renders the default policy from what its model.env configures.
  */
 import { readFile } from 'node:fs/promises'
 import { MAX_EUR_PER_COORDINATED_TURN, priceOf } from './core/index.ts'
@@ -33,8 +33,7 @@ export interface ModelRoute {
 
 /** The space's policy, once read. */
 export interface ModelRoles {
-  /** By name; undefined when its variable is empty (the route is unavailable). */
-  readonly routes: Readonly<Record<string, ModelRoute | undefined>>
+  readonly routes: Readonly<Record<string, ModelRoute>>
   /** By role: a route name, or « agent ». A role absent is « agent ». */
   readonly roles: Readonly<Partial<Record<StepRole, string>>>
   /** The most one mission or briefing may cost, in euros: it has no agent, so no monthly ceiling. Required to run one. */
@@ -46,7 +45,7 @@ export const NO_MODEL_ROLES: ModelRoles = { routes: {}, roles: {} }
 
 /** What reading the policy gave. */
 export type ModelRolesRead =
-  | { readonly ok: true; readonly policy: ModelRoles; readonly unavailable: readonly string[] }
+  | { readonly ok: true; readonly policy: ModelRoles }
   | { readonly ok: false; readonly reason: string }
 
 const ROUTE_NAME = /^[a-z][a-z0-9-]{0,31}$/
@@ -64,7 +63,7 @@ const VARIABLE = /\$\{([A-Z_][A-Z0-9_]*)\}/g
 export function parseModelRoles(
   text: string | undefined, env: Readonly<Record<string, string | undefined>>, prices: PriceGrid,
 ): ModelRolesRead {
-  if (text === undefined) return { ok: true, policy: NO_MODEL_ROLES, unavailable: [] }
+  if (text === undefined) return { ok: true, policy: NO_MODEL_ROLES }
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -77,22 +76,17 @@ export function parseModelRoles(
   if (unknownKeys.length > 0) return { ok: false, reason: `roles.json : clé inconnue ${unknownKeys.join(', ')}` }
   if (rawRoutes === null || typeof rawRoutes !== 'object' || Array.isArray(rawRoutes)) return { ok: false, reason: 'roles.json : routes doit être un objet' }
   if (rawRoles === null || typeof rawRoles !== 'object' || Array.isArray(rawRoles)) return { ok: false, reason: 'roles.json : roles doit être un objet' }
-  const routes: Record<string, ModelRoute | undefined> = {}
-  const unavailable: string[] = []
+  const routes: Record<string, ModelRoute> = {}
   for (const [name, value] of Object.entries(rawRoutes as Record<string, unknown>)) {
     if (!ROUTE_NAME.test(name) || name === 'agent') return { ok: false, reason: `roles.json : nom de route invalide « ${name} »` }
     if (typeof value !== 'string') return { ok: false, reason: `roles.json : la route ${name} doit être « fournisseur/modèle »` }
-    let empty = false
+    let empty: string | undefined
     const expanded = value.replace(VARIABLE, (_whole, variable: string) => {
-      const found = env[variable] ?? ''
-      if (found.trim() === '') empty = true
-      return found.trim()
+      const found = (env[variable] ?? '').trim()
+      if (found === '') empty ??= variable
+      return found
     })
-    if (empty) {
-      routes[name] = undefined
-      unavailable.push(name)
-      continue
-    }
+    if (empty !== undefined) return { ok: false, reason: `roles.json : la route ${name} nomme une variable vide de model.env (${empty})` }
     const slash = expanded.indexOf('/')
     const provider = slash < 0 ? '' : expanded.slice(0, slash)
     const model = slash < 0 ? '' : expanded.slice(slash + 1)
@@ -103,7 +97,7 @@ export function parseModelRoles(
   const roles: Partial<Record<StepRole, string>> = {}
   for (const [role, value] of Object.entries(rawRoles as Record<string, unknown>)) {
     if (!(STEP_ROLES as readonly string[]).includes(role)) return { ok: false, reason: `roles.json : rôle inconnu « ${role} » (connus : ${STEP_ROLES.join(', ')})` }
-    if (typeof value !== 'string' || (value !== 'agent' && !(value in routes))) {
+    if (typeof value !== 'string' || (value !== 'agent' && !Object.hasOwn(routes, value))) {
       return { ok: false, reason: `roles.json : le rôle ${role} nomme une route inconnue « ${String(value)} »` }
     }
     // The author keeps its agent's model: so does the guard between an author and its verifier (same-model).
@@ -114,7 +108,7 @@ export function parseModelRoles(
   if (bound !== undefined && (typeof bound !== 'number' || !Number.isFinite(bound) || bound <= 0 || bound > MAX_EUR_PER_COORDINATED_TURN)) {
     return { ok: false, reason: `roles.json : missionEurMax doit être un montant en euros, de 0 (exclu) à ${MAX_EUR_PER_COORDINATED_TURN}` }
   }
-  return { ok: true, policy: { routes, roles, ...(bound === undefined ? {} : { missionEurMax: bound as number }) }, unavailable }
+  return { ok: true, policy: { routes, roles, ...(bound === undefined ? {} : { missionEurMax: bound as number }) } }
 }
 
 /**
@@ -150,19 +144,17 @@ export function stepRole(suffix: string): StepRole {
   throw new Error(`no step role for the suffix « ${suffix} »`)
 }
 
-const warned = new Set<string>()
 
 /**
  * @param file - roles.json, or undefined when the space declares none.
  * @param env - the workbench's environment.
  * @param prices - the price grid.
- * @param warn - the operator's log: an unavailable route said once.
  * @returns the policy as it reads now (the file is read at each call).
  */
 export async function readModelRoles(
-  file: string | undefined, env: Readonly<Record<string, string | undefined>>, prices: PriceGrid, warn: (line: string) => void,
+  file: string | undefined, env: Readonly<Record<string, string | undefined>>, prices: PriceGrid,
 ): Promise<ModelRolesRead> {
-  if (file === undefined || file === '') return { ok: true, policy: NO_MODEL_ROLES, unavailable: [] }
+  if (file === undefined || file === '') return { ok: true, policy: NO_MODEL_ROLES }
   let text: string | undefined
   try {
     text = await readFile(file, 'utf8')
@@ -173,13 +165,5 @@ export async function readModelRoles(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: false, reason: 'roles.json est absent de l’espace' }
     return { ok: false, reason: 'roles.json ne se lit pas' }
   }
-  const read = parseModelRoles(text, env, prices)
-  if (read.ok) {
-    for (const name of read.unavailable) {
-      if (warned.has(name)) continue
-      warned.add(name)
-      warn(`mndt: the model route « ${name} » of roles.json names an empty variable of model.env: its roles keep their agent's model`)
-    }
-  }
-  return read
+  return parseModelRoles(text, env, prices)
 }

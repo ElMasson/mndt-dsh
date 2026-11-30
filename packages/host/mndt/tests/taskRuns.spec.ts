@@ -276,7 +276,7 @@ describe('the space\'s models by role (roles.json)', () => {
 
   it('the policy\'s file is gone: no model is called, and the run says why', async () => {
     const b = await bench()
-    const tasks = b.scheduler(b.grants, undefined, () => readModelRoles('/nulle-part/roles.json', {}, PRICES, () => undefined))
+    const tasks = b.scheduler(b.grants, undefined, () => readModelRoles('/nulle-part/roles.json', {}, PRICES))
     const task = await b.approve()
     b.set(reunion(26, 8, 2))
     await tasks.tick()

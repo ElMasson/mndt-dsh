@@ -99,6 +99,12 @@ export function missionRequiredServers(mission: Pick<Mission, 'kind'>, factsConf
 /** The note a briefing's prompt carries when the space mounts no facts server. */
 export const NO_FACTS_NOTE = 'Outils indisponibles pour cette mission : workbench_facts (non monté sur cet espace). Ne prétends pas les avoir consultés.'
 
+/**
+ * What a mission's first message reads beyond its prompt, the system and the
+ * tools' schemas: declared, above what a turn with its tools read on the
+ * instance (10 613 tokens for « bonjou », 26/11).
+ */
+const MISSION_FRAME_TOKENS = 15_000
 /** A mission stopped, or not started, at its declared bound (its kind is read from it: missionFailureKind). */
 const MISSION_OVER_BOUND = 'le coût de la mission a atteint sa borne'
 /** The operator-log key of the « briefing without facts » warning. */
@@ -342,7 +348,8 @@ export class DshMissionRunner {
       const framed = (this.#options.frame ?? defaultFrame)(mission)
       const prompt = `${mission.kind === 'briefing' && !facts ? `${framed}\n\n${NO_FACTS_NOTE}` : framed}\n\n${dated}`
       // The first message too must fit.
-      const first = boundPrice === undefined ? 0 : eurOf({ input: estimatedTokens(prompt), output: outputCap }, boundPrice)
+      const reserved = { input: estimatedTokens(prompt) + MISSION_FRAME_TOKENS, output: outputCap }
+      const first = boundPrice === undefined ? 0 : eurOf(reserved, boundPrice)
       if (bound !== undefined && first > bound) throw new Refusal(MISSION_OVER_BOUND)
       run = engine.start({
         script: `return await agent(${JSON.stringify(prompt)})`,

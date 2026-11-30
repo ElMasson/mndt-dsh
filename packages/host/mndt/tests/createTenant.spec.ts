@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
@@ -32,8 +32,15 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     const live = join(root, 'data/mndt/datanalysis/live')
     const args = ['datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re']
     create(root, ...args)
+    // No vLLM model in model.env yet: the default names no such route.
+    const bare = JSON.parse(readFileSync(join(live, 'roles.json'), 'utf8')) as { routes: object; roles: Record<string, string> }
+    expect(Object.keys(bare.routes)).toEqual(['jugement'])
+    expect([bare.roles.worker, bare.roles.mission, bare.roles.verifier]).toEqual(['agent', 'agent', 'jugement'])
+    writeFileSync(join(live, 'model.env'), 'VLLM_QWEN_MODEL=qwen3.5\n')
+    rmSync(join(live, 'roles.json'))
+    create(root, ...args)
     const roles = JSON.parse(readFileSync(join(live, 'roles.json'), 'utf8')) as Record<string, unknown>
-    expect(roles.missionEurMax).toBe(1)
+    expect(roles).toMatchObject({ missionEurMax: 1, routes: { volume: 'vllm-qwen/${VLLM_QWEN_MODEL}' }, roles: { worker: 'volume', mission: 'volume' } })
     expect(readFileSync(join(root, 'opt/mndt/datanalysis/docker-compose.yml'), 'utf8')).toContain('DSH_MNDT_MODEL_ROLES_FILE: /state/roles.json')
     // The operator's own is kept, byte for byte.
     const own = JSON.stringify({ ...roles, missionEurMax: 2 })
@@ -49,7 +56,13 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     // An older price grid kept by the update, without the policy's route.
     writeFileSync(join(live, 'roles.json'), own)
     writeFileSync(join(live, 'prices.json'), '{"models": {"vllm-qwen/*": {"input": 0, "output": 0}}}')
-    expect(refused()).toContain('the route jugement of roles.json has no price')
+    expect(refused()).toContain('the route jugement (scaleway-genapi/glm-5.3) has no price')
+    // A route named, its variable emptied since.
+    rmSync(join(live, 'prices.json'))
+    writeFileSync(join(live, 'model.env'), 'VLLM_QWEN_MODEL=\n')
+    expect(refused()).toContain('empty variable of model.env (VLLM_QWEN_MODEL)')
+    // Refused before anything is written: the price grid above was not put back.
+    expect(existsSync(join(live, 'prices.json'))).toBe(false)
   })
 
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {

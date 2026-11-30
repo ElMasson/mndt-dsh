@@ -23,8 +23,7 @@ function policyOf(text: string, environment: Readonly<Record<string, string | un
 
 describe('the space\'s models by role (roles.json)', () => {
   it('the default policy: volume on Qwen, jugement on GLM, the author and the reading of advice on their agent', () => {
-    const { policy, unavailable } = policyOf(defaultPolicy)
-    expect(unavailable).toEqual([])
+    const { policy } = policyOf(defaultPolicy)
     expect(policy.missionEurMax).toBe(1)
     for (const role of ['worker', 'peer', 'scheduled', 'mission'] as const) {
       expect(resolveModel(policy, role, assistant)).toEqual({ provider: 'vllm-qwen', model: 'qwen-test', route: 'volume' })
@@ -39,15 +38,14 @@ describe('the space\'s models by role (roles.json)', () => {
 
   it('no file, no policy: every role keeps its agent\'s model, as before', () => {
     const read = parseModelRoles(undefined, env, prices)
-    expect(read).toEqual({ ok: true, policy: NO_MODEL_ROLES, unavailable: [] })
+    expect(read).toEqual({ ok: true, policy: NO_MODEL_ROLES })
     expect(resolveModel(NO_MODEL_ROLES, 'verifier', analyste)).toEqual(analyste)
   })
 
-  it('a route whose variable is empty is unavailable: its roles keep their agent\'s model, and it is said', () => {
-    const { policy, unavailable } = policyOf(defaultPolicy, { VLLM_QWEN_MODEL: '' })
-    expect(unavailable).toEqual(['volume'])
-    expect(resolveModel(policy, 'worker', assistant)).toEqual(assistant)
-    expect(resolveModel(policy, 'verifier', assistant).route).toBe('jugement')
+  it('a route whose variable is empty refuses the policy, naming the variable: never a silent fallback to the agent\'s model', () => {
+    for (const unset of [{}, { VLLM_QWEN_MODEL: '' }, { VLLM_QWEN_MODEL: '  ' }]) {
+      expect(parseModelRoles(defaultPolicy, unset, prices)).toEqual({ ok: false, reason: 'roles.json : la route volume nomme une variable vide de model.env (VLLM_QWEN_MODEL)' })
+    }
   })
 
   it('refuses the whole file, in a sentence, never a silent fallback', () => {
@@ -86,25 +84,21 @@ describe('the space\'s models by role (roles.json)', () => {
     for (const unknown of ['x', 'w', 'cpe', 'h1', 'vv']) expect(() => stepRole(unknown)).toThrow()
   })
 
-  it('is read at each call, warns once per unavailable route, and says when the file cannot be read', async () => {
+  it('is read at each call, and says when the file cannot be read', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'roles-'))
     try {
       const file = join(dir, 'roles.json')
-      const warned: string[] = []
-      const warn = (line: string): void => { warned.push(line) }
       // The variable names a file that is not there: refused, never « no policy » (C on #178).
-      expect(await readModelRoles(file, env, prices, warn)).toEqual({ ok: false, reason: 'roles.json est absent de l’espace' })
+      expect(await readModelRoles(file, env, prices)).toEqual({ ok: false, reason: 'roles.json est absent de l’espace' })
       // Only an unset variable means no policy.
-      expect(await readModelRoles(undefined, env, prices, warn)).toEqual({ ok: true, policy: NO_MODEL_ROLES, unavailable: [] })
-      expect(await readModelRoles('', env, prices, warn)).toEqual({ ok: true, policy: NO_MODEL_ROLES, unavailable: [] })
+      expect(await readModelRoles(undefined, env, prices)).toEqual({ ok: true, policy: NO_MODEL_ROLES })
+      expect(await readModelRoles('', env, prices)).toEqual({ ok: true, policy: NO_MODEL_ROLES })
       await writeFile(file, defaultPolicy)
-      const read = await readModelRoles(file, { VLLM_QWEN_MODEL: '' }, prices, warn)
-      expect(read.ok).toBe(true)
-      await readModelRoles(file, { VLLM_QWEN_MODEL: '' }, prices, warn)
-      expect(warned.filter(line => line.includes('« volume »'))).toHaveLength(1)
+      expect((await readModelRoles(file, env, prices)).ok).toBe(true)
+      expect(await readModelRoles(file, { VLLM_QWEN_MODEL: '' }, prices)).toMatchObject({ ok: false })
       await writeFile(file, '{"roles": {"verifier": "nulle-part"}}')
-      expect(await readModelRoles(file, env, prices, warn)).toMatchObject({ ok: false })
-      expect(await readModelRoles(dir, env, prices, warn)).toEqual({ ok: false, reason: 'roles.json ne se lit pas' })
+      expect(await readModelRoles(file, env, prices)).toMatchObject({ ok: false })
+      expect(await readModelRoles(dir, env, prices)).toEqual({ ok: false, reason: 'roles.json ne se lit pas' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

@@ -214,6 +214,10 @@ VLLM_QWEN_MODEL=fake-qwen
 CANARY_SECRET_MODEL_ENV=CANARY_SECRET_model_env_value
 MNDT_PROBE_DSN=postgres://team:CANARY_SECRET_innocuous_live@db:5432/team
 ENV
+# As the guide says at a first installation: the default models by role, again,
+# once model.env names the vLLM model (create-tenant.sh rendered them without).
+rm -f "$data/roles.json"
+python3 "$deploy/llm/check-roles.py" --default "$deploy/llm/roles.json" "$data/prices.json" "$data/model.env" > "$data/roles.json" || die roles "the default models by role were not written"
 MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/model.env" || die routes "the LLM routes were not written"
 fake_scaleway
 # An admin who is not the owner: missions and automations stay closed to them.

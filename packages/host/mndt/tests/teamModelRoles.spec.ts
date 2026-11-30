@@ -99,6 +99,9 @@ describe('the models by role: the step is played on its role\'s model, the agent
     const reply = ((await b.service.messages(channel)) as readonly Message[]).find(m => m.author.kind === 'agent')
     // The code beside the text, never in it.
     expect(reply).toMatchObject({ text: 'brouillon', notice: 'unverified-same-model' })
+    // Served with the message, to its channel's members alone.
+    expect(JSON.stringify(await b.call('GET', `/channels/${channel}/messages`))).toContain('"notice":"unverified-same-model"')
+    expect((await b.service.channelsOf('etranger@datanalysis.re')).some(theirs => theirs.id === channel)).toBe(false)
     // And the next turn's prompt reads the text alone.
     await ask(b, channel)
     const next = b.engine.seen.at(-1)?.prompt ?? ''
