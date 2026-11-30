@@ -8,7 +8,7 @@
  * accepts; there is no « changes requested » to show.
  */
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
-import { noticeWords, playedModel } from './notice.ts'
+import { fallbackWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -349,9 +349,10 @@ export function originOf(card: ThreadCard): 'lane' | 'channel' | undefined {
 }
 
 /** A failed mission's own categories, in its words; a turn's categories (a scheduled run) after them. */
-const REASON_WORDS: ReadonlyMap<string, 'missionReasonNoAnswer' | 'missionReasonCut' | 'missionReasonCancelled' | 'missionReasonTools' | 'missionReasonFailed' | 'missionReasonBudget'> = new Map([
+const REASON_WORDS: ReadonlyMap<string, 'missionReasonNoAnswer' | 'missionReasonCut' | 'missionReasonCancelled' | 'missionReasonTools' | 'missionReasonFailed' | 'missionReasonBudget' | 'missionReasonRoute'> = new Map([
   ['no-answer', 'missionReasonNoAnswer'], ['cut', 'missionReasonCut'], ['cancelled', 'missionReasonCancelled'],
   ['tools', 'missionReasonTools'], ['failed', 'missionReasonFailed'], ['budget', 'missionReasonBudget'],
+  ['route-unreachable', 'missionReasonRoute'],
 ] as const)
 
 /** @param kind - a served category. @param t - the copy. @returns its words; an unknown one, the generic failure. */
@@ -370,6 +371,9 @@ interface PublishedMission {
    */
   readonly scheduled: boolean
   readonly failed: boolean
+  /** The unreachable route it was played on the fallback of, and the model that played it (#182). */
+  readonly fallbackFrom?: string
+  readonly model?: string | undefined
   /** Why it failed, as the host's category (never the provider's text); any string, read by lookup. */
   readonly reasonKind?: string
   readonly eur?: number
@@ -395,6 +399,8 @@ export function publishedMissionOf(m: ChatMessage): PublishedMission | undefined
     ...(typeof at('reasonKind') === 'string' ? { reasonKind: at('reasonKind') as string } : {}),
     ...(typeof eur === 'number' && Number.isFinite(eur) && eur >= 0 ? { eur } : {}),
     // Server names only (a technical format), as on a turn.
+    ...(typeof at('fallbackFrom') === 'string' && routesLeft(at('fallbackFrom')).length === 1 ? { fallbackFrom: at('fallbackFrom') as string } : {}),
+    ...(playedModel(at('model')) === undefined ? {} : { model: playedModel(at('model'))?.model }),
     servers: Array.isArray(tools) ? tools.filter((s): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(s)) : [],
   }
 }
@@ -490,7 +496,7 @@ export function WebMessage(props: {
           {published === undefined || published.title === '' ? undefined : (
             <span className="mw-message-time" data-testid="mission-title">{published.title}</span>
           )}
-          {published?.eur === undefined ? undefined : <span className="mw-message-time" data-testid="mission-eur">{euros(published.eur)}</span>}
+          {published?.eur === undefined ? undefined : <span className="mw-message-time" data-testid="mission-eur" title={published.model}>{euros(published.eur)}</span>}
           <span className="mw-message-time">{clock(m.createdAt)}</span>
         </div>
       )}
@@ -525,6 +531,9 @@ export function WebMessage(props: {
           {t('missionToolsUnavailable', { servers: published.servers.join(', ') })}
         </p>
       )}
+      {published?.fallbackFrom === undefined ? undefined : (
+        <p className="mw-ctx-small mw-ctx-muted" data-testid="mission-fallback">{fallbackWords(published.fallbackFrom, t)}</p>
+      )}
       {scheduledRun === undefined ? undefined : <MachineActivity run={scheduledRun} you={props.you} names={props.names} t={t} />}
       {/* Not verified, and why: said under the answer, which stays valid and is not greyed. */}
       {noticeWords(m, t) === undefined ? undefined : (
@@ -552,6 +561,9 @@ export function WebMessage(props: {
           <Fragment key={turn.id}>
             <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} t={t} />
             <ToolsUnavailable turn={turn} t={t} />
+            {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
+              <p className="mw-ctx-small mw-ctx-muted" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</p>
+            )}
             <MachineActivity run={turn} you={props.you} names={props.names} t={t} />
             {machinesWereBusy(turn) ? <p className="mw-turn-unchecked" role="note" data-testid="machines-busy">{t('machinesWereBusy')}</p> : undefined}
             {council === undefined ? undefined : (

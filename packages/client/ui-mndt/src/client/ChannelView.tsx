@@ -7,7 +7,7 @@
  * whether a turn runs or is refused, what it cost. A message never decides anything; a card is
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
-import { noticeWords, noticedBy } from './notice.ts'
+import { fallbackWords, noticeWords, noticedBy } from './notice.ts'
 import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
@@ -26,7 +26,7 @@ import { isHostDown } from './hostDown.ts'
 import { renderBrief } from './markdown.tsx'
 import { authorName, mergeThread, personName, settledTurns } from './thread.ts'
 import { clock, euros, pageLanguage } from './format.ts'
-import { DaySeparator, WebMessage, placeOf } from './TeamFeed.tsx'
+import { DaySeparator, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
 
 export { euros } from './format.ts'
 
@@ -191,6 +191,10 @@ function TurnLine(props: {
           {turn.status === 'failed' ? t('turnFailedBecause', { reason: turnEndWords(turn, t) ?? '' }) : turnEndWords(turn, t)}
         </span>
       )}
+      {/* A fallback is paid at its own price: said here as in the team's look. */}
+      {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
+        <span className="mndt-hint" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</span>
+      )}
       {turn.sessionId === undefined ? undefined : props.openTrace === undefined ? (
         <code className="mndt-hint">{t('traceId', { id: turn.sessionId })}</code>
       ) : (
@@ -305,6 +309,9 @@ function MessageView(props: {
       )}
       {/* Never an answer that looks verified when the host says it is not (#178 took it out of the text). */}
       {noticeWords(m, t) === undefined ? undefined : <p className="mndt-hint" role="note" data-testid="answer-notice">{noticeWords(m, t)}</p>}
+      {fallbackWords(publishedMissionOf(m)?.fallbackFrom, t) === undefined ? undefined : (
+        <p className="mndt-hint" data-testid="mission-fallback">{fallbackWords(publishedMissionOf(m)?.fallbackFrom, t)}</p>
+      )}
       {(m.turns ?? []).map(turn => (
         <TurnLine key={turn.id} turn={turn} agent={agents.get(turn.agentId)} openTrace={props.openTrace} t={t} />
       ))}

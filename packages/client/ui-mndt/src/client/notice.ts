@@ -7,13 +7,14 @@
 import type { ChatMessage } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 
-type NoticeKey = 'noticeSameModel' | 'noticeNoVerifier' | 'noticeCeiling' | 'noticeNoPrice' | 'noticeUnreadable' | 'noticeRemarks'
+type NoticeKey = 'noticeSameModel' | 'noticeNoVerifier' | 'noticeCeiling' | 'noticeNoPrice' | 'noticeUnreadable' | 'noticeRoute' | 'noticeRemarks'
 const NOTICES: ReadonlyMap<string, NoticeKey> = new Map<string, NoticeKey>([
   ['unverified-same-model', 'noticeSameModel'],
   ['unverified-no-verifier', 'noticeNoVerifier'],
   ['unverified-ceiling', 'noticeCeiling'],
   ['unverified-no-price', 'noticeNoPrice'],
   ['unverified-unreadable', 'noticeUnreadable'],
+  ['unverified-route-unreachable', 'noticeRoute'],
   ['remarks-not-corrected', 'noticeRemarks'],
 ])
 
@@ -47,4 +48,22 @@ export function playedModel(raw: unknown): { readonly provider: string; readonly
   if (typeof raw !== 'string' || raw.length > 160) return undefined
   const found = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._:/-]+)$/u.exec(raw)
   return found?.[1] === undefined || found[2] === undefined ? undefined : { provider: found[1], model: found[2] }
+}
+
+const ROUTE = /^[a-z][a-z0-9-]{0,31}$/u
+
+/**
+ * @param raw - `fallbackFrom` as served (#182): a route's name, or on a turn several.
+ * @returns the names that read as a route's (the core's format), each once, eight at most.
+ */
+export function routesLeft(raw: unknown): readonly string[] {
+  const rows: readonly unknown[] = Array.isArray(raw) ? raw : [raw]
+  return [...new Set(rows.filter((r): r is string => typeof r === 'string' && ROUTE.test(r)))].slice(0, 8)
+}
+
+/** @param raw - `fallbackFrom` as served. @param t - the copy. @returns the sentence that says it, or undefined. */
+export function fallbackWords(raw: unknown, t: ChatTranslate): string | undefined {
+  const routes = routesLeft(raw)
+  if (routes.length === 0) return undefined
+  return t(routes.length === 1 ? 'routeFallback' : 'routesFallback', { routes: routes.join(', ') })
 }

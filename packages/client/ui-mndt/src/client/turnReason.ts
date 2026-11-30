@@ -9,7 +9,7 @@ import type { ChatTranslate } from './chatLocales.ts'
 
 /** The core's categories of a turn's ending (#157): their word, used only when the host's sentence is empty. */
 type EndWord = 'endNoAnswer' | 'endMaxTokens' | 'endCancelled' | 'endTools' | 'endError' | 'endBudget' | 'endBlocked'
-  | 'endAborted' | 'endInterrupted' | 'endRefused' | 'endStale' | 'endRestart'
+  | 'endAborted' | 'endInterrupted' | 'endRefused' | 'endStale' | 'endRestart' | 'endRoute'
 const KINDS: ReadonlyMap<string, EndWord> = new Map<string, EndWord>([
   ['no-answer', 'endNoAnswer'],
   ['cut', 'endMaxTokens'],
@@ -23,6 +23,7 @@ const KINDS: ReadonlyMap<string, EndWord> = new Map<string, EndWord>([
   ['refused', 'endRefused'],
   ['stale', 'endStale'],
   ['restart', 'endRestart'],
+  ['route-unreachable', 'endRoute'],
 ])
 
 /**

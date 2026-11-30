@@ -556,6 +556,12 @@ export const chatEn = {
   captureSmaller: 'Reduce the capture',
   captureGone: 'The capture is no longer kept.',
   machinesWereBusy: 'Every computer of the space was taken: the agent could not use one.',
+  noticeRoute: 'Not verified: the model\'s route does not answer.',
+  routeFallback: 'Route {routes} was not answering: played on its fallback.',
+  routesFallback: 'Routes {routes} were not answering: played on their fallback.',
+  stepFallback: 'fallback of {route}',
+  missionReasonRoute: 'the model\'s route does not answer',
+  endRoute: 'the model\'s route does not answer',
 } as const
 
 /** One copy key. */
@@ -1112,6 +1118,12 @@ export const chatFr: Record<ChatKey, string> = {
   captureSmaller: 'Réduire la capture',
   captureGone: 'La capture n\'est plus gardée.',
   machinesWereBusy: 'Les ordinateurs de l\'espace étaient tous occupés : l\'agent n\'a pas pu en utiliser un.',
+  noticeRoute: 'Non vérifiée : la route du modèle ne répond pas.',
+  routeFallback: 'La route {routes} ne répondait pas : joué sur son repli.',
+  routesFallback: 'Les routes {routes} ne répondaient pas : joué sur leur repli.',
+  stepFallback: 'repli de {route}',
+  missionReasonRoute: 'la route du modèle ne répond pas',
+  endRoute: 'la route du modèle ne répond pas',
 }
 
 /** The same slot, mirrored: the registry requires zh. */
