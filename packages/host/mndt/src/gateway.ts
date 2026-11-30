@@ -415,6 +415,11 @@ export class WorkbenchGateway extends TypertRemoteService {
         purgedOn = day
         // Its mode first: the owner's alone, at each start too.
         const captures = capturesFolder(dirname(this.statePath))
+        this.service.purgeMachineActivity(new Date(now.getTime() - keptDays * 24 * 3_600_000).toISOString()).then((dropped) => {
+          if (dropped > 0) warnOperator(ctx, `mndt: what ${dropped} run(s) did on computers forgotten, past ${keptDays} days`)
+        }).catch((error: unknown) => {
+          warnOperatorDaily(ctx, 'activity-purge', `mndt: the old activity on computers could not be forgotten (${day}): ${errorShape(error)}`, day)
+        })
         ownFolder(captures).then(() => purgeCaptures(captures, now, keptDays)).then((dropped) => {
           if (dropped > 0) warnOperator(ctx, `mndt: ${dropped} capture(s) of computers dropped, past their ${keptDays} days`)
         }).catch((error: unknown) => {

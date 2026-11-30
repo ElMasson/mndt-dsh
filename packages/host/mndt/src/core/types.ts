@@ -685,6 +685,8 @@ export interface MessageMission {
   /** On a task's run: the task, and the agent that ran it (its cost counts on that agent's ceiling). */
   readonly scheduleId?: string
   readonly agentId?: string
+  /** As served with machineActivity, and only then: whose computer it was, the task's requester. */
+  readonly actor?: string
   /** As served (servedMessage): what a task's run did on its requester's computer. */
   readonly machineActivity?: readonly ServedMachineEntry[]
 }

@@ -10,7 +10,7 @@ import { chmod, mkdir, readdir, stat, symlink, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
+import { MemoryStore, runsOf, WorkbenchService } from '../src/core/index.ts'
 import type { Message, ServedMachineEntry } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import { CAPTURE_DAYS, captureDays, capturesFolder, MAX_MACHINE_ACTIVITY, keepCapture, MAX_CAPTURE_BYTES, noteMachineAction, ownFolder, purgeCaptures, readCapture, takeMachineActivity } from '../src/machine-activity.ts'
@@ -218,6 +218,33 @@ describe('no other surface serves it', () => {
       expect((await ranOf(who)).map(entry => Object.keys(entry).sort())).toEqual([['at', 'kind'], ['at', 'kind'], ['at', 'kind']])
       expect((await b.call('GET', own[2]?.imageUrl ?? '', who)).status).toBe(404)
     }
+    // Whose computer it was, with the activity and only with it.
+    const missionOf = async () => ((await b.call('GET', `/channels/${b.channel.id}/messages`, viewer)).body as { messages: Message[] }).messages
+      .find(message => message.mission?.kind === 'scheduled')
+    expect((await missionOf())?.mission).toMatchObject({ actor, machineActivity: expect.any(Array) })
+    // Forgotten: neither any more; and nothing of it was stored on the message.
+    expect((await b.service.snapshot()).messages?.find(message => message.mission?.kind === 'scheduled')?.mission).not.toHaveProperty('actor')
+    expect(await b.service.purgeMachineActivity(new Date(Date.now() + 8 * 24 * 3_600_000).toISOString())).toBe(2)
+    expect((await missionOf())?.mission).not.toHaveProperty('actor')
+    expect((await missionOf())?.mission).not.toHaveProperty('machineActivity')
+  })
+
+  it('an activity of 8 days is forgotten, one of 6 is kept; both counted', async () => {
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const ago = (days: number) => new Date(Date.now() - days * 24 * 3_600_000).toISOString()
+    for (const days of [8, 6]) {
+      await service.recordMachineActivity(`run_${days}`, { actor, channelId: 'chn_1', entries: [{ at: ago(9), kind: 'page' }, { at: ago(days), kind: 'click' }] })
+    }
+    expect(await service.purgeMachineActivity(ago(7))).toBe(1)
+    expect(Object.keys((await service.snapshot()).machineActivity ?? {})).toEqual(['run_6'])
+    expect(await service.purgeMachineActivity(ago(7))).toBe(0)
+  })
+
+  it('a message shows its turns\' runs and the task\'s run it reports, never a mission\'s: what its deletion drops', () => {
+    const message = (fields: object): Message => ({ id: 'm', channelId: 'c', ...fields }) as unknown as Message
+    expect(runsOf(message({ turns: [{ id: 'trn_1' }, { id: 'trn_2' }] }))).toEqual(['trn_1', 'trn_2'])
+    expect(runsOf(message({ mission: { id: 'run_1', kind: 'scheduled' } }))).toEqual(['run_1'])
+    expect(runsOf(message({ mission: { id: 'msn_1', kind: 'briefing' } }))).toEqual([])
   })
 })
 

@@ -47,7 +47,7 @@ import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, TurnF
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
-import { SLUG, freeSlug, mentionsOf, slugOf } from './conversation.ts'
+import { runsOf, SLUG, freeSlug, mentionsOf, slugOf } from './conversation.ts'
 import { isPlainAscii } from './address.ts'
 
 /**
@@ -2691,7 +2691,7 @@ export class WorkbenchService {
       const message = (state.messages ?? []).find(candidate => candidate.id === id && candidate.channelId === channelId)
       if (message === undefined) throw new Refusal(`no message ${id}`)
       if (message.author.kind !== 'human' || message.author.email !== actor) throw new Refusal('only its author deletes a message')
-      const runs = new Set((message.turns ?? []).map(turn => turn.id))
+      const runs = new Set(runsOf(message))
       const at = this.#at()
       const next: Message = {
         ...message,
@@ -2756,6 +2756,21 @@ export class WorkbenchService {
     return this.#write(state => ({
       state: { ...state, machineActivity: { ...state.machineActivity, [runId]: activity } }, event: [], value: undefined,
     }))
+  }
+
+  /**
+   * Forget what runs did on a computer past its retention, the captures' own.
+   * @param before - ISO: a run whose last action is older is forgotten.
+   * @returns how many runs were.
+   */
+  async purgeMachineActivity(before: string): Promise<number> {
+    const old = (activity: MachineActivity): boolean => (activity.entries.at(-1)?.at ?? '') < before
+    if (!Object.values((await this.#ready()).machineActivity ?? {}).some(old)) return 0
+    return this.#write((state) => {
+      const known = Object.entries(state.machineActivity ?? {})
+      const kept = known.filter(([, activity]) => !old(activity))
+      return { state: { ...state, machineActivity: Object.fromEntries(kept) }, event: [], value: known.length - kept.length }
+    })
   }
 
   /**

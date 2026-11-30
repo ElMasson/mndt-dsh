@@ -715,6 +715,11 @@ function servedMachineEntries(message: Message, runId: string, activity: Machine
     : { at: entry.at, kind: entry.kind })
 }
 
+/** @param message - a message. @returns the runs it shows: its turns, or the task's run it reports. */
+export function runsOf(message: Message): readonly string[] {
+  return [...(message.turns ?? []).map(turn => turn.id), ...(message.mission?.kind === 'scheduled' ? [message.mission.id] : [])]
+}
+
 /** A message as one reader may get it: the only form an answer carries (servedMessage makes it). */
 export type ServedMessage = Message & { readonly [SERVED]: true }
 declare const SERVED: unique symbol
@@ -751,7 +756,7 @@ export function servedMessage(
       }),
     ...(mission === undefined || ran === undefined
       ? {}
-      : { mission: { ...mission, machineActivity: servedMachineEntries(message, mission.id, ran, reader) } }),
+      : { mission: { ...mission, actor: ran.actor, machineActivity: servedMachineEntries(message, mission.id, ran, reader) } }),
   } as ServedMessage
 }
 

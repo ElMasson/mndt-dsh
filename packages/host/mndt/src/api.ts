@@ -8,7 +8,7 @@
  */
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, isMissionKind, ContextRefusal, CoordinationRefusal, HelpRefusal, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
+import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, isMissionKind, ContextRefusal, CoordinationRefusal, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
 import { checkedScheduleProposal, instanceTimeZone, nextRuns, runsThisMonth, ScheduleRefusal, wallClock } from './core/index.ts'
 import type { Message, Schedule, ScheduleDestination, ScheduleProposal, ServedMessage } from './core/index.ts'
 import type {
@@ -644,8 +644,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       const absent = respond(404, { error: 'no capture', code: 'no-capture' })
       const runId = parts[5] ?? ''
       const message = (await service.messages(channel.id)).find(candidate => candidate.id === parts[3])
-      const own = message?.deletedAt === undefined
-        && ((message?.turns ?? []).some(turn => turn.id === runId) || (message?.mission?.kind === 'scheduled' && message.mission.id === runId))
+      const own = message?.deletedAt === undefined && message !== undefined && runsOf(message).includes(runId)
       const did = own ? activities?.[runId] : undefined
       if (did?.channelId !== channel.id || did.actor.trim().toLowerCase() !== identity.trim().toLowerCase()) return absent
       if (options.capturesDir === undefined || !did.entries.some(entry => entry.capture === true)) return absent
@@ -656,7 +655,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     if (request.method === 'POST' && parts.length === 5 && parts[2] === 'messages' && parts[4] === 'delete') {
       const message = await service.deleteMessage(channel.id, parts[3] ?? '', identity)
       options.turns?.stop({ messageId: message.id })
-      if (options.capturesDir !== undefined) await dropCaptures(options.capturesDir, (message.turns ?? []).map(turn => turn.id))
+      if (options.capturesDir !== undefined) await dropCaptures(options.capturesDir, runsOf(message))
       // A deleted message may carry a help still running: served like any other.
       return respond(200, { message: served(message) })
     }
