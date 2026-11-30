@@ -28,6 +28,7 @@ import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
 import { NO_MODEL_ROLES, resolveModel } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
+import { settleMachineActivity } from './machine-activity.ts'
 import { channelFolder, RouteUnreachable } from './turns.ts'
 import type { TurnEngine } from './turns.ts'
 
@@ -77,6 +78,8 @@ export interface TaskSchedulerOptions {
   /** The role table: a requester gone from it, or now a viewer, no longer acts. */
   readonly grants: GrantSource
   /** Where each channel's folder lives (the run's working directory). */
+  /** How many days a computer's capture is kept (machine-activity.ts). */
+  readonly captureDays?: number
   readonly dataDir: string
   readonly timeZone: string
   /** The operator's line. */
@@ -255,6 +258,12 @@ export class TaskScheduler {
     const startedAt = started.toISOString()
     let release = (): void => undefined
     let agentId: string | undefined
+    // Whose computer its tools act on, once it runs.
+    let ran: { readonly actor: string; readonly channelId: string } | undefined
+    const keepMachine = async (): Promise<void> => {
+      if (ran === undefined) return
+      await settleMachineActivity(service, dataDir, { id: runId, ...ran }, { now: this.#now(), days: this.#options.captureDays, log: warn })
+    }
     try {
       // Read again under a write: still active, not deleted. Otherwise nothing runs.
       const schedule = await service.confirmScheduleRun(id)
@@ -306,6 +315,7 @@ export class TaskScheduler {
       const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}\n\n${dateLine(started, timeZone)}`
       // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
       release = reserveSpend(agent.id, schedule.eurPerRun)
+      ran = { actor: schedule.requestedBy, channelId: channel.id }
       const output = await engine.run({
         turnId: runId,
         runId,
@@ -327,6 +337,7 @@ export class TaskScheduler {
       await service.clearRouteUnreachable(agent.id)
       const eur = output.tokens === undefined ? undefined : eurOf(output.tokens, price)
       const text = output.text.trim()
+      await keepMachine()
       await service.publishScheduleRun(id, {
         runId,
         text: text === '' ? NO_RUN_TEXT : text,
@@ -341,6 +352,7 @@ export class TaskScheduler {
       if (error instanceof RouteUnreachable && agentId !== undefined) await service.noteRouteFailure(agentId)
       // The engine's or a provider's words go to the operator's log; the destination reads the host's sentence.
       const failed = turnFailure(error, warn, `task ${id} (run ${runId})`)
+      await keepMachine()
       await service.publishScheduleRun(id, { runId, text: failed.reason, status: 'failed', startedAt, reasonKind: failed.kind })
     } finally {
       release()

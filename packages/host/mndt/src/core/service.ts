@@ -43,11 +43,11 @@ import type {
   WorkbenchState,
 } from './types.ts'
 import type { WorkbenchStore } from './store.ts'
-import type { Mandate, MessageNotice, MissionFailureKind, TurnFailureKind } from './types.ts'
+import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
-import { SLUG, freeSlug, mentionsOf, slugOf } from './conversation.ts'
+import { runsOf, SLUG, freeSlug, mentionsOf, slugOf } from './conversation.ts'
 import { isPlainAscii } from './address.ts'
 
 /**
@@ -2691,6 +2691,7 @@ export class WorkbenchService {
       const message = (state.messages ?? []).find(candidate => candidate.id === id && candidate.channelId === channelId)
       if (message === undefined) throw new Refusal(`no message ${id}`)
       if (message.author.kind !== 'human' || message.author.email !== actor) throw new Refusal('only its author deletes a message')
+      const runs = new Set(runsOf(message))
       const at = this.#at()
       const next: Message = {
         ...message,
@@ -2706,7 +2707,13 @@ export class WorkbenchService {
           }),
       }
       return {
-        state: { ...state, messages: (state.messages ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        state: {
+          ...state,
+          messages: (state.messages ?? []).map(candidate => (candidate.id === id ? next : candidate)),
+          ...(state.machineActivity === undefined
+            ? {}
+            : { machineActivity: Object.fromEntries(Object.entries(state.machineActivity).filter(([runId]) => !runs.has(runId))) }),
+        },
         event: { at, actor, action: 'message.deleted', subject: id, detail: channelId },
         value: next,
       }
@@ -2737,6 +2744,32 @@ export class WorkbenchService {
         event: { at: this.#at(), actor: 'mndt', action: `turn.${next.status}`, subject: turnId, ...(next.reason === undefined ? {} : { detail: next.reason }) },
         value: next,
       }
+    })
+  }
+
+  /**
+   * Keep what a run did on its actor's computer, apart from its turn or message.
+   * @param runId - the run. @param activity - what it did.
+   */
+  recordMachineActivity(runId: string, activity: MachineActivity): Promise<void> {
+    if (activity.entries.length === 0) return Promise.resolve()
+    return this.#write(state => ({
+      state: { ...state, machineActivity: { ...state.machineActivity, [runId]: activity } }, event: [], value: undefined,
+    }))
+  }
+
+  /**
+   * Forget what runs did on a computer past its retention, the captures' own.
+   * @param before - ISO: a run whose last action is older is forgotten.
+   * @returns how many runs were.
+   */
+  async purgeMachineActivity(before: string): Promise<number> {
+    const old = (activity: MachineActivity): boolean => (activity.entries.at(-1)?.at ?? '') < before
+    if (!Object.values((await this.#ready()).machineActivity ?? {}).some(old)) return 0
+    return this.#write((state) => {
+      const known = Object.entries(state.machineActivity ?? {})
+      const kept = known.filter(([, activity]) => !old(activity))
+      return { state: { ...state, machineActivity: Object.fromEntries(kept) }, event: [], value: known.length - kept.length }
     })
   }
 
