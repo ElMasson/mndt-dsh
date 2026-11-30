@@ -32,6 +32,7 @@ import { TEAM_MISSION_POLICY } from './tool-policy.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
+import { capturesFolder } from './machine-activity.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { parsePrices } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
@@ -335,6 +336,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),
+        capturesDir: capturesFolder(dirname(this.statePath)),
         schedulePath: this.schedulePath,
         automationsPath: this.automationsPath,
         schedulerAt: () => this.#schedulerAt,

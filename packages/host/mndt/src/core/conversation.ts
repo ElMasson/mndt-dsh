@@ -9,7 +9,8 @@
  */
 import { Refusal } from './refusal.ts'
 import type {
-  Agent, Channel, CouncilSlot, HelpAdvice, HelpNeed, HelpReading, HelpRequest, Message, Mission, Skill, Turn, TurnCouncil, TurnHelp,
+  Agent, Channel, CouncilSlot, HelpAdvice, HelpNeed, HelpReading, HelpRequest, MachineActivityEntry, Message, Mission,
+  Skill, Turn, TurnCouncil, TurnHelp,
 } from './types.ts'
 import { randomUUID } from 'node:crypto'
 
@@ -701,13 +702,41 @@ export function parseHelpReading(text: string): ParsedReading {
 }
 
 /**
- * A message as served: a help's peers stay anonymous until the asker has read
- * their advices (reading set). The core withholds them; a screen cannot show
- * what it never received.
+ * A turn's machine activity as one reader gets it. The person it acted for
+ * reads it whole, the capture by its address; anyone else the kind of each
+ * action and the host only: never a path, a title, a command nor the capture.
+ * @param message - its message. @param turn - a turn. @param reader - who reads.
+ * @returns the entries to serve.
+ */
+function servedMachineActivity(message: Message, turn: Turn, reader: string): readonly MachineActivityEntry[] {
+  const own = turn.actor !== undefined && turn.actor.trim().toLowerCase() === reader.trim().toLowerCase()
+  return (turn.machineActivity ?? []).map(({ capture, ...entry }) => own
+    ? { ...entry, ...(capture === true ? { imageUrl: `/channels/${message.channelId}/messages/${message.id}/turns/${turn.id}/capture` } : {}) }
+    : { at: entry.at, kind: entry.kind, ...(entry.host === undefined ? {} : { host: entry.host }) })
+}
+
+/**
+ * A message as served to one reader: a help's peers stay anonymous until the
+ * asker has read their advices (reading set), and a computer's activity is its
+ * person's alone. The core withholds them; a screen cannot show what it never
+ * received.
  * @param message - a stored message.
+ * @param reader - who reads.
  * @returns the message to serve.
  */
-export function servedMessage(message: Message): Message {
+export function servedMessage(message: Message, reader: string): Message {
+  const served = withoutHidden(message)
+  if (!(served.turns ?? []).some(turn => turn.machineActivity !== undefined)) return served
+  return {
+    ...served,
+    turns: (served.turns ?? []).map(turn => turn.machineActivity === undefined
+      ? turn
+      : { ...turn, machineActivity: servedMachineActivity(message, turn, reader) }),
+  }
+}
+
+/** @param message - a stored message. @returns it without the peers and members not revealed yet. */
+function withoutHidden(message: Message): Message {
   const hidden = (turn: Turn): boolean => (turn.help !== undefined && !helpRevealed(turn.help))
     || (turn.council !== undefined && !councilRevealed(turn.council))
   if (!(message.turns ?? []).some(hidden)) return message

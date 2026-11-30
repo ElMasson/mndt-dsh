@@ -25,6 +25,7 @@ import type { Automation } from './automations.ts'
 import { isPlainAscii } from './core/address.ts'
 import { operatorLine } from './operator-log.ts'
 import { isRefusal, publicFailure } from './public-failure.ts'
+import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
 import { noteToolRefusal, readActor } from './machine-tools.ts'
 import { identityOf } from './identity.ts'
 import type { Headers, IdentityOptions } from './identity.ts'
@@ -56,7 +57,12 @@ export interface MndtApiResponse {
   readonly status: number
   readonly body: unknown
   /** A file answered as it is (the team page), instead of the JSON body. */
-  readonly file?: { readonly contentType: string; readonly data: Buffer }
+  readonly file?: {
+    readonly contentType: string
+    readonly data: Buffer
+    /** A person's own (a capture): kept by no cache. */
+    readonly private?: true
+  }
 }
 
 /** Runs one mission for real. */
@@ -125,6 +131,8 @@ export interface MndtApiOptions {
    * ordinateur » to it (a start included): 90 s unless said (tests).
    */
   readonly machines?: { readonly baseUrl: string; readonly token: string; readonly timeoutMs?: number }
+  /** Where the captures of the turns' computers are kept (machine-activity.ts). Absent: none is served. */
+  readonly capturesDir?: string
   readonly service: WorkbenchService
   readonly runner: MissionRunner
   readonly identity: IdentityOptions
@@ -603,12 +611,13 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       if (since !== undefined) {
         if (Number.isNaN(Date.parse(since))) return respond(400, { error: 'since is an ISO instant' })
         const changed = await service.changedSince(channel.id, since, Number.isFinite(limit) && limit > 0 ? limit : 200)
-        return respond(200, { ...changed, messages: changed.messages.map(servedMessage) })
+        return respond(200, { ...changed, messages: changed.messages.map(message => servedMessage(message, identity)) })
       }
       const after = request.query?.after
       // The cursor of the first poll: the channel's last change, whatever this page holds.
       return respond(200, {
-        messages: (await service.messages(channel.id, after, Number.isFinite(limit) && limit > 0 ? limit : 200)).map(servedMessage),
+        messages: (await service.messages(channel.id, after, Number.isFinite(limit) && limit > 0 ? limit : 200))
+          .map(message => servedMessage(message, identity)),
         cursor: await service.lastChange(channel.id),
       })
     }
@@ -624,14 +633,29 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         : false
       const answered = writer ? await service.answerEscalation(message, identity) : undefined
       options.turns?.launch(answered ?? message)
-      return respond(201, { message: servedMessage(answered ?? message) })
+      return respond(201, { message: servedMessage(answered ?? message, identity) })
+    }
+
+    // The capture of a turn on its actor's computer: the actor's alone. Anyone
+    // else, the channel's other members and its owner included, is told there is none.
+    if (request.method === 'GET' && parts.length === 7 && parts[2] === 'messages' && parts[4] === 'turns' && parts[6] === 'capture') {
+      const absent = respond(404, { error: 'no capture', code: 'no-capture' })
+      const message = (await service.snapshot()).messages
+        ?.find(candidate => candidate.id === parts[3] && candidate.channelId === channel.id)
+      const turn = message?.deletedAt === undefined ? message?.turns?.find(candidate => candidate.id === parts[5]) : undefined
+      if (turn?.actor === undefined || turn.actor.trim().toLowerCase() !== identity.trim().toLowerCase()) return absent
+      const captured = (turn.machineActivity ?? []).some(entry => entry.capture === true)
+      if (options.capturesDir === undefined || !captured) return absent
+      const data = await readCapture(options.capturesDir, turn.id)
+      return data === undefined ? absent : { status: 200, body: undefined, file: { contentType: 'image/png', data, private: true } }
     }
 
     if (request.method === 'POST' && parts.length === 5 && parts[2] === 'messages' && parts[4] === 'delete') {
       const message = await service.deleteMessage(channel.id, parts[3] ?? '', identity)
       options.turns?.stop({ messageId: message.id })
+      if (options.capturesDir !== undefined) await dropCaptures(options.capturesDir, (message.turns ?? []).map(turn => turn.id))
       // A deleted message may carry a help still running: served like any other.
-      return respond(200, { message: servedMessage(message) })
+      return respond(200, { message: servedMessage(message, identity) })
     }
 
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'context') {
@@ -1494,7 +1518,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         // The route's list of fields, servedAction (no internal host, no query, a plain
         // bounded title), each text clipped; a refusal is the host's sentence.
-        return machineAnswer(answer, boundedComputer(body), MACHINE_FIELDS.COMPUTER)
+        const acted = machineAnswer(answer, boundedComputer(body), MACHINE_FIELDS.COMPUTER)
+        // Noted as served (no query, no internal host), for the turn the published actor names.
+        if (acted.status < 300) {
+          noteMachineAction(running.missionId, kind, operation, acted.body as Record<string, unknown>, new Date().toISOString())
+        }
+        return acted
       }
 
       // « Mon ordinateur » (option B, 26/11): each member's own computer, started on
@@ -2251,7 +2280,7 @@ export function startMndtApi(options: MndtListenOptions): Server {
           'content-type': result.file.contentType,
           'x-content-type-options': 'nosniff',
           // The page names its assets by content hash: they never change; the page itself is always re-read.
-          'cache-control': result.file.contentType.startsWith('text/html') ? 'no-cache' : 'public, max-age=31536000, immutable',
+          'cache-control': result.file.private === true ? 'private, no-store' : result.file.contentType.startsWith('text/html') ? 'no-cache' : 'public, max-age=31536000, immutable',
         })
         response.end(result.file.data)
         return

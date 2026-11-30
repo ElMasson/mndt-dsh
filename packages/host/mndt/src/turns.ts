@@ -10,7 +10,9 @@
  */
 import { turnFailure } from './public-failure.ts'
 import { randomUUID } from 'node:crypto'
+import { capturesFolder, keepCapture, takeMachineActivity } from './machine-activity.ts'
 import { takeToolRefusals } from './machine-tools.ts'
+import { errorShape } from './operator-log.ts'
 import { reservedFor, reserveSpend, TURN_RESERVE_EUR } from './spend-reservations.ts'
 import { join } from 'node:path'
 import type {
@@ -927,6 +929,22 @@ export class TurnScheduler {
       const refused = takeToolRefusals(turn.id)
       return refused.length === 0 ? {} : { toolRefusals: refused }
     }
+    /** @returns what the turn did on its actor's computer (taken once), its last capture kept on the disk. */
+    const machineSoFar = async (): Promise<Partial<Pick<Turn, 'machineActivity'>>> => {
+      const { entries, png } = takeMachineActivity(turn.id)
+      if (entries.length === 0) return {}
+      try {
+        if (png !== undefined) {
+          const dropped = await keepCapture(capturesFolder(dataDir), turn.id, png, (this.#options.now ?? (() => new Date()))())
+          if (dropped > 0) this.#log(`mndt: ${dropped} capture(s) of computers dropped, past their retention`)
+        }
+        return { machineActivity: entries }
+      } catch (error) {
+        // The turn never fails for its capture: served without it, and said.
+        this.#log(`mndt: the capture of turn ${turn.id} could not be kept: ${errorShape(error)}`)
+        return { machineActivity: entries.map(({ capture: _capture, ...entry }) => entry) }
+      }
+    }
     /** @param reason - the host's sentence. @param kind - its kind: a stop, or a turn gone stale. */
     const cancel = async (reason: string, kind: TurnFailureKind = 'cancelled'): Promise<void> => {
       await service.updateTurn(messageId, turn.id, {
@@ -936,6 +954,7 @@ export class TurnScheduler {
         finishedAt: new Date().toISOString(),
         ...spentSoFar(),
         ...refusedSoFar(),
+        ...await machineSoFar(),
       })
     }
     const before = await this.#stale(messageId, turn.agentId)
@@ -1171,6 +1190,7 @@ export class TurnScheduler {
         ...(steps === undefined ? {} : { steps }),
         ...(first.output.toolsUnavailable === undefined ? {} : { toolsUnavailable: first.output.toolsUnavailable }),
         ...refusedSoFar(),
+        ...await machineSoFar(),
       })
     } catch (error) {
       const after = await this.#stale(messageId, turn.agentId)
@@ -1188,6 +1208,7 @@ export class TurnScheduler {
         finishedAt: new Date().toISOString(),
         ...spentSoFar(),
         ...refusedSoFar(),
+        ...await machineSoFar(),
       })
     } finally {
       release()

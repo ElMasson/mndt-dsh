@@ -43,7 +43,7 @@ describe('a help left open by a previous process is closed at start', () => {
   it('no peer is named once closed: without a reading, the served help keeps them withheld', async () => {
     const service = await left()
     await service.closeInterruptedHelps(START)
-    const served = ((await service.snapshot()).messages ?? []).slice(0, 3).map(servedMessage)
+    const served = ((await service.snapshot()).messages ?? []).slice(0, 3).map(message => servedMessage(message, ''))
     for (const message of served) {
       const closed = message.turns?.[0]?.help
       expect(closed?.peerIds).toEqual([])

@@ -375,6 +375,8 @@ export interface MachineActivityEntry {
   readonly command?: string
   /** The turn's capture (one at most, the last) was taken here: served to the actor as imageUrl. */
   readonly capture?: true
+  /** As served to the actor: the capture's address under the API. Never stored. */
+  readonly imageUrl?: string
 }
 
 export interface TurnToolRefusal {
