@@ -7,6 +7,7 @@
  * whether a turn runs or is refused, what it cost. A message never decides anything; a card is
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
+import { noticedBy } from './notice.ts'
 import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
@@ -500,6 +501,7 @@ export function ChannelThread(props: {
               <WebMessage
                 message={m}
                 staleAfterFailure={turnFailedFor(m, thread)}
+                noticed={noticedBy(m, thread, t)}
                 header={place.header}
                 agents={byAgent}
                 cards={cardsOf(m.id)}

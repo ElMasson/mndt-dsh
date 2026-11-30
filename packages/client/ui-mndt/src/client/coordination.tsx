@@ -4,6 +4,8 @@
  * parallèle puis synthèse », two to four agents answer side by side and a last one synthesises. Read here from what the core
  * serves, defensively: a value of another shape shows nothing rather than breaking the page.
  */
+import { modelLabel } from './TeamAgentForm.tsx'
+import { playedModel } from './notice.ts'
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ChatAgent, ChatChannel, ChatTurn, CoordinationChange } from './chat.ts'
@@ -34,6 +36,10 @@ const TURN_BUDGETS = [0.5, 1, 2, 5] as const
 export interface TurnStep {
   readonly role: 'author' | 'verifier' | 'revision' | 'worker' | 'synthesis'
   readonly agentId: string
+  /** The model that played it (#178): its agent's, or its role's. */
+  readonly model?: { readonly provider: string; readonly model: string }
+  /** A verifier skipped because it would play on the author's very model (#178). */
+  readonly sameModel?: boolean
   /** A worker's part, the only source of the parts (#85). */
   readonly text?: string
   /** On a revision: whether the corrected text replaced the draft (false: it came back empty). */
@@ -134,10 +140,13 @@ export function stepsOf(turn: ChatTurn): readonly TurnStep[] {
         ? sumOf(amountOf((raw as Record<string, unknown>).input), amountOf((raw as Record<string, unknown>).output))
         : undefined
     const eur = amountOf(s.eur)
+    const model = playedModel(s.model)
     const text = typeof s.text === 'string' && s.text.trim() !== '' ? s.text.slice(0, 20_000) : undefined
     steps.push({
       role: s.role as TurnStep['role'],
       agentId,
+      ...(model === undefined ? {} : { model }),
+      ...(s.reasonKind === 'same-model' ? { sameModel: true } : {}),
       ...(text === undefined ? {} : { text }),
       ...(typeof s.replaced === 'boolean' ? { replaced: s.replaced } : {}),
       ...(tokens === undefined ? {} : { tokens }),
@@ -543,7 +552,12 @@ function stepsList(steps: readonly TurnStep[], agents: ReadonlyMap<string, ChatA
               {s.role === 'worker' && s.verdict === 'skipped' ? t('coordStepMissing') : t(STEP_WORDS[s.role])}
             </span>
             {' '}{handle(s.agentId)}
-            {s.verdict === undefined || (s.role === 'worker' && s.verdict === 'skipped') ? '' : ` · ${t(VERDICT_WORDS[s.verdict])}`}
+            {/* Who did what: the model that played this step, in words, its technical name on hover. */}
+            {s.model === undefined ? undefined : (
+              <span data-testid="step-model" title={`${s.model.provider} · ${s.model.model}`}> · {modelLabel(s.model, t)}</span>
+            )}
+            {s.verdict === undefined || (s.role === 'worker' && s.verdict === 'skipped') ? ''
+              : ` · ${s.sameModel === true && s.verdict === 'skipped' ? t('coordStepSameModel') : t(VERDICT_WORDS[s.verdict])}`}
             {s.eur === undefined ? '' : ` · ${euros(s.eur)}`}
             {s.tokens === undefined ? '' : ` · ${t('webTokens', { n: s.tokens.toLocaleString('fr') })}`}
             {s.role === 'worker' && s.text !== undefined ? <div className="mw-turn-part" data-testid="turn-part">{s.text}</div> : undefined}
@@ -607,9 +621,12 @@ function parallelTurn(turn: ChatTurn, steps: readonly TurnStep[], agents: Readon
  * The agent-turn line of a coordinated turn: who wrote, who checked, what came of it, the total
  * cost; the steps folded below. An impossible check is said plainly, never shown as checked.
  * @param turn - a finished turn. @param agents - the agents by id. @param t - the copy.
+ * @param noticed - the agents whose answer says itself it was not verified: not said twice.
  * @returns the line, or undefined when the turn is not coordinated or its steps are unreadable.
  */
-export function coordinatedTurn(turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate): ReactNode {
+export function coordinatedTurn(
+  turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate, noticed?: ReadonlySet<string>,
+): ReactNode {
   const steps = stepsOf(turn)
   if (steps[0]?.role === 'worker') return parallelTurn(turn, steps, agents, t)
   const author = steps.find(s => s.role === 'author')
@@ -642,7 +659,7 @@ export function coordinatedTurn(turn: ChatTurn, agents: ReadonlyMap<string, Chat
         <span className="mw-chip mw-chip-strong">{t('webTurn')}</span>
         <span data-testid="chat-turn-cost">{parts.join(' · ')}</span>
       </p>
-      {unchecked ? (
+      {unchecked && noticed?.has(turn.agentId) !== true && noticed?.has(author.agentId) !== true ? (
         <p className="mw-turn-unchecked" role="note" data-testid="turn-unchecked">
           {unknownRevision && verifier.verdict === 'issues'
             ? t('coordRevisionUnknown')

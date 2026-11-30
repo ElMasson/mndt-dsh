@@ -7,6 +7,7 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
+import { noticeWords, playedModel } from './notice.ts'
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
@@ -71,6 +72,7 @@ function WebTurn(props: {
   readonly turn: ChatTurn
   readonly agent: ChatAgent | undefined
   readonly agents: ReadonlyMap<string, ChatAgent>
+  readonly noticed?: ReadonlySet<string> | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { turn, agent, t } = props
@@ -97,7 +99,7 @@ function WebTurn(props: {
     return steps === undefined ? line : <div className="mw-turn-coord">{line}{steps}</div>
   }
   // A coordinated turn (#84) says who wrote and who checked; unreadable steps fall back to the plain line.
-  const coordinated = coordinatedTurn(turn, props.agents, t)
+  const coordinated = coordinatedTurn(turn, props.agents, t, props.noticed)
   if (coordinated !== undefined) return coordinated
   const seconds = turn.startedAt === undefined || turn.finishedAt === undefined
     ? undefined
@@ -111,7 +113,8 @@ function WebTurn(props: {
   const detail = [
     seconds === undefined || Number.isNaN(seconds) ? undefined : t('webSeconds', { n: seconds.toLocaleString(pageLanguage() ?? 'fr', { maximumFractionDigits: 1 }) }),
     tokens === undefined ? undefined : t('webTokens', { n: tokens.toLocaleString(pageLanguage() ?? 'fr') }),
-    agent?.model,
+    // The model that answered, as served; an older turn, its agent's.
+    playedModel(turn.model)?.model ?? agent?.model,
   ].filter((part): part is string => part !== undefined).join(' · ')
   return (
     <p className="mw-turn" data-testid="chat-turn" data-status="done">
@@ -415,6 +418,8 @@ export function WebMessage(props: {
   readonly message: ChatMessage
   /** An agent's answer whose turn then failed: shown greyed, with what it announced said void. */
   readonly staleAfterFailure?: boolean | undefined
+  /** The agents whose answer to this message says itself it was not verified (its notice). */
+  readonly noticed?: ReadonlySet<string> | undefined
   readonly header: boolean
   readonly agents: ReadonlyMap<string, ChatAgent>
   readonly cards: readonly ThreadCard[]
@@ -515,6 +520,10 @@ export function WebMessage(props: {
           {t('missionToolsUnavailable', { servers: published.servers.join(', ') })}
         </p>
       )}
+      {/* Not verified, and why: said under the answer, which stays valid and is not greyed. */}
+      {noticeWords(m, t) === undefined ? undefined : (
+        <p className="mw-turn-unchecked" role="note" data-testid="answer-notice">{noticeWords(m, t)}</p>
+      )}
       {/* An agent named that got no turn: said, so nobody waits for an answer that cannot come. */}
       {m.deletedAt !== undefined ? undefined : ignoredMentionsOf(m).map(({ handle, key }) => (
         <p key={`${key}-${handle}`} className="mw-turn-unchecked" role="note" data-testid="mention-ignored">{t(key, { handle })}</p>
@@ -535,7 +544,7 @@ export function WebMessage(props: {
         const council = councilOf(turn)
         return (
           <Fragment key={turn.id}>
-            <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} t={t} />
+            <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} t={t} />
             <ToolsUnavailable turn={turn} t={t} />
             {council === undefined ? undefined : (
               <CouncilThread

@@ -529,6 +529,13 @@ export const chatEn = {
   mentionNotHere: '@{handle} is not in this channel: no turn was started.',
   mentionRetired: '@{handle} is retired: no turn was started.',
   agentRouteDown: 'model route unreachable',
+  noticeSameModel: 'Not verified: same model.',
+  noticeNoVerifier: 'Not verified: the verifier is no longer an active agent of this channel.',
+  noticeCeiling: 'Not verified: ceiling reached.',
+  noticeNoPrice: 'Not verified: model with no price.',
+  noticeUnreadable: 'Not verified: unreadable verdict.',
+  noticeUnverified: 'Answer not verified.',
+  coordStepSameModel: 'not verified: same model',
 } as const
 
 /** One copy key. */
@@ -1058,6 +1065,13 @@ export const chatFr: Record<ChatKey, string> = {
   mentionNotHere: '@{handle} n\'est pas dans ce canal : aucun tour n\'est parti.',
   mentionRetired: '@{handle} est retiré : aucun tour n\'est parti.',
   agentRouteDown: 'route du modèle injoignable',
+  noticeSameModel: 'Non vérifiée : même modèle.',
+  noticeNoVerifier: 'Non vérifiée : le vérificateur n\'est plus un agent actif de ce canal.',
+  noticeCeiling: 'Non vérifiée : plafond atteint.',
+  noticeNoPrice: 'Non vérifiée : modèle sans tarif.',
+  noticeUnreadable: 'Non vérifiée : verdict illisible.',
+  noticeUnverified: 'Réponse non vérifiée.',
+  coordStepSameModel: 'non vérifiée : même modèle',
 }
 
 /** The same slot, mirrored: the registry requires zh. */
