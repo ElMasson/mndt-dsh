@@ -1294,7 +1294,7 @@ export class WorkbenchService {
   ): Promise<Schedule | undefined> {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
-      if (schedule === undefined || schedule.state !== 'active' || schedule.lastSlotAt !== seen) return { state, event: [], value: undefined }
+      if (schedule === undefined || schedule.state !== 'active' || schedule.lastSlotAt !== seen || schedule.runningSince !== undefined) return { state, event: [], value: undefined }
       const next: Schedule = {
         ...schedule,
         lastSlotAt,
@@ -1333,16 +1333,50 @@ export class WorkbenchService {
   }
 
   /**
+   * Mark a task running for a run launched by hand, in one write: never while
+   * one is going on. Its slot is untouched (lastSlotAt), and so is a pause.
+   * @param id - the task. @param by - who launches it.
+   * @returns the task, or undefined when it is gone or already running.
+   */
+  startScheduleByHand(id: string, by: string): Promise<Schedule | undefined> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
+      if (schedule === undefined || schedule.runningSince !== undefined) return { state, event: [], value: undefined }
+      const at = this.#at()
+      const next: Schedule = { ...schedule, runningSince: at }
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at, actor: by, action: 'schedule.run.by-hand', subject: id },
+        value: next,
+      }
+    })
+  }
+
+  /** A run launched by hand that did not start: its mark never outlives it. @param id - the task. */
+  clearScheduleRun(id: string): Promise<void> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
+      if (schedule?.runningSince === undefined) return { state, event: [], value: undefined }
+      const { runningSince: _never, ...rest } = schedule
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? rest : candidate)) },
+        event: [],
+        value: undefined,
+      }
+    })
+  }
+
+  /**
    * Just before a reserved run starts: the task must still be active and not
    * deleted (read again in one write). Otherwise its mark of a run is taken off.
    * @param id - the task.
    * @returns the task to run, or undefined when it must not run.
    */
-  confirmScheduleRun(id: string): Promise<Schedule | undefined> {
+  confirmScheduleRun(id: string, byHand = false): Promise<Schedule | undefined> {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
       if (schedule === undefined) return { state, event: [], value: undefined }
-      if (schedule.state === 'active' && schedule.deletedAt === undefined) return { state, event: [], value: schedule }
+      if ((schedule.state === 'active' || byHand) && schedule.deletedAt === undefined) return { state, event: [], value: schedule }
       const { runningSince: _never, ...rest } = schedule
       const at = this.#at()
       return {
@@ -1392,7 +1426,9 @@ export class WorkbenchService {
     readonly toolsUnavailable?: readonly string[]
     readonly model?: string
     readonly fallbackFrom?: string
-    /** False for a run cut by a restart: not the task's failure. */
+    /** Who launched it by hand. */
+    readonly launchedBy?: string
+    /** False for a run cut by a restart, or launched by hand: not the task's failure. */
     readonly counts?: boolean
   }): Promise<{ message: Message; schedule: Schedule } | undefined> {
     return this.#write((state) => {
@@ -1445,12 +1481,13 @@ export class WorkbenchService {
           ...((run.toolsUnavailable ?? []).length === 0 ? {} : { toolsUnavailable: [...(run.toolsUnavailable ?? [])] }),
           ...(run.model === undefined ? {} : { model: run.model }),
           ...(run.fallbackFrom === undefined ? {} : { fallbackFrom: run.fallbackFrom }),
+          ...(run.launchedBy === undefined ? {} : { launchedBy: run.launchedBy }),
         },
         createdAt: at,
         updatedAt: at,
       }
       events.push({ at, actor: 'mndt', action: 'message.posted', subject: message.id, detail: channelId })
-      const failures = run.status === 'done' ? 0 : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
+      const failures = run.status === 'done' ? (run.counts === false ? (schedule.failures ?? 0) : 0) : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
       const { lastReasonKind: _was, runningSince: _running, ...rest } = schedule
       const next: Schedule = {
         ...rest,

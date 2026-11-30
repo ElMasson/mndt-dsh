@@ -357,6 +357,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         connectors: () => Promise.resolve(this.connectorRows()),
         models: () => Promise.resolve(modelChoices(prices, process.env.VLLM_QWEN_MODEL)),
         turns,
+        tasks,
         ...(process.env.DSH_MNDT_ORG_SLUG === undefined || process.env.DSH_MNDT_ORG_SLUG === ''
           ? {}
           : {

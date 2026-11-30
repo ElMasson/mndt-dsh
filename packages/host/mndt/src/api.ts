@@ -38,8 +38,9 @@ import type { Reader } from './visibility.ts'
 import type { GrantSource } from './policy.ts'
 import { mandateState, missionRefusal } from './mandates.ts'
 import type { PageState } from './types.ts'
+import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
-import { routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
+import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
 import type { Channel } from './core/index.ts'
 
 /** One request as the handler sees it. */
@@ -143,6 +144,8 @@ export interface MndtApiOptions {
   readonly models?: () => Promise<readonly ModelChoice[]>
   /** Agent turns of mentions; without it, a mention queues a turn nobody runs. */
   readonly turns?: TurnScheduler
+  /** Runs a task by hand (POST /schedules/:id/run). */
+  readonly tasks?: Pick<TaskScheduler, 'launch'>
   /** The organisation the top bar names: its name, its slug and, when declared, its environment (prod, preprod). */
   readonly org?: { readonly name: string; readonly slug: string; readonly env?: string }
 }
@@ -474,7 +477,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       missed: schedule.missed ?? 0,
       // A run going on now: the screen says « en cours ».
       running: runningSince !== undefined,
-      can: { pause: schedule.state === 'active' && mine, resume: schedule.state === 'paused' && reader.decider, delete: mine },
+      can: {
+        // By hand: its requester or a decider; a paused task, a decider alone.
+        run: options.tasks !== undefined && runningSince === undefined && (schedule.state === 'paused' ? reader.decider : mine),
+        pause: schedule.state === 'active' && mine, resume: schedule.state === 'paused' && reader.decider, delete: mine,
+      },
     }
   }
 
@@ -1125,13 +1132,24 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           .map(schedule => servedSchedule(schedule, reader, snapshot))
         return respond(200, { schedules })
       }
-      const scheduleRoute = /^\/schedules\/([^/]+)(?:\/(pause|resume))?$/.exec(path)
+      const scheduleRoute = /^\/schedules\/([^/]+)(?:\/(pause|resume|run))?$/.exec(path)
       if (scheduleRoute !== null && ((request.method === 'POST' && scheduleRoute[2] !== undefined) || (request.method === 'DELETE' && scheduleRoute[2] === undefined))) {
         const id = scheduleRoute[1] ?? ''
         const reader = await readerOf(identity)
         const snapshot = await service.snapshot()
         const schedule = (snapshot.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
         if (schedule === undefined || !canReadSchedule(reader, schedule, snapshot)) return respond(404, { error: `no task ${id}` })
+        if (scheduleRoute[2] === 'run') {
+          if (options.tasks === undefined) return respond(503, { error: 'this deployment runs no task', code: 'no-tasks' })
+          // Its requester or a decider; on a paused task, a decider alone (it spends what a person stopped).
+          if (schedule.state === 'paused' ? !reader.decider : !reader.decider && schedule.requestedBy !== identity) {
+            return respond(403, { error: 'only the one who asked a task, or an owner or an admin, runs it', code: 'not-allowed' })
+          }
+          const launched = await options.tasks.launch(id, identity)
+          if ('runId' in launched) return respond(202, { runId: launched.runId })
+          if (launched.refused === 'gone') return respond(404, { error: `no task ${id}` })
+          return respond(409, { error: LAUNCH_REFUSED[launched.refused], code: launched.refused })
+        }
         const change = scheduleRoute[2] === 'pause' ? 'pause' : scheduleRoute[2] === 'resume' ? 'resume' : 'delete'
         // The requester or a decider pauses and deletes; only a decider resumes (it spends again).
         const allowed = change === 'resume' ? reader.decider : reader.decider || schedule.requestedBy === identity
@@ -2069,6 +2087,19 @@ function servedMachine(body: Record<string, unknown>): Record<string, unknown> {
     ...(lastUsedAt === undefined ? {} : { lastUsedAt }),
     ...(stopsAt === undefined ? {} : { stopsAt }),
   }
+}
+
+/** Why a task was not launched by hand, in the host's words. */
+const LAUNCH_REFUSED: Readonly<Record<Exclude<LaunchRefusal, 'gone'>, string>> = {
+  'schedule-running': 'un passage de cette tâche est déjà en cours',
+  'agent-busy': 'son agent est déjà occupé par une autre tâche : réessaie dans un instant',
+  'agent-retired': 'l’agent de cette tâche a été retiré',
+  'agent-left': 'l’agent de cette tâche n’est plus dans sa destination',
+  'requester-left': 'la personne pour qui cette tâche agit n’a plus les droits nécessaires',
+  'ceiling-reached': 'le plafond mensuel de son agent ne couvre pas ce passage, ou son modèle n’a pas de prix',
+  'grants-unreadable': 'la table des rôles est illisible',
+  'route-unreachable': ROUTE_UNREACHABLE,
+  'policy-unreadable': 'la politique des modèles de l’espace ne se lit pas',
 }
 
 /** @param value - the sidecar's capacity. @returns it, when well formed. */
