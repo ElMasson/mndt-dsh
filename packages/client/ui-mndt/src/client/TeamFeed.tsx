@@ -7,6 +7,7 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
+import { MemoryProposalSheet, memoryProposalOf, memoryRefusedWords } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
@@ -216,7 +217,23 @@ export function WebCard(props: {
   // A proposed task (on A1's names): the whole proposal, read field by field; unreadable, « Refuser » only.
   const schedule = scheduleProposalOf(card)
   const scheduleUnreadable = card.kind === 'propose_schedule' && schedule === undefined
-  const refuseOnly = unreadable || modelGone || unmountedNow.length > 0 || contextUnreadable || contextStale || scheduleUnreadable
+  // A fact to remember (tenth jump): the whole proposal; unreadable, « Refuser » only.
+  const memory = memoryProposalOf(card)
+  const memoryUnreadable = card.kind === 'propose_memory' && memory === undefined
+  const memoryRefused = memory === undefined ? undefined : memoryRefusedWords(card, memory, t)
+  const memoryWhere = (): string => {
+    if (memory === undefined) return ''
+    const { kind, id } = memory.scope
+    if (kind === 'company') return t('memoryTab_company')
+    if (kind === 'person') return shownName(id, props.names)
+    if (kind === 'agent') {
+      const agent = props.agents?.get(id)
+      return agent === undefined ? t('memoryPlaceUnknown') : `@${agent.handle}`
+    }
+    return props.channel?.id === id ? `# ${props.channel.title || props.channel.name}` : t('memoryPlaceUnknown')
+  }
+  const refuseOnly = unreadable || modelGone || unmountedNow.length > 0 || contextUnreadable || contextStale
+    || scheduleUnreadable || memoryUnreadable
   // The turn's agent asked, on behalf of the person who mentioned it and holds the rights; a field
   // the screen cannot read falls back to the person's line.
   const handle = agentHandleOf(card)
@@ -236,7 +253,7 @@ export function WebCard(props: {
     setBusy(true)
     // The sheet above is the whole proposal: only then does the page say it shows it.
     const why = decision === 'rejected' ? reason.trim() : undefined
-    setError(await (proposal === undefined && contextProposal === undefined && schedule === undefined
+    setError(await (proposal === undefined && contextProposal === undefined && schedule === undefined && memory === undefined
       ? props.onDecide(card.id, decision, why)
       : props.onDecide(card.id, decision, why, { showsProposal: true })))
     setBusy(false)
@@ -247,7 +264,8 @@ export function WebCard(props: {
         <p className="mw-card-title">
           {proposal !== undefined ? t('proposeAgentTitle', { name: proposal.name })
             // The task's title is the model's: a fixed heading here, its title inside the sheet.
-            : card.kind === 'propose_schedule' ? t('proposeScheduleTitle') : card.title}
+            : card.kind === 'propose_schedule' ? t('proposeScheduleTitle')
+              : card.kind === 'propose_memory' ? t('proposeMemoryTitle') : card.title}
         </p>
         <StatusBadge state={card.state} t={t} />
       </div>
@@ -268,6 +286,8 @@ export function WebCard(props: {
           t={t}
         />
       )}
+      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere()} t={t} />}
+      {memoryUnreadable ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
       {scheduleUnreadable ? <p className="mw-decide-error" data-testid="schedule-unreadable">{t('proposeScheduleUnreadable')}</p> : undefined}
       {contextProposal === undefined ? undefined : (
         <div className="mw-context" data-testid="context-proposal">
@@ -317,9 +337,10 @@ export function WebCard(props: {
             <p className="mw-decide-error" data-testid="proposal-unmounted">{t('proposeAgentUnmounted', { names: unmountedNow.join(', ') })}</p>
           )}
           {ownerOnly ? <p className="mw-decide-error" data-testid="proposal-owner-only">{t('proposeAgentOwnerOnly', { max: ADMIN_CEILING_EUR })}</p> : undefined}
+          {memoryRefused === undefined ? undefined : <p className="mw-decide-error" data-testid="memory-refused">{memoryRefused}</p>}
           <div className="mw-decide-buttons">
             {refuseOnly ? undefined : (
-              <button type="button" className="mw-primary" disabled={busy || ownerOnly} onClick={() => { void decide('approved') }}>{t('webValidate')}</button>
+              <button type="button" className="mw-primary" disabled={busy || ownerOnly || memoryRefused !== undefined} onClick={() => { void decide('approved') }}>{t('webValidate')}</button>
             )}
             <button type="button" className="mw-secondary" disabled={busy} onClick={() => { void decide('rejected') }}>{t('webRefuse')}</button>
           </div>

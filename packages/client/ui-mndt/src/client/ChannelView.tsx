@@ -51,6 +51,11 @@ export interface ThreadCard extends ApprovalRow {
   readonly proposal?: unknown
   /** What a propose_context card proposes (`{ text, baseVersion }`, #109), read through `contextProposalOf`. */
   readonly contextProposal?: unknown
+  /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
+  readonly memoryProposal?: unknown
+  /** Whether this reader may validate it, and why not, as the core says. */
+  readonly canApprove?: unknown
+  readonly refusedBecause?: unknown
   /** The mission that asked for it, when one did. */
   readonly missionId?: string
   /** The agent whose turn asked for it, when one did. */

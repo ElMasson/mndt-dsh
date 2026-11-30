@@ -132,6 +132,78 @@ export function MemoryCard(props: {
   )
 }
 
+/** A fact an agent proposes to remember (`propose_memory`), as the page reads it. */
+export interface MemoryProposal {
+  readonly kind: (typeof KINDS)[number]
+  readonly text: string
+  readonly scope: MemoryNote['scope']
+  readonly audience?: Audience
+  readonly source?: NonNullable<MemoryNote['source']>
+}
+
+const MAX_NOTE = 4000
+
+/**
+ * @param card - a card. @returns what it proposes to remember, or undefined: a field that is present is
+ * never dropped, so what is validated is never less than what the core holds; a company's note
+ * without a readable audience is unreadable.
+ */
+export function memoryProposalOf(card: { readonly kind: string }): MemoryProposal | undefined {
+  if (card.kind !== 'propose_memory') return undefined
+  const p = recordOf((card as { readonly memoryProposal?: unknown }).memoryProposal)
+  const kind = KINDS.find(k => k === p?.kind)
+  const text = textOf(p?.text)
+  const scope = scopeOf(p?.scope)
+  if (p === undefined || kind === undefined || text === undefined || text.length > MAX_NOTE || scope === undefined) return undefined
+  const audience = p.audience === undefined ? undefined : audienceOf(p.audience)
+  // An audience belongs to a company's note, and only to it.
+  if ((scope.kind === 'company') !== (audience !== undefined) || (p.audience !== undefined && audience === undefined)) return undefined
+  if (p.source === undefined) return { kind, text, scope, ...(audience === undefined ? {} : { audience }) }
+  const raw = recordOf(p.source)
+  const from = textOf(raw?.kind)
+  const at = raw?.at === undefined ? undefined : textOf(raw.at)
+  if (from === undefined || !SOURCES.has(from)) return undefined
+  if (raw?.at !== undefined && (at === undefined || Number.isNaN(Date.parse(at)))) return undefined
+  return {
+    kind, text, scope, ...(audience === undefined ? {} : { audience }),
+    source: { kind: from, ...(at === undefined ? {} : { at }) },
+  }
+}
+
+/**
+ * @param card - a propose_memory card. @param proposal - what it proposes. @param t - the copy.
+ * @returns why this reader may not validate it, as the core says; undefined when they may.
+ */
+export function memoryRefusedWords(card: object, proposal: MemoryProposal, t: ChatTranslate): string | undefined {
+  const { canApprove, refusedBecause } = card as { readonly canApprove?: unknown; readonly refusedBecause?: unknown }
+  if (refusedBecause === 'domain-missing' && proposal.audience !== undefined && proposal.audience.domains.length > 0) {
+    return t('memoryDomainMissing', { domains: proposal.audience.domains.join(', ') })
+  }
+  // Any other reason, a future one included, blocks the same way.
+  return refusedBecause !== undefined || (canApprove !== undefined && canApprove !== true) ? t('memoryNotYours') : undefined
+}
+
+/** The whole proposal, read-only, so one click validates what was read. */
+export function MemoryProposalSheet(props: {
+  readonly proposal: MemoryProposal
+  readonly where: string
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { proposal, t } = props
+  const from = sourceWords(proposal.source, t)
+  return (
+    <div className="mw-context" data-testid="memory-proposal">
+      <p className="mw-memory-text" data-testid="memory-proposed">{proposal.text}</p>
+      <p className="mw-memory-meta">
+        <span>{t('memoryField_kind', { value: t(`memoryKind_${proposal.kind}`) })}</span>
+        <span>{t('memoryField_scope', { value: props.where })}</span>
+        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t) })}</span>}
+        {from === undefined ? undefined : <span>{from}</span>}
+      </p>
+    </div>
+  )
+}
+
 const TABS: readonly { readonly scope: MemoryScope; readonly icon: IconName }[] = [
   { scope: 'person', icon: 'Lock' }, { scope: 'group', icon: 'Hash' }, { scope: 'company', icon: 'Building2' }, { scope: 'agent', icon: 'Bot' },
 ]

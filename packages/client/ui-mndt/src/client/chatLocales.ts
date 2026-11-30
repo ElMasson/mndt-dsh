@@ -590,6 +590,12 @@ export const chatEn = {
   stepFallback: 'fallback of {route}',
   missionReasonRoute: 'the model\'s route does not answer',
   endRoute: 'the model\'s route does not answer',
+  proposeMemoryTitle: 'An agent proposes to remember a fact',
+  proposeMemoryUnreadable: 'This proposal cannot be read whole: it can only be refused.',
+  memoryField_kind: 'Kind: {value}',
+  memoryField_scope: 'Scope: {value}',
+  memoryDomainMissing: 'You do not have every domain of its audience ({domains}).',
+  memoryNotYours: 'You cannot validate this proposal.',
 } as const
 
 /** One copy key. */
@@ -1180,6 +1186,12 @@ export const chatFr: Record<ChatKey, string> = {
   stepFallback: 'repli de {route}',
   missionReasonRoute: 'la route du modèle ne répond pas',
   endRoute: 'la route du modèle ne répond pas',
+  proposeMemoryTitle: 'Un agent propose de retenir un fait',
+  proposeMemoryUnreadable: 'Cette proposition ne se lit pas en entier : elle ne peut qu\'être refusée.',
+  memoryField_kind: 'Sorte : {value}',
+  memoryField_scope: 'Portée : {value}',
+  memoryDomainMissing: 'Vous n\'avez pas tous les domaines de son audience ({domains}).',
+  memoryNotYours: 'Vous ne pouvez pas valider cette proposition.',
 }
 
 /** The same slot, mirrored: the registry requires zh. */
