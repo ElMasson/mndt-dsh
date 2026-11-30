@@ -407,6 +407,7 @@ export const chatEn = {
   missionReasonCancelled: 'cancelled',
   missionReasonTools: 'a tool it needed was missing',
   missionReasonFailed: 'an error occurred while it ran',
+  missionReasonBudget: 'its cost reached its bound',
   webAwaitsDecider: 'Awaiting a decision by an owner or an admin.',
   webToDecide: 'To decide.',
   webFromLane: 'from {name}\'s lane',
@@ -529,6 +530,14 @@ export const chatEn = {
   mentionNotHere: '@{handle} is not in this channel: no turn was started.',
   mentionRetired: '@{handle} is retired: no turn was started.',
   agentRouteDown: 'model route unreachable',
+  noticeSameModel: 'Not verified: same model.',
+  noticeNoVerifier: 'Not verified: the verifier is no longer an active agent of this channel.',
+  noticeCeiling: 'Not verified: ceiling reached.',
+  noticeNoPrice: 'Not verified: model with no price.',
+  noticeUnreadable: 'Not verified: unreadable verdict.',
+  noticeUnverified: 'Answer not verified.',
+  noticeRemarks: 'Checked, remarks not corrected (ceiling reached): see the steps of the turn.',
+  coordStepSameModel: 'not verified: same model',
 } as const
 
 /** One copy key. */
@@ -936,6 +945,7 @@ export const chatFr: Record<ChatKey, string> = {
   missionReasonCancelled: 'annulé',
   missionReasonTools: 'un outil nécessaire manquait',
   missionReasonFailed: 'une erreur est survenue pendant l\'exécution',
+  missionReasonBudget: 'son coût a atteint sa borne',
   webAwaitsDecider: 'En attente de décision par un owner ou un admin.',
   webToDecide: 'À décider.',
   webFromLane: 'depuis la lane de {name}',
@@ -1058,6 +1068,14 @@ export const chatFr: Record<ChatKey, string> = {
   mentionNotHere: '@{handle} n\'est pas dans ce canal : aucun tour n\'est parti.',
   mentionRetired: '@{handle} est retiré : aucun tour n\'est parti.',
   agentRouteDown: 'route du modèle injoignable',
+  noticeSameModel: 'Non vérifiée : même modèle.',
+  noticeNoVerifier: 'Non vérifiée : le vérificateur n\'est plus un agent actif de ce canal.',
+  noticeCeiling: 'Non vérifiée : plafond atteint.',
+  noticeNoPrice: 'Non vérifiée : modèle sans tarif.',
+  noticeUnreadable: 'Non vérifiée : verdict illisible.',
+  noticeUnverified: 'Réponse non vérifiée.',
+  noticeRemarks: 'Vérifiée, remarques non corrigées (plafond atteint) : voir les étapes du tour.',
+  coordStepSameModel: 'non vérifiée : même modèle',
 }
 
 /** The same slot, mirrored: the registry requires zh. */

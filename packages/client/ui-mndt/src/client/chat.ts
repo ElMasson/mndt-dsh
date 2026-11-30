@@ -97,6 +97,8 @@ export interface ChatTurn {
   readonly finishedAt?: string
   /** The steps of a coordinated turn (#84), read through `stepsOf`, never trusted as is. */
   readonly steps?: unknown
+  /** The model that answered (« provider/model »), for a turn of one call (#178): read by `playedModel`. */
+  readonly model?: unknown
   /** Its agent's help from its peers (`ask_peers`), read through `helpOf`, never trusted as is. */
   readonly help?: unknown
   /** The channel's servers whose tools were not ready when the turn ran (#126): it ran without them. */
@@ -114,6 +116,8 @@ export interface ChatMessage {
   readonly text: string
   /** Ids of the agents mentioned. */
   readonly mentions: readonly string[]
+  /** On an agent's answer, a code of the host (#178), put in words by `noticeWords`. */
+  readonly notice?: unknown
   /** The agents the text names that got no turn, and why (#171): read by `ignoredMentionsOf`. */
   readonly mentionsIgnored?: unknown
   /** An agent's answer points to the message that mentioned it. */
