@@ -134,6 +134,66 @@ describe('a marked route, with a fallback declared', () => {
   })
 })
 
+describe('the ceiling, when the route falls between a step\'s checks and its call', () => {
+  /** @returns a bench whose route is marked by the next read of the marks after `checks` of them. */
+  const falling = async (checks: number, eurPerMonth: number) => {
+    const b = await bench(roles('{"volume": "repli"}'))
+    const id = await b.fan()
+    for (const agent of await b.service.listAgents(true)) if (agent.handle !== 'synthese') await b.service.updateAgent(agent.id, { eurPerMonth }, owner, 'owner')
+    const real = b.service.unreachableRoutes.bind(b.service)
+    let reads = 0
+    b.service.unreachableRoutes = async () => {
+      reads += 1
+      return reads > checks ? new Map([['qwen/q', { since: new Date().toISOString(), until: new Date(Date.now() + 600_000).toISOString() }]]) : real()
+    }
+    return { b, id }
+  }
+
+  it('an agent whose ceiling the paid fallback would pass: no call, nothing billed, the step says why', async () => {
+    // On Qwen, free, every check passes; the fallback's reservation (8 192 tokens at 1 €/M) does not fit in 0.005 €.
+    for (let checks = 1; checks <= 6; checks += 1) {
+      const { b, id } = await falling(checks, 0.005)
+      const turn = await b.ask(id, '@synthese')
+      const worker = turn?.steps?.filter(step => step.role === 'worker') ?? []
+      expect([checks, b.engine.played().filter(model => model.includes('api/'))]).toEqual([checks, []])
+      expect(worker.filter(step => step.fallbackFrom !== undefined)).toEqual([])
+      expect(worker.some(step => step.eur !== undefined && step.eur > 0)).toBe(false)
+    }
+  })
+
+  it('with room under it, the same fall goes to the fallback, paid', async () => {
+    const { b, id } = await falling(1, 50)
+    expect((await b.ask(id, '@synthese'))?.fallbackFrom).toEqual(['volume'])
+    expect(b.engine.played()).toContain('un:api/flash')
+  })
+})
+
+describe('a verifier back on its own agent\'s model', () => {
+  it('marked, that model is not called: the draft alone, its notice says so', async () => {
+    const b = await bench('{"routes": {"j": "own/auteur"}, "roles": {"verifier": "j"}}')
+    const [author, verifier] = [await b.agent('auteur'), await b.agent('verif', 'qwen')]
+    const id = await b.channel([author, verifier])
+    await b.call('POST', `/channels/${id}/coordination`, { mode: 'author-verifier', author, verifier })
+    for (let n = 0; n < 2; n += 1) await b.service.noteRouteFailure('qwen/verif')
+    await b.ask(id, '@auteur fais le point')
+    expect(b.engine.played()).toEqual(['auteur:own/auteur'])
+    const reply = ((await b.service.messages(id)) as readonly Message[]).find(message => message.author.kind === 'agent')
+    expect(reply).toMatchObject({ text: 'réponse de auteur', notice: 'unverified-route-unreachable' })
+  })
+
+  it('its route not answering at the call: the draft is not lost either', async () => {
+    const b = await bench('{}')
+    const [author, verifier] = [await b.agent('auteur'), await b.agent('verif', 'qwen')]
+    const id = await b.channel([author, verifier])
+    await b.call('POST', `/channels/${id}/coordination`, { mode: 'author-verifier', author, verifier })
+    b.engine.down.add('qwen')
+    const turn = await b.ask(id, '@auteur fais le point')
+    expect(turn?.status).toBe('done')
+    expect(turn?.steps?.[1]).toMatchObject({ role: 'verifier', verdict: 'skipped', notes: ['La route du modèle ne répond pas.'] })
+    expect(JSON.stringify(turn)).not.toContain('10.0.0.5')
+  })
+})
+
 describe('a marked route, with « refuse », its fallback down too, or nothing declared', () => {
   it('« refuse »: no call, nothing paid, the step says why; its agents are no peers meanwhile', async () => {
     const b = await bench(roles('{"volume": "refuse"}'))

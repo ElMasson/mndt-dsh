@@ -18,7 +18,7 @@ import { dateLine, instanceTimeZone } from './core/index.ts'
 import type { Mission, MissionResult } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
 import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
-import { eurOf, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
+import { eurOf, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
 import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, scopeToolPolicy } from './tool-policy.ts'
@@ -318,7 +318,10 @@ export class DshMissionRunner {
     let overBudget = false
     // Its route could not be reached, by the engine's own code (after its retries).
     let routeDown = false
-    const outputCap = bound === undefined || selection === undefined ? RESERVED_OUTPUT_TOKENS : await modelOutputCap(this.#ctx, selection)
+    const limits = selection === undefined ? { outputCap: RESERVED_OUTPUT_TOKENS } : await modelLimits(this.#ctx, selection)
+    const { outputCap } = limits
+    // What the next message is estimated to read.
+    let nextInput = MISSION_FRAME_TOKENS
     const stopAgentEnd = this.#ctx.on('workflow/agent-end', (_info, agent) => {
       if (agent.outcome === 'failed') failures.push(`agent step ${agent.seq} ended failed`)
     })
@@ -338,8 +341,9 @@ export class DshMissionRunner {
           usageTotals.cacheWrite += usage.cacheWriteTokens ?? 0
           // Stopped before a next message that would not fit, as a turn's step (DshTurnRunner).
           const toolCalls = (data?.message?.content ?? []).filter(block => block.type === 'tool-call').length
+          nextInput = (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.outputTokens ?? 0)
+            + toolCalls * RESERVED_TOOL_RESULT_TOKENS
           if (bound !== undefined && boundPrice !== undefined && !overBudget && toolCalls > 0) {
-            const nextInput = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + toolCalls * RESERVED_TOOL_RESULT_TOKENS
             if (eurOf(usageTotals, boundPrice) + eurOf({ input: nextInput, output: outputCap }, boundPrice) > bound) {
               overBudget = true
               void created.dispose()
@@ -353,7 +357,9 @@ export class DshMissionRunner {
       const reason = event.data.reason
       if (reason.kind !== 'completed') {
         failures.push(reason.kind === 'error' ? `the agent turn failed: ${reason.error.message}` : `the agent turn ended ${reason.kind}`)
-        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) routeDown = true
+        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) {
+          routeDown = !mayBeContext(reason.error.code, nextInput, limits)
+        }
       }
     })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
@@ -364,7 +370,9 @@ export class DshMissionRunner {
       const framed = (this.#options.frame ?? defaultFrame)(mission)
       const prompt = `${mission.kind === 'briefing' && !facts ? `${framed}\n\n${NO_FACTS_NOTE}` : framed}\n\n${dated}`
       // The first message too must fit.
-      const reserved = { input: estimatedTokens(prompt) + MISSION_FRAME_TOKENS, output: outputCap }
+      nextInput = estimatedTokens(prompt) + MISSION_FRAME_TOKENS
+      if (tooLong(prompt, limits)) throw new Refusal(PROMPT_TOO_LONG)
+      const reserved = { input: nextInput, output: outputCap }
       const first = boundPrice === undefined ? 0 : eurOf(reserved, boundPrice)
       if (bound !== undefined && first > bound) throw new Refusal(MISSION_OVER_BOUND)
       run = engine.start({
@@ -540,7 +548,10 @@ export class DshTurnRunner implements TurnEngine {
     // RESERVED_TOOL_RESULT_TOKENS by spill-policy); it writes up to the model's
     // own output cap (the routes' maxTokens, sent as max_completion_tokens).
     let overBudget = false
-    const outputCap = input.budget === undefined ? RESERVED_OUTPUT_TOKENS : await modelOutputCap(this.#ctx, input.agent)
+    const limits = await modelLimits(this.#ctx, input.agent)
+    const { outputCap } = limits
+    // What the next message is estimated to read.
+    let nextInput = estimatedTokens(input.prompt)
     const stopEvents = this.#ctx.on('session/event', (session, event) => {
       if (session.header.id !== sessionId && session.header.parentSession !== sessionId) return
       if (event.type === 'assistant/message') {
@@ -555,11 +566,12 @@ export class DshTurnRunner implements TurnEngine {
           usage.output += step.outputTokens ?? 0
           usage.cacheRead += step.cacheReadTokens ?? 0
           usage.cacheWrite += step.cacheWriteTokens ?? 0
+          nextInput = (step.inputTokens ?? 0) + (step.cacheReadTokens ?? 0) + (step.outputTokens ?? 0)
+            + toolCalls * RESERVED_TOOL_RESULT_TOKENS
           const budget = input.budget
           // A message that calls no tool ends the turn: no next message to fit,
           // so its answer is never turned into an over-budget stop.
           if (budget !== undefined && !overBudget && toolCalls > 0) {
-            const nextInput = (step.inputTokens ?? 0) + (step.outputTokens ?? 0) + toolCalls * RESERVED_TOOL_RESULT_TOKENS
             const next = eurOf({ input: nextInput, output: outputCap }, budget.price)
             if (eurOf(usage, budget.price) + next > budget.eur) {
               overBudget = true
@@ -572,7 +584,9 @@ export class DshTurnRunner implements TurnEngine {
         const reason = event.data.reason
         failures.push(reason.kind === 'error' ? `the agent turn failed: ${reason.error.message}` : `the agent turn ended ${reason.kind}`)
         // Its route could not be reached, by the engine's own code (after its retries).
-        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) route.unreachable = true
+        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) {
+          route.unreachable = !mayBeContext(reason.error.code, nextInput, limits)
+        }
       }
     })
     // A deleted message or an agent leaving the channel stops the turn at once.
@@ -580,6 +594,7 @@ export class DshTurnRunner implements TurnEngine {
     input.signal.addEventListener('abort', abort, { once: true })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
     try {
+      if (tooLong(input.prompt, limits)) throw new Refusal(PROMPT_TOO_LONG)
       run = engine.start({
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-turn', description: `@${input.agent.handle} in #${input.channel.name}` },
@@ -747,19 +762,44 @@ export function sessionIdFor(): string {
 
 /**
  * @param ctx - the host.
- * @param agent - the step's agent.
- * @returns the most one of its model messages may write: the model's
- * configured cap (the routes' maxTokens), RESERVED_OUTPUT_TOKENS when the host
- * cannot say. Never above RESERVED_OUTPUT_TOKENS, which the pre-call
- * reservation uses (tests/turnBudgetReserve.spec.ts holds the routes to it).
+ * @param route - the model played.
+ * @returns the most one of its messages may write (the routes' maxTokens,
+ * RESERVED_OUTPUT_TOKENS when the host cannot say; never above it, which the
+ * pre-call reservation uses: tests/turnBudgetReserve.spec.ts holds the routes to
+ * it), and its declared context window, when known.
  */
-async function modelOutputCap(ctx: Context, agent: { readonly provider: string; readonly model: string }): Promise<number> {
-  type ModelInfoReader = { resolveModelInfo?: (provider: string, model: string) => Promise<{ defaultMaxTokens?: number }> }
+async function modelLimits(
+  ctx: Context, route: { readonly provider: string; readonly model: string },
+): Promise<{ readonly outputCap: number; readonly window?: number }> {
+  type ModelInfo = { defaultMaxTokens?: number; context?: { contextWindow?: number } }
+  type ModelInfoReader = { resolveModelInfo?: (provider: string, model: string) => Promise<ModelInfo> }
+  const positive = (value: number | undefined): value is number => value !== undefined && Number.isSafeInteger(value) && value > 0
   try {
-    const llm = ctx.get('llm') as ModelInfoReader | undefined
-    const cap = (await llm?.resolveModelInfo?.(agent.provider, agent.model))?.defaultMaxTokens
-    return cap !== undefined && Number.isSafeInteger(cap) && cap > 0 ? Math.min(cap, RESERVED_OUTPUT_TOKENS) : RESERVED_OUTPUT_TOKENS
+    const info = await (ctx.get('llm') as ModelInfoReader | undefined)?.resolveModelInfo?.(route.provider, route.model)
+    const cap = info?.defaultMaxTokens
+    const window = info?.context?.contextWindow
+    const outputCap = positive(cap) ? Math.min(cap, RESERVED_OUTPUT_TOKENS) : RESERVED_OUTPUT_TOKENS
+    return { outputCap, ...(positive(window) ? { window } : {}) }
   } catch {
-    return RESERVED_OUTPUT_TOKENS
+    return { outputCap: RESERVED_OUTPUT_TOKENS }
   }
+}
+
+/**
+ * @param prompt - a prompt. @param limits - its model's.
+ * @returns whether it is estimated over the model's window: refused before any call.
+ */
+function tooLong(prompt: string, limits: { readonly window?: number }): boolean {
+  return limits.window !== undefined && estimatedTokens(prompt) > limits.window
+}
+
+/**
+ * Whether a server's failure may be its model's context, not its route: the
+ * message that failed was estimated to fill the window. Judged on sizes, never
+ * on the failure's words.
+ * @param code - the engine's code. @param next - the estimated input. @param limits - the model's.
+ * @returns whether the route must not be marked for it.
+ */
+function mayBeContext(code: string, next: number, limits: { readonly outputCap: number; readonly window?: number }): boolean {
+  return code === 'SERVER' && limits.window !== undefined && next + limits.outputCap > limits.window
 }

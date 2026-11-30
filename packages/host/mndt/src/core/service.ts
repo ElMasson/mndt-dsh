@@ -443,6 +443,7 @@ export function missionFailureKind(reason: string): MissionFailureKind {
  */
 export function turnFailureKind(reason: string): TurnFailureKind {
   if (reason.startsWith('le coût du tour a atteint sa borne')) return 'budget'
+  if (reason.startsWith(PROMPT_TOO_LONG)) return 'refused'
   if (/ended blocked/.test(reason)) return 'blocked'
   if (/ended aborted/.test(reason)) return 'aborted'
   if (/ended interrupted/.test(reason)) return 'interrupted'
@@ -454,6 +455,9 @@ export const ROUTE_UNREACHABLE_MS = 10 * 60_000
 
 /** What the host says of a step whose route does not answer, or is marked with no way round (its kind is read from it). */
 export const ROUTE_UNREACHABLE = 'la route du modèle ne répond pas'
+
+/** The host's refusal of a prompt estimated over its model's window, before any call. */
+export const PROMPT_TOO_LONG = 'la demande est trop longue pour le modèle'
 
 /** @param route - a model. @returns its key among the routes' marks. */
 export function routeKey(route: { readonly provider: string; readonly model: string }): string {

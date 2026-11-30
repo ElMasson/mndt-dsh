@@ -483,6 +483,11 @@ export class TurnScheduler {
         steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'] })
         throw error
       }
+      // Refused at the call itself (its route marked since, its fallback over a ceiling): the parts are not lost.
+      if (error instanceof Refusal && !(error instanceof TurnBudgetReached)) {
+        steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: [error.message] })
+        return asIs(error.message)
+      }
       if (!(error instanceof TurnBudgetReached)) throw error
       const price = priceOf(prices, call.played(synthesizer, 's'))
       steps.push({
@@ -1064,7 +1069,10 @@ export class TurnScheduler {
       ...(actor === '' ? {} : { actor }),
     })
     // Its estimate is reserved for as long as it runs (spend-reservations.ts).
-    const release = reserveSpend(agent.id, Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent)))
+    const ownReserve = Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent))
+    const release = reserveSpend(agent.id, ownReserve)
+    // What this turn's calls cost so far, by agent: not yet in the messages.
+    const paid = new Map<string, number>()
     try {
       const history = await service.messages(channel.id)
       const agents = await service.listAgents(true)
@@ -1093,7 +1101,11 @@ export class TurnScheduler {
       const played = (who: Agent, suffix: string): Player => {
         const role = stepRole(suffix)
         let chosen = playedOn(policy, role, who, marked)
-        if (role === 'verifier' && chosen.provider === agent.provider && chosen.model === agent.model) chosen = { provider: who.provider, model: who.model }
+        if (role === 'verifier' && chosen.provider === agent.provider && chosen.model === agent.model) {
+          // Back to its own agent's model, unless that one is marked: no call then.
+          const own = { provider: who.provider, model: who.model }
+          chosen = marked(own) ? { ...own, unreachable: true } : own
+        }
         return {
           ...who, provider: chosen.provider, model: chosen.model,
           ...(chosen.fallbackFrom === undefined ? {} : { fallbackFrom: chosen.fallbackFrom }),
@@ -1108,15 +1120,28 @@ export class TurnScheduler {
         budgetEur?: number,
       ): Promise<Answered> => {
         if (controller.signal.aborted) throw new Error('turn stopped')
+        // What its agent spent this month, its other turns and runs in flight, and this turn's calls so far.
+        const others = Math.max(0, reservedFor(who.id) - (who.id === agent.id ? ownReserve : 0))
+        const monthly = spentThisMonth((await service.snapshot()).messages ?? [], who.id, new Date().toISOString())
+          + others + (paid.get(who.id) ?? 0)
         marks = await service.unreachableRoutes()
         const { fallbackFrom, unreachable, ...player } = played(who, suffix)
         // Its route is marked and the policy declares no way round: no call, nothing paid.
         if (unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
+        const price = priceOf(prices, player)
+        // A fallback is paid, and the route may have been marked since the step's own
+        // checks: its agent's ceiling and the step's bound again, here, at the
+        // fallback's price and with this call's reservation, on the same marks as the
+        // call (nothing is read again before it).
         if (fallbackFrom !== undefined) {
+          const reserve = price === undefined ? 0 : eurOf({ input: estimatedTokens(text), output: RESERVED_OUTPUT_TOKENS }, price)
+          const refused = ceilingRefusal(player, prices, monthly)
+            ?? (monthly + reserve > who.eurPerMonth ? `le plafond mensuel de @${who.handle} ne couvre pas le repli de la route « ${fallbackFrom} »` : undefined)
+            ?? (budgetEur !== undefined && reserve > budgetEur ? 'le repli de la route passerait la borne du tour' : undefined)
+          if (refused !== undefined) throw new Refusal(refused)
           fell.add(fallbackFrom)
           this.#sayFallback(fallbackFrom, resolveModel(policy, stepRole(suffix), who), player, marks)
         }
-        const price = priceOf(prices, player)
         // Its route answered, or could not be reached: the route's mark follows its
         // last call, whichever agent played it and in whatever role.
         const output = await engine.run({
@@ -1140,9 +1165,11 @@ export class TurnScheduler {
           throw error
         })
         await service.clearRouteUnreachable(routeKey(player))
+        const eur = output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price)
+        paid.set(who.id, (paid.get(who.id) ?? 0) + (eur ?? 0))
         return {
           output,
-          eur: output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price),
+          eur,
           model: `${player.provider}/${player.model}`,
           ...(fallbackFrom === undefined ? {} : { fallbackFrom }),
         }
@@ -1228,41 +1255,53 @@ export class TurnScheduler {
           steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [spent] })
         } else {
           const mark = randomUUID().slice(0, 8)
-          const checked = await call(verifier, 'v', verifierPrompt(verifier, agent, channel, message, first.output.text, mark, await service.promptMarkOf(channel.id)), 'none')
-          const verdict = parseVerdict(checked.output.text)
-          if (verdict.kind === 'unreadable') notice = 'unverified-unreadable'
-          steps.push({
-            role: 'verifier', agentId: verifier.id, ...playedFields(checked), verdict: verdict.kind,
-            ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),
-            ...(checked.output.tokens === undefined ? {} : { tokens: checked.output.tokens }),
-            ...(checked.eur === undefined ? {} : { eur: checked.eur }),
+          const stable = await service.promptMarkOf(channel.id)
+          const checking = verifierPrompt(verifier, agent, channel, message, first.output.text, mark, stable)
+          // Refused at the call itself, or its route did not answer: the draft is not lost.
+          const checked = await call(verifier, 'v', checking, 'none').catch((error: unknown) => {
+            if (!(error instanceof Refusal) && !(error instanceof RouteUnreachable)) throw error
+            const failed = turnFailure(error, this.#log, `turn ${turn.id}: its verifier was not run`)
+            notice = failed.kind === 'route-unreachable' ? 'unverified-route-unreachable' : 'unverified-ceiling'
+            return { skipped: failed.reason }
           })
-          // The author's own ceiling, again, before it pays for a correction.
-          const authorRefusal = verdict.kind === 'issues'
-            ? ceilingRefusal(agent, prices,
-              spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (first.eur ?? 0))
-            : undefined
-          if (verdict.kind === 'issues' && authorRefusal !== undefined) {
-            notice = 'remarks-not-corrected'
-            steps.push({ role: 'revision', agentId: agent.id, verdict: 'skipped', notes: [authorRefusal] })
-          } else if (verdict.kind === 'issues') {
-            // A second mark, drawn after the verdict: the verifier read the first one
-            // and could have written it into its remarks.
-            const revisionMark = randomUUID().slice(0, 8)
-            const revised = await call(agent, 'r', revisionPrompt(prompt, first.output.text, verifier, verdict.issues, revisionMark))
-            // Said positively: the published text is the revision, or the draft kept.
-            // An empty correction keeps the draft; one identical to the draft
-            // changes nothing: neither is « corrigé ».
-            const revisedText = revised.output.text.trim()
-            const unchanged = revisedText === first.output.text.trim()
-            const replaced = revisedText !== '' && !unchanged
+          if ('skipped' in checked) {
+            steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [checked.skipped] })
+          } else {
+            const verdict = parseVerdict(checked.output.text)
+            if (verdict.kind === 'unreadable') notice = 'unverified-unreadable'
             steps.push({
-              role: 'revision', agentId: agent.id, ...playedFields(revised), replaced,
-              ...(replaced ? {} : { notes: [revisedText === '' ? 'correction vide, brouillon publié' : 'correction identique au brouillon'] }),
-              ...(revised.output.tokens === undefined ? {} : { tokens: revised.output.tokens }),
-              ...(revised.eur === undefined ? {} : { eur: revised.eur }),
+              role: 'verifier', agentId: verifier.id, ...playedFields(checked), verdict: verdict.kind,
+              ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),
+              ...(checked.output.tokens === undefined ? {} : { tokens: checked.output.tokens }),
+              ...(checked.eur === undefined ? {} : { eur: checked.eur }),
             })
-            if (replaced) output = revised.output
+            // The author's own ceiling, again, before it pays for a correction.
+            const authorRefusal = verdict.kind === 'issues'
+              ? ceilingRefusal(agent, prices,
+                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (first.eur ?? 0))
+              : undefined
+            if (verdict.kind === 'issues' && authorRefusal !== undefined) {
+              notice = 'remarks-not-corrected'
+              steps.push({ role: 'revision', agentId: agent.id, verdict: 'skipped', notes: [authorRefusal] })
+            } else if (verdict.kind === 'issues') {
+              // A second mark, drawn after the verdict: the verifier read the first one
+              // and could have written it into its remarks.
+              const revisionMark = randomUUID().slice(0, 8)
+              const revised = await call(agent, 'r', revisionPrompt(prompt, first.output.text, verifier, verdict.issues, revisionMark))
+              // Said positively: the published text is the revision, or the draft kept.
+              // An empty correction keeps the draft; one identical to the draft
+              // changes nothing: neither is « corrigé ».
+              const revisedText = revised.output.text.trim()
+              const unchanged = revisedText === first.output.text.trim()
+              const replaced = revisedText !== '' && !unchanged
+              steps.push({
+                role: 'revision', agentId: agent.id, ...playedFields(revised), replaced,
+                ...(replaced ? {} : { notes: [revisedText === '' ? 'correction vide, brouillon publié' : 'correction identique au brouillon'] }),
+                ...(revised.output.tokens === undefined ? {} : { tokens: revised.output.tokens }),
+                ...(revised.eur === undefined ? {} : { eur: revised.eur }),
+              })
+              if (replaced) output = revised.output
+            }
           }
         }
       }

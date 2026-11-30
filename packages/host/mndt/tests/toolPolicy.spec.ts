@@ -224,6 +224,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     readonly messages?: readonly { readonly input: number; readonly output: number; readonly toolCalls?: number }[]
     /** The output cap the host's llm reports for the model (defaultMaxTokens). */
     readonly outputCap?: number
+    /** The context window it reports (with an output cap). */
+    readonly window?: number
     /** The workstation's default model, the one a mission runs on. */
     readonly defaultModel?: { readonly provider: string; readonly model: string }
     /** What the run settles with (« Réponse. » when absent). */
@@ -301,7 +303,9 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       get tools(): never { throw new Error('cannot get property "tools" without inject') },
       get: (name: string) => ({
         tools: host.tools, workflowEngine: engine, subagents,
-        ...(options.outputCap === undefined ? {} : { llm: { resolveModelInfo: async () => ({ defaultMaxTokens: options.outputCap }) } }),
+        ...(options.outputCap === undefined ? {} : { llm: {
+          resolveModelInfo: async () => ({ defaultMaxTokens: options.outputCap, context: { contextWindow: options.window } }),
+        } }),
         ...(options.defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => options.defaultModel } }),
       } as Record<string, unknown>)[name],
       agents: {
@@ -377,6 +381,24 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     await expect(new DshTurnRunner(ctx, readinessOver([...APPROVALS.slice(1), 'mcp__qonto__list'])).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals')
     expect(seen.root).toBeUndefined()
+  })
+
+  it('a failure that may be the model\'s context never marks its route, judged on sizes; a prompt over the window is refused before any call', async () => {
+    const failing = (code: string, options: object) => fakeCtx({ outputCap: 8192, turnEnd: { kind: 'error', error: { message: 'x', code } }, ...options })
+    const run = async (made: ReturnType<typeof fakeCtx>, prompt = 'Bonjour') =>
+      new DshTurnRunner(made.ctx, readinessOver(APPROVALS)).run({ ...turn(), prompt }).then(() => undefined, (error: unknown) => error)
+    const loop = [{ input: 120_000, output: 1_000, toolCalls: 1 }]
+    // A loop whose next message fills the window, then a 5xx: the context, perhaps; the route is not marked.
+    expect(await run(failing('SERVER', { window: 131_072, messages: loop }))).not.toBeInstanceOf(RouteUnreachable)
+    // The same 5xx far from the window, or a connection refused whatever the size: the route.
+    expect(await run(failing('SERVER', { window: 131_072 }))).toBeInstanceOf(RouteUnreachable)
+    expect(await run(failing('SERVER', { window: 1_000_000, messages: loop }))).toBeInstanceOf(RouteUnreachable)
+    expect(await run(failing('TRANSPORT', { window: 131_072, messages: loop }))).toBeInstanceOf(RouteUnreachable)
+    // The engine's own code for an exceeded context is never the route's.
+    expect(await run(failing('CONTEXT_WINDOW_EXCEEDED', {}))).not.toBeInstanceOf(RouteUnreachable)
+    const long = fakeCtx({ outputCap: 8192, window: 1000 })
+    expect(String(await run(long, 'x'.repeat(3003)))).toContain('la demande est trop longue pour le modèle')
+    expect(long.seen.child).toBeUndefined()
   })
 
   it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
