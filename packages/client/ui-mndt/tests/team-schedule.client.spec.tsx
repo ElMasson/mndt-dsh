@@ -208,7 +208,7 @@ describe('a scheduled run in its destination (PR 2)', () => {
       render(<WebMessage message={failed} header agents={new Map()} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />)
       return screen.getByTestId('mission-failed').textContent ?? ''
     }
-    expect(draw('budget')).toBe('La tâche n\'a pas abouti : le coût du tour a atteint sa borne')
+    expect(draw('budget')).toBe('La tâche n\'a pas abouti : son coût a atteint sa borne')
     expect(draw('cut')).toBe('La tâche n\'a pas abouti : réponse coupée : limite de longueur atteinte')
     expect(draw('constructor')).toBe('La tâche n\'a pas abouti : une erreur est survenue pendant l\'exécution')
     expect(draw(undefined)).not.toContain('sk-live')
