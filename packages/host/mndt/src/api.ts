@@ -1796,6 +1796,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) {
           return respond(400, { error: 'at must be a time like 06:30' })
         }
+        // Once the briefing is a task (briefing-task.ts), its hour is the task's.
+        if (options.automationsPath !== undefined && (await service.snapshot()).schedules?.some(task => task.kind === 'briefing') === true) {
+          return respond(409, { error: 'le briefing est une tâche planifiée : son heure se change là', code: 'briefing-is-a-task' })
+        }
         if (options.schedulePath === undefined) {
           return respond(503, { error: 'this deployment has no writable schedule' })
         }

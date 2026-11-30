@@ -27,6 +27,7 @@ import type { GrantSource, GrantTable } from './policy.ts'
 import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
 import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
+import { NO_FACTS_NOTE } from './prompt-notes.ts'
 import type { ModelRolesRead, Played } from './model-roles.ts'
 import { settleMachineActivity } from './machine-activity.ts'
 import { channelFolder, RouteUnreachable } from './turns.ts'
@@ -88,6 +89,8 @@ export interface TaskSchedulerOptions {
   readonly now?: () => Date
   /** The space's models by role (model-roles.ts): a run takes the « scheduled » role's. Absent: its agent's model. */
   readonly modelRoles?: () => Promise<ModelRolesRead>
+  /** By server, the reading tools of the mounted connectors (briefing-task.ts): all a briefing may call. */
+  readonly readingTools?: () => ReadonlyMap<string, readonly string[]>
 }
 
 /**
@@ -387,7 +390,14 @@ export class TaskScheduler {
       const skills = skillsOf(agent, state.skills ?? []).kept
       // The space's preamble first, the channel's stable mark, the date at the end (the prefix cache).
       const mark = await service.promptMarkOf(channel.id)
-      const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}\n\n${dateLine(started, timeZone)}`
+      // The briefing reads its agent's connectors that are mounted, and the facts when
+      // the space has them, by their reading tools only.
+      const mounted = schedule.kind === 'briefing' ? (this.#options.readingTools?.() ?? new Map<string, readonly string[]>()) : undefined
+      const read = mounted === undefined
+        ? undefined
+        : new Map([...mounted].filter(([server]) => server === 'workbench_facts' || agent.connectors.includes(server)))
+      const note = read === undefined || read.has('workbench_facts') ? '' : `\n\n${NO_FACTS_NOTE}`
+      const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}${note}\n\n${dateLine(started, timeZone)}`
       // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
       release = reserveSpend(agent.id, schedule.eurPerRun)
       ran = { actor: schedule.requestedBy, channelId: channel.id }
@@ -404,7 +414,8 @@ export class TaskScheduler {
         // In a channel, the agent's that the channel allows; in its requester's
         // lane (private to them), the agent's own. The requester's personal
         // connections narrow this with connectors, phase 1.
-        servers: schedule.destination.kind === 'lane' ? [...agent.connectors].sort() : turnServers(agent, channel),
+        ...(read === undefined ? {} : { read }),
+        servers: read !== undefined ? [...read.keys()].sort() : schedule.destination.kind === 'lane' ? [...agent.connectors].sort() : turnServers(agent, channel),
         budget: { eur: schedule.eurPerRun, price },
         signal: new AbortController().signal,
       })
@@ -423,7 +434,9 @@ export class TaskScheduler {
         ...(text === '' ? { reasonKind: 'no-answer' as const } : {}),
         model: route,
         ...(chosen.fallbackFrom === undefined ? {} : { fallbackFrom: chosen.fallbackFrom }),
-        ...(output.toolsUnavailable === undefined ? {} : { toolsUnavailable: output.toolsUnavailable }),
+        ...((output.toolsUnavailable ?? []).length === 0 && note === ''
+          ? {}
+          : { toolsUnavailable: [...(output.toolsUnavailable ?? []), ...(note === '' ? [] : ['workbench_facts'])] }),
       })
     } catch (error) {
       // The route it played on could not be reached: marked, as after a turn.
