@@ -17,7 +17,7 @@ import { CUT_BY_RESTART_TEXT, MAX_PARALLEL_RUNS, NO_RUN_TEXT, slotsOf, TaskSched
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 import { reservedFor } from '../src/spend-reservations.ts'
-import { parseModelRoles } from '../src/model-roles.ts'
+import { parseModelRoles, readModelRoles } from '../src/model-roles.ts'
 import type { ModelRolesRead } from '../src/model-roles.ts'
 
 const ZONE = 'Indian/Reunion'
@@ -62,9 +62,9 @@ async function bench(options: { eurPerMonth?: number } = {}) {
   ]
   const grants: GrantSource = { grants: async () => ({ ok: true, grants: table }) }
   const scheduler = (
-    source: GrantSource = grants, now: () => Date = () => clock, modelRoles?: () => Promise<ModelRolesRead>,
+    source: GrantSource = grants, now: () => Date = () => clock, modelRoles?: () => Promise<ModelRolesRead>, prices = PRICES,
   ) => new TaskScheduler({
-    service, engine, prices: PRICES, grants: source, dataDir: '/tmp/mndt-task-runs', timeZone: ZONE, warn: (line) => { lines.push(line) }, now,
+    service, engine, prices, grants: source, dataDir: '/tmp/mndt-task-runs', timeZone: ZONE, warn: (line) => { lines.push(line) }, now,
     ...(modelRoles === undefined ? {} : { modelRoles }),
   })
   const tasks = scheduler()
@@ -247,15 +247,43 @@ describe('the space\'s models by role (roles.json)', () => {
     expect((await b.runsIn(b.channel.id))[0]?.mission).toMatchObject({ status: 'done', eur: 0, scheduleId: task.id })
   })
 
-  it('a policy that cannot be read: no model is called, and the run says why', async () => {
+  it('an agent without a price of its own runs at 0 € on Qwen: the ceiling is the agent\'s, the price its played model\'s', async () => {
     const b = await bench()
-    const tasks = b.scheduler(b.grants, undefined, async () => ({ ok: false, reason: 'roles.json n’est pas un JSON valide' }))
+    await b.service.updateAgent(b.agent.id, { provider: 'sans-prix' }, owner, 'owner')
+    const policy = '{"routes": {"volume": "vllm-qwen/qwen3.5"}, "roles": {"scheduled": "volume"}}'
+    const tasks = b.scheduler(b.grants, undefined, async () => parseModelRoles(policy, {}, PRICES))
+    const task = await b.approve()
+    b.set(reunion(26, 8, 2))
+    await tasks.tick()
+    await tasks.settled()
+    expect(b.engine.runs.map(run => run.agent.provider)).toEqual(['vllm-qwen'])
+    expect(await b.schedule(task.id)).toMatchObject({ lastStatus: 'done', lastEur: 0 })
+  })
+
+  it('a run moved to a paid route is bounded and priced there (GLM), whatever its agent\'s own price', async () => {
+    const prices: PriceGrid = { ...PRICES, 'route-glm/*': { input: 10, output: 20 } }
+    const b = await bench()
+    const policy = '{"routes": {"jugement": "route-glm/glm"}, "roles": {"scheduled": "jugement"}}'
+    const tasks = b.scheduler(b.grants, undefined, async () => parseModelRoles(policy, {}, prices), prices)
+    await b.approve()
+    b.set(reunion(26, 8, 2))
+    await tasks.tick()
+    await tasks.settled()
+    expect(b.engine.runs[0]?.budget).toEqual({ eur: 0.4, price: { input: 10, output: 20 } })
+    // 1 000 tokens in, 100 out, at GLM's price.
+    expect((await b.runsIn(b.channel.id))[0]?.mission?.eur).toBeCloseTo(0.012, 6)
+  })
+
+  it('the policy\'s file is gone: no model is called, and the run says why', async () => {
+    const b = await bench()
+    const tasks = b.scheduler(b.grants, undefined, () => readModelRoles('/nulle-part/roles.json', {}, PRICES, () => undefined))
     const task = await b.approve()
     b.set(reunion(26, 8, 2))
     await tasks.tick()
     await tasks.settled()
     expect(b.engine.runs).toHaveLength(0)
-    expect(JSON.stringify(await b.schedule(task.id))).not.toContain('"lastStatus":"done"')
+    expect((await b.schedule(task.id))?.lastStatus).toBe('failed')
+    expect((await b.runsIn(b.channel.id))[0]?.text).toContain('roles.json est absent de l’espace')
   })
 })
 

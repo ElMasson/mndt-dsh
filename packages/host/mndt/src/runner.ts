@@ -17,7 +17,7 @@ import { mkdir } from 'node:fs/promises'
 import { dateLine, instanceTimeZone } from './core/index.ts'
 import type { Mission, MissionResult } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
-import { RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
+import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
 import { eurOf, priceOf, Refusal } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
@@ -99,6 +99,8 @@ export function missionRequiredServers(mission: Pick<Mission, 'kind'>, factsConf
 /** The note a briefing's prompt carries when the space mounts no facts server. */
 export const NO_FACTS_NOTE = 'Outils indisponibles pour cette mission : workbench_facts (non monté sur cet espace). Ne prétends pas les avoir consultés.'
 
+/** A mission stopped, or not started, at its declared bound (its kind is read from it: missionFailureKind). */
+const MISSION_OVER_BOUND = 'le coût de la mission a atteint sa borne'
 /** The operator-log key of the « briefing without facts » warning. */
 const NO_FACTS_WARNING = 'briefing-without-facts'
 
@@ -258,6 +260,15 @@ export class DshMissionRunner {
     const routeName = policy.roles[mission.kind === 'briefing' ? 'briefing' : 'mission']
     const route = routeName === undefined || routeName === 'agent' ? undefined : policy.routes[routeName]
     const selection = route ?? (model === undefined ? undefined : model.currentSelection())
+    // A mission has no agent, so no monthly ceiling: the policy declares what one
+    // may cost, and a mission without that bound, or without a price to hold it
+    // to, is not run. With no policy at all (a solo workstation), as before.
+    const bound = policy === NO_MODEL_ROLES ? undefined : policy.missionEurMax
+    if (policy !== NO_MODEL_ROLES && bound === undefined) throw new Refusal('la politique des modèles de l’espace ne dit pas ce qu’une mission peut coûter (missionEurMax)')
+    const boundPrice = bound === undefined || selection === undefined || this.#options.prices === undefined
+      ? undefined
+      : priceOf(this.#options.prices, selection)
+    if (bound !== undefined && boundPrice === undefined) throw new Refusal('le modèle de cette mission n’a pas de prix : elle n’a pas été lancée')
     if (this.#options.tools !== undefined) assertInProcessChildren(this.#ctx, engine)
     // As a turn: the servers' tools before the agent (its policy copies the
     // visible names once). The first automation tick runs at start-up, while
@@ -285,25 +296,39 @@ export class DshMissionRunner {
     // Usage arrives on `assistant/message` events, one per model step; the
     // settled run carries no counters of its own, so they are summed here.
     const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    let overBudget = false
+    const outputCap = bound === undefined || selection === undefined ? RESERVED_OUTPUT_TOKENS : await modelOutputCap(this.#ctx, selection)
     const stopAgentEnd = this.#ctx.on('workflow/agent-end', (_info, agent) => {
       if (agent.outcome === 'failed') failures.push(`agent step ${agent.seq} ended failed`)
     })
     const rootId = childSessionId
     const stopTurnEnd = this.#ctx.on('session/event', (session, event) => {
+      // This mission's own sessions only (the root, its child): its cost is bounded on them.
+      if (session.header.id !== rootId && session.header.parentSession !== rootId) return
       if (event.type === 'assistant/message') {
         type StepUsage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-        const usage = (event as unknown as { data?: { usage?: StepUsage } }).data?.usage
+        type StepData = { usage?: StepUsage; message?: { content?: readonly { type?: string }[] } }
+        const data = (event as unknown as { data?: StepData }).data
+        const usage = data?.usage
         if (usage !== undefined) {
           usageTotals.input += usage.inputTokens ?? 0
           usageTotals.output += usage.outputTokens ?? 0
           usageTotals.cacheRead += usage.cacheReadTokens ?? 0
           usageTotals.cacheWrite += usage.cacheWriteTokens ?? 0
+          // Stopped before a next message that would not fit, as a turn's step (DshTurnRunner).
+          const toolCalls = (data?.message?.content ?? []).filter(block => block.type === 'tool-call').length
+          if (bound !== undefined && boundPrice !== undefined && !overBudget && toolCalls > 0) {
+            const nextInput = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + toolCalls * RESERVED_TOOL_RESULT_TOKENS
+            if (eurOf(usageTotals, boundPrice) + eurOf({ input: nextInput, output: outputCap }, boundPrice) > bound) {
+              overBudget = true
+              void created.dispose()
+            }
+          }
         }
       }
       if (event.type !== 'turn/end') return
       // The workflow engine runs an agent child under the root agent, so a
       // failure can be reported on either session; both are the same run.
-      if (session.header.id !== rootId && session.header.parentSession !== rootId) return
       const reason = event.data.reason
       if (reason.kind !== 'completed') {
         failures.push(reason.kind === 'error' ? `the agent turn failed: ${reason.error.message}` : `the agent turn ended ${reason.kind}`)
@@ -316,12 +341,20 @@ export class DshMissionRunner {
       const dated = dateLine((this.#options.now ?? (() => new Date()))(), this.#options.timeZone ?? instanceTimeZone(undefined).timeZone)
       const framed = (this.#options.frame ?? defaultFrame)(mission)
       const prompt = `${mission.kind === 'briefing' && !facts ? `${framed}\n\n${NO_FACTS_NOTE}` : framed}\n\n${dated}`
+      // The first message too must fit.
+      const first = boundPrice === undefined ? 0 : eurOf({ input: estimatedTokens(prompt), output: outputCap }, boundPrice)
+      if (bound !== undefined && first > bound) throw new Refusal(MISSION_OVER_BOUND)
       run = engine.start({
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-mission', description: `mndt mission ${mission.kind}` },
         parent: created.agent,
       })
-      const settled = await run.result
+      const settled = await run.result.catch((error: unknown) => {
+        // Stopped at its bound: the disposal made it fail.
+        if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
+        throw error
+      })
+      if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
       if (failures.length > 0) throw new Error(failures.join('; '))
       const text = textOf(settled)
       if (text.trim() === '') {

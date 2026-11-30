@@ -614,7 +614,20 @@ export interface Message {
    * `done`, never the host's word; the host's own short line when `failed`.
    */
   readonly mission?: MessageMission
+  /** On an agent's answer: what the host says of it, beside its text. */
+  readonly notice?: MessageNotice
 }
+
+/**
+ * What the host says beside an agent's answer, as a code the screen puts in
+ * words: never in the answer's text, which the next turns read back.
+ * unverified-*: « auteur puis vérificateur » published an answer its verifier
+ * did not check (its model is the author's, it is no longer an active agent of
+ * the channel, its ceiling is reached, its model has no price) or whose verdict
+ * could not be read.
+ */
+export type MessageNotice =
+  'unverified-same-model' | 'unverified-no-verifier' | 'unverified-ceiling' | 'unverified-no-price' | 'unverified-unreadable'
 
 /** The mission a lane's system message reports (see Message.mission). */
 export interface MessageMission {
@@ -637,7 +650,7 @@ export interface MessageMission {
  * Why a mission did not finish, by kind: what is served (the runtime's or the
  * provider's own words may carry an internal detail; they go to the journal).
  */
-export type MissionFailureKind = 'no-answer' | 'cut' | 'cancelled' | 'tools' | 'failed'
+export type MissionFailureKind = 'no-answer' | 'cut' | 'cancelled' | 'tools' | 'budget' | 'failed'
 
 /**
  * Why a turn did not finish, by kind: a mission's kinds; the engine's known

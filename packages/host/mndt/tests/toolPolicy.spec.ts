@@ -399,7 +399,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       'scaleway-genapi/glm-5.3': { input: 1, output: 2 },
       'vllm-qwen/*': { input: 0, output: 0 },
     }
-    const policy = '{"routes": {"volume": "vllm-qwen/qwen3.5", "jugement": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "volume", "briefing": "jugement"}}'
+    const policy = '{"routes": {"volume": "vllm-qwen/qwen3.5", "jugement": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "volume", "briefing": "jugement"}, "missionEurMax": 1.5}'
     const modelRoles = async () => parseModelRoles(policy, {}, prices)
     const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver([...APPROVALS, 'mcp__workbench_facts__get_facts']), prices, modelRoles }
     const asMission = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 0 }] })
@@ -418,6 +418,31 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     await expect(new DshMissionRunner(refused.ctx, { ...options, modelRoles: async () => ({ ok: false as const, reason: 'roles.json n’est pas un JSON valide' }) }).run(custom))
       .rejects.toThrow('la politique des modèles de l’espace ne se lit pas : roles.json n’est pas un JSON valide')
     expect(refused.seen.root).toBeUndefined()
+  })
+
+  it('a mission is bounded by the policy\'s missionEurMax: stopped before a message that would pass it, refused without a bound or a price', async () => {
+    const custom = { id: 'msn_e', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 2 } }
+    const policy = (bound: string) => async () => parseModelRoles(`{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}${bound}}`, {}, prices)
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices }
+    // 0.4 € spent, then a next message of 0.4 M tokens and its reserve would pass 0.5 €: the second is never sent.
+    const long = fakeCtx({ messages: [{ input: 400_000, output: 0, toolCalls: 1 }, { input: 400_000, output: 0 }] })
+    await expect(new DshMissionRunner(long.ctx, { ...options, modelRoles: policy(', "missionEurMax": 0.5') }).run(custom))
+      .rejects.toThrow('le coût de la mission a atteint sa borne')
+    expect(long.seen.messagesAtAgentDispose).toBe(1)
+    // The first message alone would not fit: the engine is not started.
+    const tight = fakeCtx()
+    await expect(new DshMissionRunner(tight.ctx, { ...options, modelRoles: policy(', "missionEurMax": 0.001') }).run(custom))
+      .rejects.toThrow('le coût de la mission a atteint sa borne')
+    expect(tight.seen.child).toBeUndefined()
+    // A policy that declares no bound, or a model with no price: not run, no agent created.
+    const undeclared = fakeCtx()
+    await expect(new DshMissionRunner(undeclared.ctx, { ...options, modelRoles: policy('') }).run(custom)).rejects.toThrow('missionEurMax')
+    expect(undeclared.seen.root).toBeUndefined()
+    const unpriced = fakeCtx({ defaultModel: { provider: 'p', model: 'm' } })
+    const onDefault = async () => parseModelRoles('{"missionEurMax": 1}', {}, prices)
+    await expect(new DshMissionRunner(unpriced.ctx, { ...options, modelRoles: onDefault }).run(custom)).rejects.toThrow('n’a pas de prix')
+    expect(unpriced.seen.root).toBeUndefined()
   })
 
   it('a mission reports its cost when its model\'s price is known, and none when it is not', async () => {

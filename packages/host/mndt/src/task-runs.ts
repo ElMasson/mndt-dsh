@@ -277,13 +277,15 @@ export class TaskScheduler {
       // in flight reserved, plus this run's bound. A model without a price never
       // runs. A refusal is not a failure: the task runs again by itself next month.
       const spent = spentThisMonth(state.messages ?? [], agent.id, startedAt) + reservedFor(agent.id)
-      const refused = ceilingRefusal(agent, prices, spent) ?? (spent + schedule.eurPerRun > agent.eurPerMonth ? 'over the ceiling with this run' : undefined)
       // The model the « scheduled » role takes (roles.json), priced as it: a policy that does not read refuses the run, said.
       const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
       if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
       const chosen = resolveModel(roles?.policy ?? NO_MODEL_ROLES, 'scheduled', agent)
       const player: Agent = { ...agent, provider: chosen.provider, model: chosen.model }
       const price = priceOf(prices, player)
+      // The ceiling is its agent's, the price its played model's (C on #178): an
+      // agent without a price of its own runs on a priced route.
+      const refused = ceilingRefusal(player, prices, spent) ?? (spent + schedule.eurPerRun > agent.eurPerMonth ? 'over the ceiling with this run' : undefined)
       if (refused !== undefined || price === undefined) {
         await service.recordScheduleRefusal(id, startedAt)
         this.#sayDaily(started, `refused-${id}`, `mndt: task ${id} not run: its agent's ceiling is reached, or its model has no price`)

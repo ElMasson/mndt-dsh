@@ -268,7 +268,7 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
     b.engine.verdict = 'Tout me semble correct.'
     const first = await ask(b, channel, '@auteur fais le point')
     expect(first.asked?.turns?.[0]?.steps?.[1]?.verdict).toBe('unreadable')
-    expect(first.replies.map(m => m.text)).toEqual(['premier brouillon\n\nNon vérifié : la vérification n’a pas donné de verdict lisible.'])
+    expect(first.replies.map(m => [m.text, m.notice])).toEqual([['premier brouillon', 'unverified-unreadable']])
     const plain = await ask(b, channel, '@verif un avis ?')
     expect(plain.asked?.turns?.[0]?.steps).toBeUndefined()
   })
@@ -301,7 +301,9 @@ describe("the verifier's own ceiling", () => {
     const step = second.asked?.turns?.[0]?.steps?.[1]
     expect(step?.verdict).toBe('skipped')
     expect(step?.notes?.[0]).toBeTruthy()
-    expect(second.replies.at(-1)?.text).toMatch(/^premier brouillon\n\nNon vérifié : /)
+    expect(second.replies.at(-1)).toMatchObject({ text: 'premier brouillon', notice: 'unverified-ceiling' })
+    // Checked answers carry none.
+    expect(second.replies[0]?.notice).toBeUndefined()
   })
 })
 

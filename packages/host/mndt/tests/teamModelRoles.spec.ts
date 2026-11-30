@@ -86,7 +86,7 @@ describe('the models by role: the step is played on its role\'s model, the agent
     expect(asked?.turns?.[0]?.steps?.map(step => step.model)).toEqual(['route-a/m', 'route-b/m'])
   })
 
-  it('same-model after resolution, still the same: the verifier is not run, the draft goes out « non vérifiée : même modèle », the operator told', async () => {
+  it('same-model after resolution, still the same: the verifier is not run, the draft goes out with its notice, the operator told', async () => {
     const lines: string[] = []
     const b = bench('{"routes": {"jugement": "route-a/m"}, "roles": {"verifier": "jugement"}}', lines)
     const { verifier, channel } = await authorVerifier(b)
@@ -97,8 +97,29 @@ describe('the models by role: the step is played on its role\'s model, the agent
     const step = asked?.turns?.[0]?.steps?.[1]
     expect(step).toMatchObject({ role: 'verifier', agentId: verifier, model: 'route-a/m', verdict: 'skipped', reasonKind: 'same-model' })
     const reply = ((await b.service.messages(channel)) as readonly Message[]).find(m => m.author.kind === 'agent')
-    expect(reply?.text).toBe('brouillon\n\nNon vérifié : même modèle.')
+    // The code beside the text, never in it.
+    expect(reply).toMatchObject({ text: 'brouillon', notice: 'unverified-same-model' })
+    // And the next turn's prompt reads the text alone.
+    await ask(b, channel)
+    const next = b.engine.seen.at(-1)?.prompt ?? ''
+    expect(next).toContain('brouillon')
+    expect(next).not.toMatch(/unverified|Non vérifié|même modèle/)
     expect(lines.some(line => line.includes('not run, the draft published unverified'))).toBe(true)
+  })
+
+  it('a verifier without a price, or no longer an active agent: the draft alone, its notice says which', async () => {
+    const unpriced = bench('{}')
+    const one = await authorVerifier(unpriced)
+    await unpriced.service.updateAgent(one.verifier, { provider: 'sans-prix' }, owner, 'owner')
+    await ask(unpriced, one.channel)
+    const noPrice = ((await unpriced.service.messages(one.channel)) as readonly Message[]).find(m => m.author.kind === 'agent')
+    expect(noPrice).toMatchObject({ text: 'brouillon', notice: 'unverified-no-price' })
+    const gone = bench('{}')
+    const two = await authorVerifier(gone)
+    await gone.service.retireAgent(two.verifier, owner)
+    await ask(gone, two.channel)
+    const noVerifier = ((await gone.service.messages(two.channel)) as readonly Message[]).find(m => m.author.kind === 'agent')
+    expect(noVerifier).toMatchObject({ text: 'brouillon', notice: 'unverified-no-verifier' })
   })
 
   it('the bound is checked at the resolved route\'s price: a worker on GLM is held at GLM\'s, one on Qwen at 0', async () => {

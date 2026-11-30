@@ -16,5 +16,6 @@
     "synthesis": "jugement",
     "council": "jugement",
     "briefing": "jugement"
-  }
+  },
+  "missionEurMax": 1
 }

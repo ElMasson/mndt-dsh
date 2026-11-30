@@ -59,7 +59,7 @@ import {
   verifierPrompt,
   Refusal,
 } from './core/index.ts'
-import type { TurnFailureKind } from './core/index.ts'
+import type { MessageNotice, TurnFailureKind } from './core/index.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
 
 /**
@@ -1114,6 +1114,7 @@ export class TurnScheduler {
       }
       let steps: TurnStep[] | undefined = parallel === undefined ? undefined : parallelSteps
       const coordination = channel.coordination
+      let notice: MessageNotice | undefined
       if (coordination?.mode === 'author-verifier' && coordination.authorId === agent.id) {
         steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(first.eur === undefined ? {} : { eur: first.eur }) }]
         live = steps
@@ -1130,16 +1131,20 @@ export class TurnScheduler {
         const author = call.played(agent, '')
         const sameModel = checker !== undefined && checker.provider === author.provider && checker.model === author.model
         if (verifier === undefined) {
+          notice = 'unverified-no-verifier'
           steps.push({ role: 'verifier', agentId: coordination.verifierId, verdict: 'skipped', notes: ['le vérificateur n’est plus un agent actif de ce canal'] })
         } else if (sameModel) {
+          notice = 'unverified-same-model'
           steps.push({ role: 'verifier', agentId: verifier.id, model: `${checker.provider}/${checker.model}`, verdict: 'skipped', reasonKind: 'same-model', notes: ['même modèle'] })
           this.#log(`mndt: turn ${turn.id}: its verifier @${verifier.handle} would play on the author's model (${author.provider}/${author.model}): not run, the draft published unverified`)
         } else if (spent !== undefined) {
+          notice = priceOf(prices, call.played(verifier, 'v')) === undefined ? 'unverified-no-price' : 'unverified-ceiling'
           steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [spent] })
         } else {
           const mark = randomUUID().slice(0, 8)
           const checked = await call(verifier, 'v', verifierPrompt(verifier, agent, channel, message, first.output.text, mark, await service.promptMarkOf(channel.id)), 'none')
           const verdict = parseVerdict(checked.output.text)
+          if (verdict.kind === 'unreadable') notice = 'unverified-unreadable'
           steps.push({
             role: 'verifier', agentId: verifier.id, model: checked.model, verdict: verdict.kind,
             ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),
@@ -1183,23 +1188,21 @@ export class TurnScheduler {
         ? (helpEur === undefined ? first.eur : (first.eur ?? 0) + helpEur)
         : sumEur(steps)
       const tokens = steps === undefined ? output.tokens : sumTokens(steps)
-      // A check that did not happen, or could not be read, is said in the text itself.
-      const unchecked = steps?.find(step => step.role === 'verifier' && (step.verdict === 'skipped' || step.verdict === 'unreadable'))
+      // A check that did not happen, or could not be read, is said beside the text
+      // (notice), never in it: the next turns read the text back.
       // Remarks found but not corrected (the author's ceiling): said in the text too.
       const uncorrected = steps?.find(step => step.role === 'revision' && step.verdict === 'skipped')
       const remarks = steps?.find(step => step.role === 'verifier' && step.verdict === 'issues')?.notes ?? []
       const published = parallel?.note !== undefined
         ? `${output.text}\n\n${parallel.note}`
-        : unchecked !== undefined
-          ? `${output.text}\n\nNon vérifié : ${unchecked.verdict === 'unreadable' ? 'la vérification n’a pas donné de verdict lisible' : (unchecked.notes?.[0] ?? 'la vérification n’a pas eu lieu')}.`
-          : uncorrected !== undefined
-            ? `${output.text}\n\nVérifié, remarques non corrigées (plafond atteint) : ${remarks.join(' ; ')}.`
-            : output.text
+        : uncorrected !== undefined
+          ? `${output.text}\n\nVérifié, remarques non corrigées (plafond atteint) : ${remarks.join(' ; ')}.`
+          : output.text
       // A help a person closed by answering publishes nothing beside them.
       // An escalated question names the message that publishes it, in the same
       // write: a person answers it there.
       if (!helpClosed) {
-        await service.reply(channel.id, messageId, { kind: 'agent', agentId: agent.id }, published, turn.id)
+        await service.reply(channel.id, messageId, { kind: 'agent', agentId: agent.id }, published, turn.id, notice)
       }
       await service.updateTurn(messageId, turn.id, {
         status: 'done',

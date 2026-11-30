@@ -25,6 +25,7 @@ describe('the space\'s models by role (roles.json)', () => {
   it('the default policy: volume on Qwen, jugement on GLM, the author and the reading of advice on their agent', () => {
     const { policy, unavailable } = policyOf(defaultPolicy)
     expect(unavailable).toEqual([])
+    expect(policy.missionEurMax).toBe(1)
     for (const role of ['worker', 'peer', 'scheduled', 'mission'] as const) {
       expect(resolveModel(policy, role, assistant)).toEqual({ provider: 'vllm-qwen', model: 'qwen-test', route: 'volume' })
     }
@@ -68,6 +69,7 @@ describe('the space\'s models by role (roles.json)', () => {
     expect(refused('{"routes": {"r": "vllm-qwen/${VLLM_QWEN_MODEL}"}}'.replace('${VLLM_QWEN_MODEL}', 'http://10.0.0.1:8000/v1'))).toContain('fournisseur/modèle')
     expect(parseModelRoles('{"routes": {"r": "vllm-qwen/${VLLM_QWEN_MODEL}"}}', { VLLM_QWEN_MODEL: 'q?key=sk-123' }, prices).ok).toBe(false)
     expect(parseModelRoles('{"routes": {"r": "vllm-qwen/${VLLM_QWEN_MODEL}"}}', { VLLM_QWEN_MODEL: 'user:pw@host' }, prices).ok).toBe(false)
+    for (const bad of ['0', '-1', '6', '"1"', 'null']) expect(refused(`{"missionEurMax": ${bad}}`)).toContain('missionEurMax')
     // A comment key and the key PR 2 reads are accepted.
     expect(refused('{"_comment": "x", "onUnreachable": {}}')).toBe('accepted')
   })

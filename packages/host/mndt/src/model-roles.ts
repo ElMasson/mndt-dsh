@@ -8,14 +8,15 @@
  * The space's policy is a file, `roles.json` beside `grants.json`, read at each
  * turn: route names, each a `provider/model` that may name a variable of the
  * space's model.env (`${VLLM_QWEN_MODEL}`), and for each role a route name or
- * `agent`. No file: every step keeps its agent's model, as before. A file that
+ * `agent`, and what one mission may cost (`missionEurMax`). No variable naming
+ * the file: every step keeps its agent's model, as before. A file that is gone or
  * does not read (an unknown role, an unknown or unpriced route, an author that
  * is not `agent`) refuses the turn, said; never a silent fallback. A route whose
  * variable is empty (a space without Qwen) is unavailable: its roles keep their
  * agent's model, and the operator's log says so once.
  */
 import { readFile } from 'node:fs/promises'
-import { priceOf } from './core/index.ts'
+import { MAX_EUR_PER_COORDINATED_TURN, priceOf } from './core/index.ts'
 import type { Agent, PriceGrid } from './core/index.ts'
 
 /** The roles a step can play. */
@@ -36,6 +37,8 @@ export interface ModelRoles {
   readonly routes: Readonly<Record<string, ModelRoute | undefined>>
   /** By role: a route name, or « agent ». A role absent is « agent ». */
   readonly roles: Readonly<Partial<Record<StepRole, string>>>
+  /** The most one mission or briefing may cost, in euros: it has no agent, so no monthly ceiling. Required to run one. */
+  readonly missionEurMax?: number
 }
 
 /** No policy: every step keeps its agent's model. */
@@ -70,7 +73,7 @@ export function parseModelRoles(
   }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'roles.json doit être un objet { routes, roles }' }
   const { routes: rawRoutes = {}, roles: rawRoles = {}, ...rest } = raw as Record<string, unknown>
-  const unknownKeys = Object.keys(rest).filter(key => !key.startsWith('_') && key !== 'onUnreachable')
+  const unknownKeys = Object.keys(rest).filter(key => !key.startsWith('_') && key !== 'onUnreachable' && key !== 'missionEurMax')
   if (unknownKeys.length > 0) return { ok: false, reason: `roles.json : clé inconnue ${unknownKeys.join(', ')}` }
   if (rawRoutes === null || typeof rawRoutes !== 'object' || Array.isArray(rawRoutes)) return { ok: false, reason: 'roles.json : routes doit être un objet' }
   if (rawRoles === null || typeof rawRoles !== 'object' || Array.isArray(rawRoles)) return { ok: false, reason: 'roles.json : roles doit être un objet' }
@@ -107,7 +110,11 @@ export function parseModelRoles(
     if (role === 'author' && value !== 'agent') return { ok: false, reason: 'roles.json : l’auteur garde le modèle de son agent (author: "agent")' }
     roles[role as StepRole] = value
   }
-  return { ok: true, policy: { routes, roles }, unavailable }
+  const bound = rest.missionEurMax
+  if (bound !== undefined && (typeof bound !== 'number' || !Number.isFinite(bound) || bound <= 0 || bound > MAX_EUR_PER_COORDINATED_TURN)) {
+    return { ok: false, reason: `roles.json : missionEurMax doit être un montant en euros, de 0 (exclu) à ${MAX_EUR_PER_COORDINATED_TURN}` }
+  }
+  return { ok: true, policy: { routes, roles, ...(bound === undefined ? {} : { missionEurMax: bound as number }) }, unavailable }
 }
 
 /**
