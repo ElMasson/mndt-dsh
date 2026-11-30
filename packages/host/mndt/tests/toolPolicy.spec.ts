@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +17,7 @@ import type { Mission } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
+import { actorFilePath } from '../src/machine-tools.ts'
 
 /** The engine's default composition, as a turn's agent would inherit it, plus MCP servers. */
 const ENGINE_DEFAULTS = [
@@ -244,6 +246,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       messagesAtAgentDispose?: number
       /** The script the run was started with. */
       script?: string
+      /** The actor record the tools read while it ran. */
+      published?: unknown
       /** The model the agent was created on. */
       agentOptions?: { provider: string; model: string }
     }
@@ -258,6 +262,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       ...(provider === 'unreadable' ? {} : { config: { provider: provider.name ?? 'spawn' } }),
       start: (spec?: { script?: string }) => {
         if (spec?.script !== undefined) seen.script = spec.script
+        if (existsSync(actorFilePath())) seen.published = JSON.parse(readFileSync(actorFilePath(), 'utf8'))
         // The workflow child: the agent that actually calls the model.
         const child = agentOf('child_1', seen.root!.session.header.id)
         announce(child)
@@ -372,6 +377,12 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     await expect(new DshTurnRunner(ctx, readinessOver([...APPROVALS.slice(1), 'mcp__qonto__list'])).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals')
     expect(seen.root).toBeUndefined()
+  })
+
+  it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
+    const { ctx, seen } = fakeCtx()
+    await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
+    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1' })
   })
 
   it('a mission or a turn made of thought alone is refused, and its error carries the form of the run, never a word of it', async () => {

@@ -360,6 +360,40 @@ export function coordinationAgents(coordination: Coordination): readonly string[
 
 /** One step of a coordinated turn: who did what, at what cost. */
 /** A tool refused during a turn: its server, and why in a word the screen says in its own. */
+/** One action of a run on its actor's computer, as kept. */
+export interface MachineActivityEntry {
+  readonly at: string
+  /** A page visited, a command run, a click, a text or a key typed (never the text itself). */
+  readonly kind: 'page' | 'command' | 'click' | 'type'
+  /** The page's address, without its query nor its fragment, never an internal one (servedAction). */
+  readonly url?: string
+  /** The page's title, one plain line. */
+  readonly title?: string
+  /** The command's first word (git, python…), never an argument. */
+  readonly command?: string
+  /** The run's capture (one at most, the last) was taken here. */
+  readonly capture?: true
+}
+
+/**
+ * What a run did on its actor's computer: kept apart from the turns and the
+ * messages, so that nothing that serves those can serve this. Added to a message
+ * by servedMessage alone, by reader.
+ */
+export interface MachineActivity {
+  /** Whose computer: the one reader who gets it whole. */
+  readonly actor: string
+  readonly channelId: string
+  readonly entries: readonly MachineActivityEntry[]
+}
+
+/**
+ * An entry as served: to the actor, whole, with the capture's address under the
+ * API; to anyone else, when and which kind, nothing more.
+ */
+export type ServedMachineEntry = Pick<MachineActivityEntry, 'at' | 'kind'>
+  & Partial<Pick<MachineActivityEntry, 'url' | 'title' | 'command'>> & { readonly imageUrl?: string }
+
 export interface TurnToolRefusal {
   readonly server: string
   /** busy: every computer is taken, none could start for the actor (no queue). */
@@ -431,6 +465,11 @@ export interface Turn {
   readonly actor?: string
   /** The tools refused during the turn, by server and kind (« Mon ordinateur »: the four computers busy). */
   readonly toolRefusals?: readonly TurnToolRefusal[]
+  /**
+   * As served to its actor and, reduced, to the others (servedMessage): what it
+   * did on its actor's computer. Never stored on a turn (WorkbenchState.machineActivity).
+   */
+  readonly machineActivity?: readonly ServedMachineEntry[]
   /** A coordinated turn's steps, in order; each step's cost counts for its own agent. */
   readonly steps?: readonly TurnStep[]
   /**
@@ -646,6 +685,10 @@ export interface MessageMission {
   /** On a task's run: the task, and the agent that ran it (its cost counts on that agent's ceiling). */
   readonly scheduleId?: string
   readonly agentId?: string
+  /** As served with machineActivity, and only then: whose computer it was, the task's requester. */
+  readonly actor?: string
+  /** As served (servedMessage): what a task's run did on its requester's computer. */
+  readonly machineActivity?: readonly ServedMachineEntry[]
 }
 
 /**
@@ -673,6 +716,8 @@ export interface WorkbenchState {
   readonly mandates: readonly Mandate[]
   /** Absent in a state written before the channels: read as empty. */
   readonly agents?: readonly Agent[]
+  /** What each run (a turn's id, a task run's id) did on its actor's computer. */
+  readonly machineActivity?: Readonly<Record<string, MachineActivity>>
   readonly channels?: readonly Channel[]
   /** The space's library of reusable skills (a SKILL.md each), attached to agents by people. */
   readonly skills?: readonly Skill[]
