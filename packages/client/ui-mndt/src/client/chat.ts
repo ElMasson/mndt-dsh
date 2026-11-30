@@ -100,6 +100,8 @@ export interface ChatTurn {
   readonly finishedAt?: string
   /** The steps of a coordinated turn (#84), read through `stepsOf`, never trusted as is. */
   readonly steps?: unknown
+  /** The routes a step found unreachable and left for their fallback (#182): read by `routesLeft`. */
+  readonly fallbackFrom?: unknown
   /** Who the turn acts for (#180): read with `machineActivity`. */
   readonly actor?: unknown
   /** What it did on its actor's computer, as served to this reader (#180): read by `actionsOf`. */

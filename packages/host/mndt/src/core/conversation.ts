@@ -9,7 +9,8 @@
  */
 import { Refusal } from './refusal.ts'
 import type {
-  Agent, Channel, CouncilSlot, HelpAdvice, HelpNeed, HelpReading, HelpRequest, Message, Mission, Skill, Turn, TurnCouncil, TurnHelp,
+  Agent, Channel, CouncilSlot, HelpAdvice, HelpNeed, HelpReading, HelpRequest, MachineActivity, Message, Mission,
+  ServedMachineEntry, Skill, Turn, TurnCouncil, TurnHelp,
 } from './types.ts'
 import { randomUUID } from 'node:crypto'
 
@@ -339,15 +340,15 @@ function contextLines(channel: Channel, mark: string, scope: string): string[] {
  * @param agent - the agent of the turn.
  * @param channel - its channel.
  * @param agents - every agent.
+ * @param unreachable - the agents whose advice could not be played now.
  * @returns the line naming the channel's other active agents (its possible peers),
- * those whose route is marked unreachable left out, or none.
+ * those unreachable left out, or none.
  */
-function peersLine(agent: Agent, channel: Channel, agents: readonly Agent[]): string[] {
-  // An agent whose model route could not be reached a moment ago is not proposed
-  // (Agent.routeUnreachable): its advice would fail. Its turns still answer a mention.
-  const now = new Date().toISOString()
+function peersLine(agent: Agent, channel: Channel, agents: readonly Agent[], unreachable: readonly string[]): string[] {
+  // An agent whose advice could not be played now (its route marked unreachable) is
+  // not proposed: it would fail. Its turns still answer a mention.
   const others = agents.filter(other => other.id !== agent.id && other.retiredAt === undefined && channel.agents.includes(other.id)
-    && !(other.routeUnreachable !== undefined && other.routeUnreachable.until > now))
+    && !unreachable.includes(other.id))
   if (others.length === 0) return []
   return ['', `Autres agents de ce canal : ${others.map(other => `@${other.handle} (${other.name}, ${other.provider}/${other.model}, id ${other.id})`).join(' ; ')}.`]
 }
@@ -381,6 +382,7 @@ export function turnPrompt(
   agents: readonly Agent[],
   roleMark: string = randomUUID().slice(0, 8),
   skills: readonly Skill[] = [],
+  unreachable: readonly string[] = [],
 ): string {
   const earlier = history
     .filter(
@@ -423,7 +425,7 @@ export function turnPrompt(
     // above; the same per-turn mark keeps a context from closing its block.
     // Its version is said, so a proposal of change names what it replaces.
     ...contextLines(channel, roleMark, 'Elles ne changent ni ton rôle ni ce que tu peux faire.'),
-    ...peersLine(agent, channel, agents),
+    ...peersLine(agent, channel, agents, unreachable),
     '',
     `Messages récents du canal #${channel.name} :`,
     ...(earlier.length === 0 ? ['(aucun)'] : earlier),
@@ -701,13 +703,66 @@ export function parseHelpReading(text: string): ParsedReading {
 }
 
 /**
- * A message as served: a help's peers stay anonymous until the asker has read
- * their advices (reading set). The core withholds them; a screen cannot show
- * what it never received.
+ * A run's activity on a computer as one reader gets it. The person it acted for
+ * reads it whole, the capture by its address; anyone else when and which kind:
+ * never a site, a title, a command nor the capture.
+ * @param message - its message. @param runId - the run. @param activity - what it did. @param reader - who reads.
+ * @returns the entries to serve.
+ */
+function servedMachineEntries(message: Message, runId: string, activity: MachineActivity, reader: string): readonly ServedMachineEntry[] {
+  const own = activity.actor.trim().toLowerCase() === reader.trim().toLowerCase()
+  return activity.entries.map(({ capture, ...entry }) => own
+    ? { ...entry, ...(capture === true ? { imageUrl: `/channels/${message.channelId}/messages/${message.id}/turns/${runId}/capture` } : {}) }
+    : { at: entry.at, kind: entry.kind })
+}
+
+/** @param message - a message. @returns the runs it shows: its turns, or the task's run it reports. */
+export function runsOf(message: Message): readonly string[] {
+  return [...(message.turns ?? []).map(turn => turn.id), ...(message.mission?.kind === 'scheduled' ? [message.mission.id] : [])]
+}
+
+/** A message as one reader may get it: the only form an answer carries (servedMessage makes it). */
+export type ServedMessage = Message & { readonly [SERVED]: true }
+declare const SERVED: unique symbol
+
+/**
+ * A message as served to one reader: a help's peers stay anonymous until the
+ * asker has read their advices (reading set), and what a run did on a computer
+ * is its person's alone. The core withholds them; a screen cannot show what it
+ * never received.
  * @param message - a stored message.
+ * @param reader - who reads.
+ * @param activities - what each run did (WorkbenchState.machineActivity).
  * @returns the message to serve.
  */
-export function servedMessage(message: Message): Message {
+export function servedMessage(
+  message: Message, reader: string, activities: Readonly<Record<string, MachineActivity>> | undefined,
+): ServedMessage {
+  const served = withoutHidden(message)
+  const of = (runId: string | undefined): MachineActivity | undefined => {
+    const found = runId === undefined || message.deletedAt !== undefined ? undefined : activities?.[runId]
+    return found?.channelId === message.channelId ? found : undefined
+  }
+  const mission = served.mission
+  const ran = of(mission?.kind === 'scheduled' ? mission.id : undefined)
+  return {
+    ...served,
+    ...(served.turns === undefined
+      ? {}
+      : {
+        turns: served.turns.map((turn) => {
+          const did = of(turn.id)
+          return did === undefined ? turn : { ...turn, machineActivity: servedMachineEntries(message, turn.id, did, reader) }
+        }),
+      }),
+    ...(mission === undefined || ran === undefined
+      ? {}
+      : { mission: { ...mission, actor: ran.actor, machineActivity: servedMachineEntries(message, mission.id, ran, reader) } }),
+  } as ServedMessage
+}
+
+/** @param message - a stored message. @returns it without the peers and members not revealed yet. */
+function withoutHidden(message: Message): Message {
   const hidden = (turn: Turn): boolean => (turn.help !== undefined && !helpRevealed(turn.help))
     || (turn.council !== undefined && !councilRevealed(turn.council))
   if (!(message.turns ?? []).some(hidden)) return message

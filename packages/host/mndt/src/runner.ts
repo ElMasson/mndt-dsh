@@ -18,7 +18,7 @@ import { dateLine, instanceTimeZone } from './core/index.ts'
 import type { Mission, MissionResult } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
 import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
-import { eurOf, priceOf, Refusal } from './core/index.ts'
+import { eurOf, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
 import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, scopeToolPolicy } from './tool-policy.ts'
@@ -27,7 +27,7 @@ import type { ToolsRegistryLike } from './tools-ready.ts'
 import type { PolicyHostLike, ToolPolicy } from './tool-policy.ts'
 import { clearOperatorWarning, warnOperator, warnOperatorOnce } from './operator-log.ts'
 import { withoutThought } from './thought-text.ts'
-import { NO_MODEL_ROLES } from './model-roles.ts'
+import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 
 /** What the runner needs from the host. */
@@ -67,6 +67,12 @@ export interface DshRunnerOptions {
    * that says « agent », or no policy: the workstation's default model.
    */
   readonly modelRoles?: () => Promise<ModelRolesRead>
+  /** The routes' marks (WorkbenchService): read before a mission, moved by how its route answered. */
+  readonly routes?: {
+    readonly unreachable: () => Promise<ReadonlyMap<string, unknown>>
+    readonly failed: (key: string) => Promise<unknown>
+    readonly reached: (key: string) => Promise<unknown>
+  }
   /** The instance's IANA time zone, for the date line the mission's prompt opens with (default: the process's). */
   readonly timeZone?: string
   /** The clock (tests). */
@@ -100,11 +106,11 @@ export function missionRequiredServers(mission: Pick<Mission, 'kind'>, factsConf
 export const NO_FACTS_NOTE = 'Outils indisponibles pour cette mission : workbench_facts (non monté sur cet espace). Ne prétends pas les avoir consultés.'
 
 /**
- * What a mission's first message reads beyond its prompt, the system and the
- * tools' schemas: declared, above what a turn with its tools read on the
+ * What a first message reads beyond its prompt, the system and the tools'
+ * schemas, for a turn as for a mission: declared, above what a turn with its tools read on the
  * instance (10 613 tokens for « bonjou », 26/11).
  */
-const MISSION_FRAME_TOKENS = 15_000
+const FRAME_TOKENS = 15_000
 /** A mission stopped, or not started, at its declared bound (its kind is read from it: missionFailureKind). */
 const MISSION_OVER_BOUND = 'le coût de la mission a atteint sa borne'
 /** The operator-log key of the « briefing without facts » warning. */
@@ -263,9 +269,16 @@ export class DshMissionRunner {
     const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
     if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
     const policy = roles?.policy ?? NO_MODEL_ROLES
-    const routeName = policy.roles[mission.kind === 'briefing' ? 'briefing' : 'mission']
-    const route = routeName === undefined || routeName === 'agent' ? undefined : policy.routes[routeName]
-    const selection = route ?? (model === undefined ? undefined : model.currentSelection())
+    // A role on « agent », or no policy: the workstation's default model.
+    const fallback = model === undefined ? undefined : model.currentSelection()
+    const marks = this.#options.routes === undefined ? new Map<string, unknown>() : await this.#options.routes.unreachable()
+    const played = playedOn(policy, mission.kind === 'briefing' ? 'briefing' : 'mission', fallback ?? { provider: '', model: '' },
+      candidate => marks.has(routeKey(candidate)))
+    if (played.unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
+    const selection = played.route === undefined ? fallback : { provider: played.provider, model: played.model }
+    if (played.fallbackFrom !== undefined) {
+      warnOperatorOnce(this.#ctx, `mission-fallback-${played.fallbackFrom}`, `mndt: the route « ${played.fallbackFrom} » is unreachable: missions are played on ${routeKey(played)}, at its price`)
+    }
     // A mission has no agent, so no monthly ceiling: the policy declares what one
     // may cost, and a mission without that bound, or without a price to hold it
     // to, is not run. With no policy at all (a solo workstation), as before.
@@ -303,7 +316,12 @@ export class DshMissionRunner {
     // settled run carries no counters of its own, so they are summed here.
     const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     let overBudget = false
-    const outputCap = bound === undefined || selection === undefined ? RESERVED_OUTPUT_TOKENS : await modelOutputCap(this.#ctx, selection)
+    // Its route could not be reached, by the engine's own code (after its retries).
+    let routeDown = false
+    const limits = selection === undefined ? { outputCap: RESERVED_OUTPUT_TOKENS } : await modelLimits(this.#ctx, selection)
+    const { outputCap } = limits
+    // What the next message is estimated to read.
+    let nextInput = FRAME_TOKENS
     const stopAgentEnd = this.#ctx.on('workflow/agent-end', (_info, agent) => {
       if (agent.outcome === 'failed') failures.push(`agent step ${agent.seq} ended failed`)
     })
@@ -323,8 +341,9 @@ export class DshMissionRunner {
           usageTotals.cacheWrite += usage.cacheWriteTokens ?? 0
           // Stopped before a next message that would not fit, as a turn's step (DshTurnRunner).
           const toolCalls = (data?.message?.content ?? []).filter(block => block.type === 'tool-call').length
+          nextInput = (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.outputTokens ?? 0)
+            + toolCalls * RESERVED_TOOL_RESULT_TOKENS
           if (bound !== undefined && boundPrice !== undefined && !overBudget && toolCalls > 0) {
-            const nextInput = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + toolCalls * RESERVED_TOOL_RESULT_TOKENS
             if (eurOf(usageTotals, boundPrice) + eurOf({ input: nextInput, output: outputCap }, boundPrice) > bound) {
               overBudget = true
               void created.dispose()
@@ -338,6 +357,9 @@ export class DshMissionRunner {
       const reason = event.data.reason
       if (reason.kind !== 'completed') {
         failures.push(reason.kind === 'error' ? `the agent turn failed: ${reason.error.message}` : `the agent turn ended ${reason.kind}`)
+        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) {
+          routeDown = !mayBeContext(reason.error.code, nextInput, limits)
+        }
       }
     })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
@@ -348,7 +370,9 @@ export class DshMissionRunner {
       const framed = (this.#options.frame ?? defaultFrame)(mission)
       const prompt = `${mission.kind === 'briefing' && !facts ? `${framed}\n\n${NO_FACTS_NOTE}` : framed}\n\n${dated}`
       // The first message too must fit.
-      const reserved = { input: estimatedTokens(prompt) + MISSION_FRAME_TOKENS, output: outputCap }
+      nextInput = estimatedTokens(prompt) + FRAME_TOKENS
+      if (tooLong(prompt, limits)) throw new Refusal(PROMPT_TOO_LONG)
+      const reserved = { input: nextInput, output: outputCap }
       const first = boundPrice === undefined ? 0 : eurOf(reserved, boundPrice)
       if (bound !== undefined && first > bound) throw new Refusal(MISSION_OVER_BOUND)
       run = engine.start({
@@ -356,12 +380,26 @@ export class DshMissionRunner {
         meta: { name: 'mndt-mission', description: `mndt mission ${mission.kind}` },
         parent: created.agent,
       })
-      const settled = await run.result.catch((error: unknown) => {
+      const settled = await run.result.catch(async (error: unknown) => {
+        if (routeDown && selection !== undefined) {
+          await this.#options.routes?.failed(routeKey(selection))
+          warnOperator(this.#ctx, `mndt: mission ${mission.id}: ${failures.join('; ')}`)
+          throw new Refusal(ROUTE_UNREACHABLE)
+        }
         // Stopped at its bound: the disposal made it fail.
         if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
         throw error
       })
       if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
+      if (selection !== undefined) {
+        if (routeDown) await this.#options.routes?.failed(routeKey(selection))
+        else if (failures.length === 0) await this.#options.routes?.reached(routeKey(selection))
+      }
+      if (routeDown) {
+        // The engine's words (an address) to the operator's log; the mission says the route does not answer.
+        warnOperator(this.#ctx, `mndt: mission ${mission.id}: ${failures.join('; ')}`)
+        throw new Refusal(ROUTE_UNREACHABLE)
+      }
       if (failures.length > 0) throw new Error(failures.join('; '))
       const text = textOf(settled)
       if (text.trim() === '') {
@@ -375,6 +413,8 @@ export class DshMissionRunner {
       return {
         title: titleOf(mission, text), markdown: text, sources: [], ...(tokens === undefined ? {} : { tokens }),
         ...(tokens === undefined || price === undefined ? {} : { eur: eurOf(tokens, price) }),
+        ...(selection === undefined ? {} : { model: routeKey(selection) }),
+        ...(played.fallbackFrom === undefined ? {} : { fallbackFrom: played.fallbackFrom }),
         ...(mission.kind === 'briefing' && !facts ? { toolsUnavailable: ['workbench_facts'] } : {}),
       }
     } finally {
@@ -508,7 +548,10 @@ export class DshTurnRunner implements TurnEngine {
     // RESERVED_TOOL_RESULT_TOKENS by spill-policy); it writes up to the model's
     // own output cap (the routes' maxTokens, sent as max_completion_tokens).
     let overBudget = false
-    const outputCap = input.budget === undefined ? RESERVED_OUTPUT_TOKENS : await modelOutputCap(this.#ctx, input.agent)
+    const limits = await modelLimits(this.#ctx, input.agent)
+    const { outputCap } = limits
+    // What the next message is estimated to read.
+    let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS
     const stopEvents = this.#ctx.on('session/event', (session, event) => {
       if (session.header.id !== sessionId && session.header.parentSession !== sessionId) return
       if (event.type === 'assistant/message') {
@@ -523,11 +566,12 @@ export class DshTurnRunner implements TurnEngine {
           usage.output += step.outputTokens ?? 0
           usage.cacheRead += step.cacheReadTokens ?? 0
           usage.cacheWrite += step.cacheWriteTokens ?? 0
+          nextInput = (step.inputTokens ?? 0) + (step.cacheReadTokens ?? 0) + (step.outputTokens ?? 0)
+            + toolCalls * RESERVED_TOOL_RESULT_TOKENS
           const budget = input.budget
           // A message that calls no tool ends the turn: no next message to fit,
           // so its answer is never turned into an over-budget stop.
           if (budget !== undefined && !overBudget && toolCalls > 0) {
-            const nextInput = (step.inputTokens ?? 0) + (step.outputTokens ?? 0) + toolCalls * RESERVED_TOOL_RESULT_TOKENS
             const next = eurOf({ input: nextInput, output: outputCap }, budget.price)
             if (eurOf(usage, budget.price) + next > budget.eur) {
               overBudget = true
@@ -540,7 +584,9 @@ export class DshTurnRunner implements TurnEngine {
         const reason = event.data.reason
         failures.push(reason.kind === 'error' ? `the agent turn failed: ${reason.error.message}` : `the agent turn ended ${reason.kind}`)
         // Its route could not be reached, by the engine's own code (after its retries).
-        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) route.unreachable = true
+        if (reason.kind === 'error' && ROUTE_UNREACHABLE_CODES.includes(reason.error.code)) {
+          route.unreachable = !mayBeContext(reason.error.code, nextInput, limits)
+        }
       }
     })
     // A deleted message or an agent leaving the channel stops the turn at once.
@@ -548,6 +594,7 @@ export class DshTurnRunner implements TurnEngine {
     input.signal.addEventListener('abort', abort, { once: true })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
     try {
+      if (tooLong(input.prompt, limits)) throw new Refusal(PROMPT_TOO_LONG)
       run = engine.start({
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-turn', description: `@${input.agent.handle} in #${input.channel.name}` },
@@ -715,19 +762,44 @@ export function sessionIdFor(): string {
 
 /**
  * @param ctx - the host.
- * @param agent - the step's agent.
- * @returns the most one of its model messages may write: the model's
- * configured cap (the routes' maxTokens), RESERVED_OUTPUT_TOKENS when the host
- * cannot say. Never above RESERVED_OUTPUT_TOKENS, which the pre-call
- * reservation uses (tests/turnBudgetReserve.spec.ts holds the routes to it).
+ * @param route - the model played.
+ * @returns the most one of its messages may write (the routes' maxTokens,
+ * RESERVED_OUTPUT_TOKENS when the host cannot say; never above it, which the
+ * pre-call reservation uses: tests/turnBudgetReserve.spec.ts holds the routes to
+ * it), and its declared context window, when known.
  */
-async function modelOutputCap(ctx: Context, agent: { readonly provider: string; readonly model: string }): Promise<number> {
-  type ModelInfoReader = { resolveModelInfo?: (provider: string, model: string) => Promise<{ defaultMaxTokens?: number }> }
+async function modelLimits(
+  ctx: Context, route: { readonly provider: string; readonly model: string },
+): Promise<{ readonly outputCap: number; readonly window?: number }> {
+  type ModelInfo = { defaultMaxTokens?: number; context?: { contextWindow?: number } }
+  type ModelInfoReader = { resolveModelInfo?: (provider: string, model: string) => Promise<ModelInfo> }
+  const positive = (value: number | undefined): value is number => value !== undefined && Number.isSafeInteger(value) && value > 0
   try {
-    const llm = ctx.get('llm') as ModelInfoReader | undefined
-    const cap = (await llm?.resolveModelInfo?.(agent.provider, agent.model))?.defaultMaxTokens
-    return cap !== undefined && Number.isSafeInteger(cap) && cap > 0 ? Math.min(cap, RESERVED_OUTPUT_TOKENS) : RESERVED_OUTPUT_TOKENS
+    const info = await (ctx.get('llm') as ModelInfoReader | undefined)?.resolveModelInfo?.(route.provider, route.model)
+    const cap = info?.defaultMaxTokens
+    const window = info?.context?.contextWindow
+    const outputCap = positive(cap) ? Math.min(cap, RESERVED_OUTPUT_TOKENS) : RESERVED_OUTPUT_TOKENS
+    return { outputCap, ...(positive(window) ? { window } : {}) }
   } catch {
-    return RESERVED_OUTPUT_TOKENS
+    return { outputCap: RESERVED_OUTPUT_TOKENS }
   }
+}
+
+/**
+ * @param prompt - a prompt. @param limits - its model's.
+ * @returns whether it is estimated over the model's window: refused before any call.
+ */
+function tooLong(prompt: string, limits: { readonly window?: number }): boolean {
+  return limits.window !== undefined && estimatedTokens(prompt) + FRAME_TOKENS > limits.window
+}
+
+/**
+ * Whether a server's failure may be its model's context, not its route: the
+ * message that failed was estimated to fill the window. Judged on sizes, never
+ * on the failure's words.
+ * @param code - the engine's code. @param next - the estimated input. @param limits - the model's.
+ * @returns whether the route must not be marked for it.
+ */
+function mayBeContext(code: string, next: number, limits: { readonly outputCap: number; readonly window?: number }): boolean {
+  return code === 'SERVER' && limits.window !== undefined && next + limits.outputCap > limits.window
 }

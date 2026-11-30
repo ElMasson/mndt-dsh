@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +17,7 @@ import type { Mission } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
+import { actorFilePath } from '../src/machine-tools.ts'
 
 /** The engine's default composition, as a turn's agent would inherit it, plus MCP servers. */
 const ENGINE_DEFAULTS = [
@@ -222,6 +224,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     readonly messages?: readonly { readonly input: number; readonly output: number; readonly toolCalls?: number }[]
     /** The output cap the host's llm reports for the model (defaultMaxTokens). */
     readonly outputCap?: number
+    /** The context window it reports (with an output cap). */
+    readonly window?: number
     /** The workstation's default model, the one a mission runs on. */
     readonly defaultModel?: { readonly provider: string; readonly model: string }
     /** What the run settles with (« Réponse. » when absent). */
@@ -244,6 +248,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       messagesAtAgentDispose?: number
       /** The script the run was started with. */
       script?: string
+      /** The actor record the tools read while it ran. */
+      published?: unknown
       /** The model the agent was created on. */
       agentOptions?: { provider: string; model: string }
     }
@@ -258,6 +264,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       ...(provider === 'unreadable' ? {} : { config: { provider: provider.name ?? 'spawn' } }),
       start: (spec?: { script?: string }) => {
         if (spec?.script !== undefined) seen.script = spec.script
+        if (existsSync(actorFilePath())) seen.published = JSON.parse(readFileSync(actorFilePath(), 'utf8'))
         // The workflow child: the agent that actually calls the model.
         const child = agentOf('child_1', seen.root!.session.header.id)
         announce(child)
@@ -296,7 +303,9 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       get tools(): never { throw new Error('cannot get property "tools" without inject') },
       get: (name: string) => ({
         tools: host.tools, workflowEngine: engine, subagents,
-        ...(options.outputCap === undefined ? {} : { llm: { resolveModelInfo: async () => ({ defaultMaxTokens: options.outputCap }) } }),
+        ...(options.outputCap === undefined ? {} : { llm: {
+          resolveModelInfo: async () => ({ defaultMaxTokens: options.outputCap, context: { contextWindow: options.window } }),
+        } }),
         ...(options.defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => options.defaultModel } }),
       } as Record<string, unknown>)[name],
       agents: {
@@ -372,6 +381,38 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     await expect(new DshTurnRunner(ctx, readinessOver([...APPROVALS.slice(1), 'mcp__qonto__list'])).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals')
     expect(seen.root).toBeUndefined()
+  })
+
+  it('a failure that may be the model\'s context never marks its route, judged on sizes; a prompt over the window is refused before any call', async () => {
+    const failing = (code: string, options: object) => fakeCtx({ outputCap: 8192, turnEnd: { kind: 'error', error: { message: 'x', code } }, ...options })
+    const run = async (made: ReturnType<typeof fakeCtx>, prompt = 'Bonjour') =>
+      new DshTurnRunner(made.ctx, readinessOver(APPROVALS)).run({ ...turn(), prompt }).then(() => undefined, (error: unknown) => error)
+    const loop = [{ input: 120_000, output: 1_000, toolCalls: 1 }]
+    // A loop whose next message fills the window, then a 5xx: the context, perhaps; the route is not marked.
+    expect(await run(failing('SERVER', { window: 131_072, messages: loop }))).not.toBeInstanceOf(RouteUnreachable)
+    // The same 5xx far from the window, or a connection refused whatever the size: the route.
+    expect(await run(failing('SERVER', { window: 131_072 }))).toBeInstanceOf(RouteUnreachable)
+    expect(await run(failing('SERVER', { window: 1_000_000, messages: loop }))).toBeInstanceOf(RouteUnreachable)
+    expect(await run(failing('TRANSPORT', { window: 131_072, messages: loop }))).toBeInstanceOf(RouteUnreachable)
+    // The engine's own code for an exceeded context is never the route's.
+    expect(await run(failing('CONTEXT_WINDOW_EXCEEDED', {}))).not.toBeInstanceOf(RouteUnreachable)
+    const long = fakeCtx({ outputCap: 8192, window: 1000 })
+    expect(String(await run(long, 'x'.repeat(3003)))).toContain('la demande est trop longue pour le modèle')
+    expect(long.seen.child).toBeUndefined()
+    // The system and the tools count too (15 000 tokens declared), for a refusal as for a failure:
+    // 1 000 tokens of prompt fit a 16 000 window, 1 001 do not.
+    const edge = (prompt: string) => run(fakeCtx({ outputCap: 8192, window: 16_000 }), prompt)
+    expect(await edge('x'.repeat(3000))).toBeUndefined()
+    expect(String(await edge('x'.repeat(3003)))).toContain('la demande est trop longue pour le modèle')
+    // A first message of 1 000 tokens, and 8 192 to write: 24 192 in all with the frame, over 24 000.
+    expect(await run(failing('SERVER', { window: 24_000 }), 'x'.repeat(3000))).not.toBeInstanceOf(RouteUnreachable)
+    expect(await run(failing('SERVER', { window: 25_000 }), 'x'.repeat(3000))).toBeInstanceOf(RouteUnreachable)
+  })
+
+  it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
+    const { ctx, seen } = fakeCtx()
+    await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
+    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1' })
   })
 
   it('a mission or a turn made of thought alone is refused, and its error carries the form of the run, never a word of it', async () => {

@@ -15,7 +15,7 @@ import { parseModelRoles, STEP_ROLES } from '../src/model-roles.ts'
 const llm = join(import.meta.dirname, '..', 'deploy', 'llm')
 const dir = mkdtempSync(join(tmpdir(), 'check-roles-'))
 afterAll(() => { rmSync(dir, { recursive: true, force: true }) })
-const GRID = '{"models": {"vllm-qwen/*": {"input": 0, "output": 0}, "scaleway-genapi/glm-5.3": {"input": 1, "output": 2}, "vllm-qwen/sans": null}}'
+const GRID = '{"models": {"vllm-qwen/*": {"input": 0, "output": 0}, "scaleway-genapi/glm-5.3": {"input": 1, "output": 2}, "scaleway-genapi/deepseek-v4.1-flash": {"input": 1, "output": 2}, "vllm-qwen/sans": null}}'
 
 /** @returns the script's verdict on a policy. */
 function script(roles: string, env: Readonly<Record<string, string>>, grid: string | null = GRID, ...flags: string[]) {
@@ -41,6 +41,8 @@ const CASES: readonly (readonly [string, string])[] = [
   ['credentials', route('vllm-qwen/u:p@h')], ['a trailing newline', route('vllm-qwen/x\n')], ['an unset variable', route('vllm-qwen/${NULLE_PART}')], ['a set variable', route('vllm-qwen/${VLLM_QWEN_MODEL}')],
   ['an unknown role', roles({ redacteur: 'agent' })], ['an unknown route', roles({ verifier: 'nulle-part' })], ['a route of the prototype', roles({ verifier: 'constructor' })],
   ['author not agent', roles({ author: 'j' })], ['author agent', roles({ author: 'agent', verifier: 'j' })], ['a role not a string', roles({ verifier: 1 })],
+  ...(['{"r": "refuse"}', '{"r": "s"}', '{"r": "r"}', '{"r": "nulle"}', '{"nulle": "r"}', '{"r": "s", "s": "r"}', '[]', 'null', '{"r": 1}', '{"constructor": "r"}']
+    .map(rules => [`onUnreachable ${rules}`, `{"routes": {"r": "vllm-qwen/a", "s": "scaleway-genapi/glm-5.3"}, "onUnreachable": ${rules}, "missionEurMax": 1}`] as const)),
   ...['0', '-1', '5', '5.01', '"1"', 'null', 'true', '1e999'].map(bound => [`missionEurMax ${bound}`, `{"missionEurMax": ${bound}}`] as const),
   ...STEP_ROLES.map(role => [`the role ${role}`, roles({ [role]: 'agent' })] as const),
 ]

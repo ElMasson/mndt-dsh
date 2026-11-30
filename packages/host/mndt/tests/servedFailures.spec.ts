@@ -5,12 +5,12 @@
  * go to the operator's log only.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MemoryStore, Refusal, TURN_FAILURE_SENTENCE, WorkbenchService } from '../src/core/index.ts'
+import { MemoryStore, Refusal, ROUTE_UNREACHABLE, TURN_FAILURE_SENTENCE, WorkbenchService } from '../src/core/index.ts'
 import type { TurnFailureKind } from '../src/core/index.ts'
 import { turnFailure } from '../src/public-failure.ts'
 import type { Message, PriceGrid } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
-import { TurnBudgetReached, TurnScheduler } from '../src/turns.ts'
+import { RouteUnreachable, TurnBudgetReached, TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -107,7 +107,7 @@ describe('every end of a turn carries its kind, and its reason is the host\'s se
     expect(turn).toMatchObject({ status: 'cancelled', reasonKind: 'restart', reason: 'interrompu par un redémarrage' })
   })
 
-  it('the twelve kinds: each one\'s reason is the host\'s sentence, never the text it came from', async () => {
+  it('the thirteen kinds: each one\'s reason is the host\'s sentence, never the text it came from', async () => {
     // Nine come from what failed (an engine's end, a refusal of the host)…
     const fromFailure: [TurnFailureKind, unknown][] = [
       ['no-answer', new Error('the agent returned no text (settled: {"secret":1})')],
@@ -119,6 +119,9 @@ describe('every end of a turn carries its kind, and its reason is the host\'s se
       ['blocked', new Error('the agent turn ended blocked')],
       ['aborted', new Error('the agent turn ended aborted')],
       ['interrupted', new Error('the agent turn ended interrupted')],
+      // By its class, whatever its words; or the host's refusal of a marked route.
+      ['route-unreachable', new RouteUnreachable('connect ECONNREFUSED 10.0.0.5:8000')],
+      ['route-unreachable', new Refusal(ROUTE_UNREACHABLE)],
     ]
     const log: string[] = []
     for (const [kind, error] of fromFailure) {
@@ -145,8 +148,8 @@ describe('every end of a turn carries its kind, and its reason is the host\'s se
     expect([stale?.reasonKind, stale?.reason]).toEqual(['stale', 'Message supprimé par son auteur.'])
     // restart: the test above (« a restart closes a running turn as « restart » »).
     const kinds: TurnFailureKind[] = [...fromFailure.map(([kind]) => kind), 'refused', 'stale', 'restart']
-    expect(new Set(kinds).size).toBe(12)
-    expect(Object.keys(TURN_FAILURE_SENTENCE).sort()).toEqual([...kinds].sort())
+    expect(new Set(kinds).size).toBe(13)
+    expect(Object.keys(TURN_FAILURE_SENTENCE).sort()).toEqual([...new Set(kinds)].sort())
   })
 
   it('whatever the engine says, a failed turn\'s reason is one of the host\'s sentences', async () => {

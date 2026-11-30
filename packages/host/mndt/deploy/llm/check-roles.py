@@ -119,6 +119,18 @@ def check(raw, grid, env):
             raise Refused(f'roles.json: the role {role} names an unknown route')
         if role == 'author' and value != 'agent':
             raise Refused('roles.json: the author keeps its agent\'s model (author: "agent")')
+    rules = raw.get('onUnreachable', {})
+    if not isinstance(rules, dict):
+        raise Refused('roles.json: onUnreachable must be an object')
+    for name, value in rules.items():
+        if name not in routes:
+            raise Refused(f'roles.json: onUnreachable names an unknown route {name}')
+        if value == 'refuse':
+            continue
+        if not isinstance(value, str) or value not in routes or value == name:
+            raise Refused(f'roles.json: onUnreachable.{name} must be another route, or « refuse »')
+        if value in rules:
+            raise Refused(f'roles.json: onUnreachable.{name} goes to {value}, which has a fallback of its own: one fallback only')
     bound = raw.get('missionEurMax')
     if 'missionEurMax' not in raw:
         raise Refused('roles.json declares no missionEurMax (what one mission may cost, in euros): every briefing would be refused')
@@ -131,7 +143,10 @@ def default_of(template, env):
     kept = {name: value for name, value in template['routes'].items()
             if all(env.get(variable, '') != '' for variable in VARIABLE.findall(value))}
     roles = {role: value if value == 'agent' or value in kept else 'agent' for role, value in template['roles'].items()}
-    return {**template, 'routes': kept, 'roles': roles}
+    rules = {name: value for name, value in template.get('onUnreachable', {}).items()
+             if name in kept and (value == 'refuse' or value in kept)}
+    used = set(roles.values()) | set(rules) | set(rules.values())
+    return {**template, 'routes': {name: value for name, value in kept.items() if name in used}, 'roles': roles, 'onUnreachable': rules}
 
 
 def main():

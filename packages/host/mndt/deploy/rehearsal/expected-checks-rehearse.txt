@@ -65,6 +65,8 @@ pc-tenant
 probe-sees
 probe-turn
 prompt-cache-prefix
+route-fallback
+route-direct
 restart-closes
 restart-closes-council
 routes-real-scaleway

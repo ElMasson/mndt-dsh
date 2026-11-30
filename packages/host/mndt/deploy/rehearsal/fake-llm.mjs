@@ -178,6 +178,15 @@ createServer((req, res) => {
     // with words the host must never serve (drive.mjs no-raw-failure). 400, so
     // no retry repeats it.
     const mention = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n').split('Message qui te mentionne').at(1) ?? ''
+    // « sonde-route »: Qwen's server is down for this turn (its 5xx, after the engine's
+    // retries), any other model answers: the drive reads the route's mark and fallback.
+    const routeProbe = messages.some(message => message.role === 'user' && textOf(message.content).split('Message qui te mentionne').at(1)?.includes('sonde-route'))
+    if (routeProbe && request.model === 'fake-qwen') {
+      console.log(`fake-llm call ${calls + 1}: route down (sonde-route)`)
+      res.writeHead(503, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'service unavailable' } }))
+      return
+    }
     if (mention.includes('sonde-panne')) {
       console.log(`fake-llm call ${calls + 1}: provider failure (sonde-panne)`)
       res.writeHead(400, { 'content-type': 'application/json' })
@@ -235,7 +244,7 @@ createServer((req, res) => {
               : prompted.includes(', chargé de la synthèse dans le canal #') ? 'synthesis'
                 : prompted.includes('Prépare le briefing quotidien') ? 'briefing'
                   : prompted.includes('Tu travailles pour Duke Analytics.') ? 'mission'
-                    : prompted.includes('pour une synthèse faite ensuite par un autre agent') ? 'worker'
+                    : prompted.includes('pour une synthèse faite ensuite par un autre agent') ? (routeProbe ? 'worker-fallback' : 'worker')
                       : 'turn'
     console.log(`fake-llm effort ${calls} ${request.model} ${kind} ${request.reasoning_effort ?? '-'}`)
     // Qwen's chat template reasons by default (rehearse.sh qwen-template-off):

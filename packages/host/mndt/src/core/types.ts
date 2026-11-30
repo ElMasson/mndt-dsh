@@ -73,6 +73,9 @@ export interface Mission {
   readonly automationId?: string
   /** What it cost, in euros, when the model's price is known. */
   readonly eur?: number
+  /** The model that played it (`provider/model`), and the unreachable route (roles.json) it was the fallback of. */
+  readonly model?: string
+  readonly fallbackFrom?: string
 }
 
 /** What a mission produced, meant to be read by a person. */
@@ -240,19 +243,24 @@ export interface Agent {
   /** Who retired it. */
   readonly retiredBy?: string
   /**
-   * Its model's route could not be reached (connection refused, name not
-   * found, a time-out, a 5xx), at two consecutive attempts: set by the host for
-   * ROUTE_UNREACHABLE_MS, lifted by its next turn that succeeds. Meanwhile it is
-   * not proposed as a peer (ask_peers refuses it, saying why); a mention still
-   * goes. Served only while it lasts.
+   * As served (GET /agents), only while it lasts: the mark of its own model's
+   * route (WorkbenchState.routes). Never stored on the agent: the steps it plays
+   * on another route (roles.json) are not held by it.
    */
   readonly routeUnreachable?: { readonly since: string; readonly until: string }
-  /**
-   * When its model route last failed with no success since: one failure marks
-   * nothing (a blip), the next consecutive one marks it (routeUnreachable).
-   * Internal: never served.
-   */
+  /** What an earlier version stored here: ignored, never served. */
   readonly routeFailedAt?: string
+}
+
+/**
+ * A model route (`provider/model`) that could not be reached (connection
+ * refused, name not found, a time-out, a 5xx). One failure marks nothing (a
+ * blip: failedAt); a second one with no success between marks it for
+ * ROUTE_UNREACHABLE_MS; lifted by the next call on it that succeeds.
+ */
+export interface RouteMark {
+  readonly failedAt: string
+  readonly unreachable?: { readonly since: string; readonly until: string }
 }
 
 /** A team channel, or one person's own lane. */
@@ -360,6 +368,40 @@ export function coordinationAgents(coordination: Coordination): readonly string[
 
 /** One step of a coordinated turn: who did what, at what cost. */
 /** A tool refused during a turn: its server, and why in a word the screen says in its own. */
+/** One action of a run on its actor's computer, as kept. */
+export interface MachineActivityEntry {
+  readonly at: string
+  /** A page visited, a command run, a click, a text or a key typed (never the text itself). */
+  readonly kind: 'page' | 'command' | 'click' | 'type'
+  /** The page's address, without its query nor its fragment, never an internal one (servedAction). */
+  readonly url?: string
+  /** The page's title, one plain line. */
+  readonly title?: string
+  /** The command's first word (git, python…), never an argument. */
+  readonly command?: string
+  /** The run's capture (one at most, the last) was taken here. */
+  readonly capture?: true
+}
+
+/**
+ * What a run did on its actor's computer: kept apart from the turns and the
+ * messages, so that nothing that serves those can serve this. Added to a message
+ * by servedMessage alone, by reader.
+ */
+export interface MachineActivity {
+  /** Whose computer: the one reader who gets it whole. */
+  readonly actor: string
+  readonly channelId: string
+  readonly entries: readonly MachineActivityEntry[]
+}
+
+/**
+ * An entry as served: to the actor, whole, with the capture's address under the
+ * API; to anyone else, when and which kind, nothing more.
+ */
+export type ServedMachineEntry = Pick<MachineActivityEntry, 'at' | 'kind'>
+  & Partial<Pick<MachineActivityEntry, 'url' | 'title' | 'command'>> & { readonly imageUrl?: string }
+
 export interface TurnToolRefusal {
   readonly server: string
   /** busy: every computer is taken, none could start for the actor (no queue). */
@@ -371,6 +413,8 @@ export interface TurnStep {
   readonly agentId: string
   /** The model that played it (`provider/model`): its agent's, or its role's (roles.json). */
   readonly model?: string
+  /** The route (roles.json) it would have taken, unreachable: played on its declared fallback (`model`), paid at its price. */
+  readonly fallbackFrom?: string
   readonly tokens?: Mission['tokens']
   readonly eur?: number
   /** The verifier's reading: nothing to fix, things to fix, or no usable verdict. */
@@ -431,6 +475,13 @@ export interface Turn {
   readonly actor?: string
   /** The tools refused during the turn, by server and kind (« Mon ordinateur »: the four computers busy). */
   readonly toolRefusals?: readonly TurnToolRefusal[]
+  /** The routes (roles.json) a step of this turn found unreachable and left for their fallback. */
+  readonly fallbackFrom?: readonly string[]
+  /**
+   * As served to its actor and, reduced, to the others (servedMessage): what it
+   * did on its actor's computer. Never stored on a turn (WorkbenchState.machineActivity).
+   */
+  readonly machineActivity?: readonly ServedMachineEntry[]
   /** A coordinated turn's steps, in order; each step's cost counts for its own agent. */
   readonly steps?: readonly TurnStep[]
   /**
@@ -623,12 +674,13 @@ export interface Message {
  * words: never in the answer's text, which the next turns read back.
  * unverified-*: « auteur puis vérificateur » published an answer its verifier
  * did not check (its model is the author's, it is no longer an active agent of
- * the channel, its ceiling is reached, its model has no price) or whose verdict
+ * the channel, its ceiling is reached, its model has no price, its route is unreachable) or whose verdict
  * could not be read. remarks-not-corrected: the verifier's remarks (on its step)
  * were not taken in, the author's ceiling being reached.
  */
 export type MessageNotice =
   'unverified-same-model' | 'unverified-no-verifier' | 'unverified-ceiling' | 'unverified-no-price' | 'unverified-unreadable'
+  | 'unverified-route-unreachable'
   | 'remarks-not-corrected'
 
 /** The mission a lane's system message reports (see Message.mission). */
@@ -646,13 +698,20 @@ export interface MessageMission {
   /** On a task's run: the task, and the agent that ran it (its cost counts on that agent's ceiling). */
   readonly scheduleId?: string
   readonly agentId?: string
+  /** The model that played it (`provider/model`), and the unreachable route it was the fallback of. */
+  readonly model?: string
+  readonly fallbackFrom?: string
+  /** As served with machineActivity, and only then: whose computer it was, the task's requester. */
+  readonly actor?: string
+  /** As served (servedMessage): what a task's run did on its requester's computer. */
+  readonly machineActivity?: readonly ServedMachineEntry[]
 }
 
 /**
  * Why a mission did not finish, by kind: what is served (the runtime's or the
  * provider's own words may carry an internal detail; they go to the journal).
  */
-export type MissionFailureKind = 'no-answer' | 'cut' | 'cancelled' | 'tools' | 'budget' | 'failed'
+export type MissionFailureKind = 'no-answer' | 'cut' | 'cancelled' | 'tools' | 'budget' | 'route-unreachable' | 'failed'
 
 /**
  * Why a turn did not finish, by kind: a mission's kinds; the engine's known
@@ -673,6 +732,10 @@ export interface WorkbenchState {
   readonly mandates: readonly Mandate[]
   /** Absent in a state written before the channels: read as empty. */
   readonly agents?: readonly Agent[]
+  /** The model routes that failed with no success since, by `provider/model`. */
+  readonly routes?: Readonly<Record<string, RouteMark>>
+  /** What each run (a turn's id, a task run's id) did on its actor's computer. */
+  readonly machineActivity?: Readonly<Record<string, MachineActivity>>
   readonly channels?: readonly Channel[]
   /** The space's library of reusable skills (a SKILL.md each), attached to agents by people. */
   readonly skills?: readonly Skill[]
