@@ -535,6 +535,7 @@ export const chatEn = {
   noticeNoPrice: 'Not verified: model with no price.',
   noticeUnreadable: 'Not verified: unreadable verdict.',
   noticeUnverified: 'Answer not verified.',
+  noticeRemarks: 'Checked, remarks not corrected (ceiling reached): see the steps of the turn.',
   coordStepSameModel: 'not verified: same model',
 } as const
 
@@ -1071,6 +1072,7 @@ export const chatFr: Record<ChatKey, string> = {
   noticeNoPrice: 'Non vérifiée : modèle sans tarif.',
   noticeUnreadable: 'Non vérifiée : verdict illisible.',
   noticeUnverified: 'Réponse non vérifiée.',
+  noticeRemarks: 'Vérifiée, remarques non corrigées (plafond atteint) : voir les étapes du tour.',
   coordStepSameModel: 'non vérifiée : même modèle',
 }
 

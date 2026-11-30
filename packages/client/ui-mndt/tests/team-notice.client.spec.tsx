@@ -34,6 +34,7 @@ describe('a notice on an answer (#178)', () => {
       'unverified-ceiling': 'Non vérifiée : plafond atteint.',
       'unverified-no-price': 'Non vérifiée : modèle sans tarif.',
       'unverified-unreadable': 'Non vérifiée : verdict illisible.',
+      'remarks-not-corrected': 'Vérifiée, remarques non corrigées (plafond atteint) : voir les étapes du tour.',
     }
     for (const [notice, said] of Object.entries(words)) {
       expect(draw(answer({ notice }))).toBe(said)
@@ -64,7 +65,8 @@ describe('which model did what', () => {
     expect(screen.getByTestId('turn-steps').textContent).toContain('non vérifiée : même modèle')
   })
   it('a turn of one call names the model that answered on hover, not its agent\'s', () => {
-    draw(answer({ id: 'msg_h', author: { kind: 'human', email: you }, turns: [{ id: 't', agentId: 'agt_1', status: 'done', model: 'vllm-qwen/qwen3.6-35b' }] }))
+    const single: ChatTurn = { id: 't', agentId: 'agt_1', status: 'done', model: 'vllm-qwen/qwen3.6-35b' }
+    draw(answer({ id: 'msg_h', author: { kind: 'human', email: you }, turns: [single] }))
     expect(screen.getByTestId('chat-turn-cost').getAttribute('title')).toContain('qwen3.6-35b')
     expect(screen.getByTestId('chat-turn-cost').getAttribute('title')).not.toContain('agent-model')
   })
@@ -74,18 +76,42 @@ describe('which model did what', () => {
   })
 })
 
-describe('« not verified » is said once', () => {
-  it('under the answer when it carries a notice; on the turn\'s line when it does not (an older answer)', async () => {
-    const channel: ChatChannel = { id: 'chn_1', name: 'x', title: 'x', kind: 'team', members: [you], agents: ['agt_1', 'agt_2'], connectors: [], createdBy: you, createdAt: at }
-    const asking = answer({ id: 'msg_h', author: { kind: 'human', email: you }, text: '@assistant ?', replyTo: undefined as never, turns: [turn] })
-    for (const notice of ['unverified-same-model', undefined]) {
-      cleanup()
-      const seed = { you, agents: [...agents.values()], channels: [channel], messages: [asking, answer({ notice })] }
-      const chat = createMockChat(seed, () => Date.parse(at))
-      render(<ChannelThread chat={chat} channel={channel} agents={[...agents.values()]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" />)
-      await screen.findByTestId('turn-steps')
-      expect(screen.queryAllByTestId('turn-unchecked')).toHaveLength(notice === undefined ? 1 : 0)
-      expect(screen.queryAllByTestId('answer-notice')).toHaveLength(notice === undefined ? 0 : 1)
-    }
+const channel: ChatChannel = {
+  id: 'chn_1', name: 'x', title: 'x', kind: 'team', members: [you], agents: ['agt_1', 'agt_2'], connectors: [], createdBy: you, createdAt: at,
+}
+/** @param turns - the turns of the question. @param notice - its answer's. @param look - the look. */
+async function thread(turns: readonly ChatTurn[], notice: unknown, look?: 'mndt-web'): Promise<void> {
+  cleanup()
+  const { replyTo: _none, ...asking } = answer({ id: 'msg_h', author: { kind: 'human', email: you }, text: '@assistant ?', turns })
+  const all = [...agents.values()]
+  const seed = { you, agents: all, channels: [channel], messages: [asking, answer({ notice })] }
+  const chat = createMockChat(seed, () => Date.parse(at))
+  render((
+    <ChannelThread chat={chat} channel={channel} agents={all} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look={look} />
+  ))
+  await screen.findByText('Réponse.')
+}
+
+describe('each thing is said once', () => {
+  it('not verified: under the answer with a notice; on the turn\'s line without one (an older answer)', async () => {
+    await thread([turn], 'unverified-same-model', 'mndt-web')
+    expect(screen.queryByTestId('turn-unchecked')).toBeNull()
+    expect(screen.getByTestId('answer-notice')).toBeTruthy()
+    await thread([turn], undefined, 'mndt-web')
+    expect(screen.getByTestId('turn-unchecked')).toBeTruthy()
+    expect(screen.queryByTestId('answer-notice')).toBeNull()
+  })
+  it('remarks left: under the answer; a notice of the other kind hides nothing of the turn', async () => {
+    const left: ChatTurn = { ...turn, steps: [steps[0], { role: 'verifier', agentId: 'agt_2', verdict: 'issues', notes: ['Le total est faux.'] },
+      { role: 'revision', agentId: 'agt_1', verdict: 'skipped' }] }
+    await thread([left], 'remarks-not-corrected', 'mndt-web')
+    expect(screen.queryByTestId('turn-uncorrected')).toBeNull()
+    expect(screen.getByTestId('turn-steps').textContent).toContain('Le total est faux.')
+    await thread([left], 'unverified-ceiling', 'mndt-web')
+    expect(screen.getByTestId('turn-uncorrected')).toBeTruthy()
+  })
+  it('the older look of a channel says it too', async () => {
+    await thread([turn], 'unverified-unreadable')
+    expect(screen.getByTestId('answer-notice').textContent).toBe('Non vérifiée : verdict illisible.')
   })
 })

@@ -8,6 +8,7 @@
  * accepts; there is no « changes requested » to show.
  */
 import { noticeWords, playedModel } from './notice.ts'
+import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
@@ -72,7 +73,7 @@ function WebTurn(props: {
   readonly turn: ChatTurn
   readonly agent: ChatAgent | undefined
   readonly agents: ReadonlyMap<string, ChatAgent>
-  readonly noticed?: ReadonlySet<string> | undefined
+  readonly noticed?: Noticed | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { turn, agent, t } = props
@@ -418,8 +419,8 @@ export function WebMessage(props: {
   readonly message: ChatMessage
   /** An agent's answer whose turn then failed: shown greyed, with what it announced said void. */
   readonly staleAfterFailure?: boolean | undefined
-  /** The agents whose answer to this message says itself it was not verified (its notice). */
-  readonly noticed?: ReadonlySet<string> | undefined
+  /** By agent, what the notice of its answer to this message already says. */
+  readonly noticed?: Noticed | undefined
   readonly header: boolean
   readonly agents: ReadonlyMap<string, ChatAgent>
   readonly cards: readonly ThreadCard[]

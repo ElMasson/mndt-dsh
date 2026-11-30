@@ -7,13 +7,14 @@
 import type { ChatMessage } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 
-type NoticeKey = 'noticeSameModel' | 'noticeNoVerifier' | 'noticeCeiling' | 'noticeNoPrice' | 'noticeUnreadable'
+type NoticeKey = 'noticeSameModel' | 'noticeNoVerifier' | 'noticeCeiling' | 'noticeNoPrice' | 'noticeUnreadable' | 'noticeRemarks'
 const NOTICES: ReadonlyMap<string, NoticeKey> = new Map<string, NoticeKey>([
   ['unverified-same-model', 'noticeSameModel'],
   ['unverified-no-verifier', 'noticeNoVerifier'],
   ['unverified-ceiling', 'noticeCeiling'],
   ['unverified-no-price', 'noticeNoPrice'],
   ['unverified-unreadable', 'noticeUnreadable'],
+  ['remarks-not-corrected', 'noticeRemarks'],
 ])
 
 /**
@@ -28,14 +29,17 @@ export function noticeWords(m: ChatMessage, t: ChatTranslate): string | undefine
   return m.notice.startsWith('unverified-') ? t('noticeUnverified') : undefined
 }
 
+/** What an answer's notice already says: that it was not verified, or that remarks were left. */
+export type Noticed = ReadonlyMap<string, 'unverified' | 'remarks'>
+
 /**
  * @param m - a message that started turns. @param thread - its thread. @param t - the copy.
- * @returns the agents whose answer to it carries a notice the screen shows: their turn's line does not
- * say « not verified » a second time.
+ * @returns by agent, what the notice of its answer to this message says: its turn's line does not say
+ * that same thing a second time (and still says any other).
  */
-export function noticedBy(m: ChatMessage, thread: readonly ChatMessage[], t: ChatTranslate): ReadonlySet<string> {
-  return new Set(thread.flatMap(other =>
-    other.replyTo === m.id && other.author.kind === 'agent' && noticeWords(other, t) !== undefined ? [other.author.agentId] : []))
+export function noticedBy(m: ChatMessage, thread: readonly ChatMessage[], t: ChatTranslate): Noticed {
+  return new Map(thread.flatMap(other => (other.replyTo === m.id && other.author.kind === 'agent' && noticeWords(other, t) !== undefined
+    ? [[other.author.agentId, other.notice === 'remarks-not-corrected' ? 'remarks' : 'unverified'] as const] : [])))
 }
 
 /** @param raw - a model as served. @returns its provider and model, when it reads as one. */

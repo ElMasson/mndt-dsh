@@ -6,6 +6,7 @@
  */
 import { modelLabel } from './TeamAgentForm.tsx'
 import { playedModel } from './notice.ts'
+import type { Noticed } from './notice.ts'
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ChatAgent, ChatChannel, ChatTurn, CoordinationChange } from './chat.ts'
@@ -621,11 +622,11 @@ function parallelTurn(turn: ChatTurn, steps: readonly TurnStep[], agents: Readon
  * The agent-turn line of a coordinated turn: who wrote, who checked, what came of it, the total
  * cost; the steps folded below. An impossible check is said plainly, never shown as checked.
  * @param turn - a finished turn. @param agents - the agents by id. @param t - the copy.
- * @param noticed - the agents whose answer says itself it was not verified: not said twice.
+ * @param noticed - by agent, what its answer's notice already says: not said twice.
  * @returns the line, or undefined when the turn is not coordinated or its steps are unreadable.
  */
 export function coordinatedTurn(
-  turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate, noticed?: ReadonlySet<string>,
+  turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate, noticed?: Noticed,
 ): ReactNode {
   const steps = stepsOf(turn)
   if (steps[0]?.role === 'worker') return parallelTurn(turn, steps, agents, t)
@@ -643,6 +644,7 @@ export function coordinatedTurn(
   const emptyRevision = revision !== undefined && revision.verdict === undefined && revision.replaced === false
   const unknownRevision = revision !== undefined && revision.verdict === undefined && revision.replaced === undefined
   const unchecked = (verifier.verdict !== 'ok' && verifier.verdict !== 'issues') || (verifier.verdict === 'issues' && unknownRevision)
+  const said = noticed?.get(turn.agentId) ?? noticed?.get(author.agentId)
   const uncorrected = verifier.verdict === 'issues' && !revised && !emptyRevision && !unknownRevision
   const outcome = unchecked || uncorrected ? undefined
     : revised ? t('coordRevised') : t('coordConfirmed')
@@ -659,7 +661,7 @@ export function coordinatedTurn(
         <span className="mw-chip mw-chip-strong">{t('webTurn')}</span>
         <span data-testid="chat-turn-cost">{parts.join(' · ')}</span>
       </p>
-      {unchecked && noticed?.has(turn.agentId) !== true && noticed?.has(author.agentId) !== true ? (
+      {unchecked && said !== 'unverified' ? (
         <p className="mw-turn-unchecked" role="note" data-testid="turn-unchecked">
           {unknownRevision && verifier.verdict === 'issues'
             ? t('coordRevisionUnknown')
@@ -673,7 +675,7 @@ export function coordinatedTurn(
           {revision.notes?.[0] === undefined ? '' : ` — ${revision.notes[0].length > 200 ? `${revision.notes[0].slice(0, 200)}…` : revision.notes[0]}`}
         </p>
       ) : undefined}
-      {uncorrected ? (
+      {uncorrected && said !== 'remarks' ? (
         <p className="mw-turn-unchecked" role="note" data-testid="turn-uncorrected">
           {revision?.verdict === 'skipped' ? t('coordUncorrectedCeiling', { handle: handle(author.agentId) }) : t('coordUncorrected', { handle: handle(author.agentId) })}
         </p>
