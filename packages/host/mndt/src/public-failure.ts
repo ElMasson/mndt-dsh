@@ -61,6 +61,8 @@ export function turnFailure(
   where: string,
 ): { readonly reason: string; readonly kind: TurnFailureKind } {
   // Read from the error's own text (the host's wording, the engine's end), never served.
-  const kind = turnFailureKind(error instanceof Error ? error.message : String(error))
+  // A route that does not answer is known by its class (turns.ts RouteUnreachable), never by the engine's words.
+  const unreachable = error instanceof Error && error.name === 'RouteUnreachable'
+  const kind = unreachable ? 'route-unreachable' : turnFailureKind(error instanceof Error ? error.message : String(error))
   return { reason: publicFailure(error, TURN_FAILURE_SENTENCE[kind], log, where), kind }
 }

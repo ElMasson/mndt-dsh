@@ -553,9 +553,14 @@ export class WorkbenchGateway extends TypertRemoteService {
     // What a mission cost, from the same grid as the turns' (read at each runner).
     const prices = readPrices(process.env.MNDT_PRICES_FILE ?? join(dirname(this.statePath), 'prices.json'))
     const modelRoles = modelRolesReader(ctx, prices)
+    const routes = {
+      unreachable: () => this.service.unreachableRoutes(),
+      failed: (key: string) => this.service.noteRouteFailure(key),
+      reached: (key: string) => this.service.clearRouteUnreachable(key),
+    }
     return new DshMissionRunner(ctx, soloWorkstation(this.proxyUserHeader)
-      ? { readiness, configured, timeZone, factsConfigured, prices, modelRoles }
-      : { tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices, modelRoles })
+      ? { readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes }
+      : { tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes })
   }
 
   /**

@@ -21,12 +21,12 @@
  * that reason, checked at each pass and just before its run. Deleted tasks are forgotten after TOMBSTONE_DAYS.
  */
 import { randomUUID } from 'node:crypto'
-import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
+import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
 import type { Agent, Channel, Message, PriceGrid, Schedule, WorkbenchService, WorkbenchState } from './core/index.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
 import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
-import { NO_MODEL_ROLES, resolveModel } from './model-roles.ts'
+import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 import { settleMachineActivity } from './machine-activity.ts'
 import { channelFolder, RouteUnreachable } from './turns.ts'
@@ -257,7 +257,8 @@ export class TaskScheduler {
     const started = this.#now()
     const startedAt = started.toISOString()
     let release = (): void => undefined
-    let agentId: string | undefined
+    // The route the run played on, once known.
+    let route: string | undefined
     // Whose computer its tools act on, once it runs.
     let ran: { readonly actor: string; readonly channelId: string } | undefined
     const keepMachine = async (): Promise<void> => {
@@ -279,7 +280,6 @@ export class TaskScheduler {
         return
       }
       const agent = gone.agent
-      agentId = agent.id
       const channel = destinationOf(schedule, state)
       if (channel === undefined) throw new Error('its destination is gone')
       // Its agent's monthly ceiling: what was spent, plus what its turns and runs
@@ -289,8 +289,14 @@ export class TaskScheduler {
       // The model the « scheduled » role takes (roles.json), priced as it: a policy that does not read refuses the run, said.
       const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
       if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
-      const chosen = resolveModel(roles?.policy ?? NO_MODEL_ROLES, 'scheduled', agent)
+      const marks = await service.unreachableRoutes()
+      const chosen = playedOn(roles?.policy ?? NO_MODEL_ROLES, 'scheduled', agent, route => marks.has(routeKey(route)))
+      if (chosen.unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
       const player: Agent = { ...agent, provider: chosen.provider, model: chosen.model }
+      route = routeKey(player)
+      if (chosen.fallbackFrom !== undefined) {
+        this.#sayDaily(started, `fallback-${chosen.fallbackFrom}`, `mndt: the route « ${chosen.fallbackFrom} » is unreachable: task ${id} is played on ${route}, at its price`)
+      }
       const price = priceOf(prices, player)
       // The ceiling is its agent's, the price its played model's (C on #178): an
       // agent without a price of its own runs on a priced route.
@@ -333,8 +339,8 @@ export class TaskScheduler {
         budget: { eur: schedule.eurPerRun, price },
         signal: new AbortController().signal,
       })
-      // Its agent's route answered: its unreachable mark, if any, is lifted (turns.ts).
-      await service.clearRouteUnreachable(agent.id)
+      // The route it played on answered: its mark, if any, is lifted (turns.ts).
+      await service.clearRouteUnreachable(route)
       const eur = output.tokens === undefined ? undefined : eurOf(output.tokens, price)
       const text = output.text.trim()
       await keepMachine()
@@ -345,11 +351,13 @@ export class TaskScheduler {
         startedAt,
         ...(eur === undefined ? {} : { eur }),
         ...(text === '' ? { reasonKind: 'no-answer' as const } : {}),
+        model: route,
+        ...(chosen.fallbackFrom === undefined ? {} : { fallbackFrom: chosen.fallbackFrom }),
         ...(output.toolsUnavailable === undefined ? {} : { toolsUnavailable: output.toolsUnavailable }),
       })
     } catch (error) {
-      // Its agent's route could not be reached: marked, as after a turn (Agent.routeUnreachable).
-      if (error instanceof RouteUnreachable && agentId !== undefined) await service.noteRouteFailure(agentId)
+      // The route it played on could not be reached: marked, as after a turn.
+      if (error instanceof RouteUnreachable && route !== undefined) await service.noteRouteFailure(route)
       // The engine's or a provider's words go to the operator's log; the destination reads the host's sentence.
       const failed = turnFailure(error, warn, `task ${id} (run ${runId})`)
       await keepMachine()
