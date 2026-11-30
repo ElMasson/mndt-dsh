@@ -7,6 +7,7 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
+import { MachineActivity, machinesWereBusy } from './machineActivity.tsx'
 import { noticeWords, playedModel } from './notice.ts'
 import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
@@ -419,6 +420,8 @@ export function WebMessage(props: {
   readonly message: ChatMessage
   /** An agent's answer whose turn then failed: shown greyed, with what it announced said void. */
   readonly staleAfterFailure?: boolean | undefined
+  /** The reader's address: what their own computer did unfolds for them alone. */
+  readonly you?: string | undefined
   /** By agent, what the notice of its answer to this message already says. */
   readonly noticed?: Noticed | undefined
   readonly header: boolean
@@ -547,6 +550,13 @@ export function WebMessage(props: {
           <Fragment key={turn.id}>
             <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} t={t} />
             <ToolsUnavailable turn={turn} t={t} />
+            <MachineActivity
+              turn={turn}
+              you={props.you}
+              whose={typeof turn.actor === 'string' ? shownName(turn.actor, props.names) : t('machineSomeone')}
+              t={t}
+            />
+            {machinesWereBusy(turn) ? <p className="mw-turn-unchecked" role="note" data-testid="machines-busy">{t('machinesWereBusy')}</p> : undefined}
             {council === undefined ? undefined : (
               <CouncilThread
                 turn={turn}
