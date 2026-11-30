@@ -5,6 +5,7 @@
  * (no raw HTML, no link), folded beyond ten lines. What an agent does not decide is the product's
  * rule, the same for every agent, written once.
  */
+import { routeDown } from './agentRoute.ts'
 import { ScheduleList } from './schedule.tsx'
 import type { ScheduleFace } from './schedule.tsx'
 import { useState } from 'react'
@@ -71,7 +72,10 @@ export function TeamAgentSheet(props: TeamAgentSheetProps): ReactNode {
       </header>
       <dl className="mw-sheet-view">
         <dt>{t('agentModelLabel')}</dt>
-        <dd>{modelLabel({ provider: a.provider, model: a.model }, t)} <span className="mw-model-tech">{a.provider} · {a.model}</span></dd>
+        <dd>
+          {modelLabel({ provider: a.provider, model: a.model }, t)} <span className="mw-model-tech">{a.provider} · {a.model}</span>
+          {routeDown(a) ? <span className="mw-ctx-muted" data-testid="agent-route-down"> · {t('agentRouteDown')}</span> : undefined}
+        </dd>
         <dt>{t('ctxConnectors')}</dt>
         <dd>
           {a.connectors.length === 0 ? t('sheetNoConnector') : (

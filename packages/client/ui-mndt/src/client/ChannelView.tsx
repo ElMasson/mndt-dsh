@@ -7,6 +7,7 @@
  * whether a turn runs or is refused, what it cost. A message never decides anything; a card is
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
+import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
 import { helpOf } from './help.tsx'
@@ -771,7 +772,8 @@ function Composer(props: {
           className="mndt-mention"
           onMouseDown={(event) => { event.preventDefault(); pick(a.handle) }}
         >
-          <b>@{a.handle}</b> <span className="mndt-hint">{a.name}</span>
+          <b>@{a.handle}</b>{' '}
+          <span className="mndt-hint">{a.name}{routeDown(a) ? ` · ${t('agentRouteDown')}` : ''}</span>
         </li>
       ))}
     </ul>

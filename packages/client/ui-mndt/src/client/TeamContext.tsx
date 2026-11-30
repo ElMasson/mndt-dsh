@@ -3,6 +3,7 @@
  * of sections, CANAL, MANDATS, AGENTS, MÉMOIRE, DOCUMENTS, MEMBRES. Only what the workspace serves
  * is said; a section whose route does not exist yet says so (« Bientôt »), it shows nothing made up.
  */
+import { routeDown } from './agentRoute.ts'
 import { ScheduleList } from './schedule.tsx'
 import type { ScheduleFace } from './schedule.tsx'
 import { useRef, useState } from 'react'
@@ -160,6 +161,7 @@ export function TeamContext(props: TeamContextProps): ReactNode {
               <li key={a.id} className="mw-ctx-item" data-testid="chat-agent">
                 <p className="mw-ctx-strong">{a.name} <span className="mw-ctx-muted">· @{a.handle}</span></p>
                 <p className="mw-ctx-small" title={`${a.provider} · ${a.model}`}>{modelLabel({ provider: a.provider, model: a.model }, t)}</p>
+                {routeDown(a) ? <p className="mw-ctx-small mw-ctx-muted" data-testid="agent-route-down">{t('agentRouteDown')}</p> : undefined}
                 <p className="mw-ctx-small mw-ctx-muted" data-testid="chat-agent-month">
                   {t('agentMonth', { spent: euros(a.eurThisMonth ?? 0), ceiling: euros(a.eurPerMonth) })}
                 </p>
