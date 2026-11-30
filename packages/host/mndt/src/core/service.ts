@@ -43,7 +43,7 @@ import type {
   WorkbenchState,
 } from './types.ts'
 import type { WorkbenchStore } from './store.ts'
-import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, TurnFailureKind } from './types.ts'
+import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
@@ -94,6 +94,9 @@ export interface MissionResult {
   readonly toolsUnavailable?: readonly string[]
   /** What the run cost, in euros, when the model's price is known. */
   readonly eur?: number
+  /** The model that played it (`provider/model`), and the unreachable route it was the fallback of. */
+  readonly model?: string
+  readonly fallbackFrom?: string
 }
 
 /** What a caller must say to ask for a decision. */
@@ -426,6 +429,7 @@ export function missionFailureKind(reason: string): MissionFailureKind {
   if (reason.startsWith('cancelled by ')) return 'cancelled'
   if (reason.startsWith('outils indisponibles')) return 'tools'
   if (reason.startsWith('le coût de la mission a atteint sa borne')) return 'budget'
+  if (reason.startsWith(ROUTE_UNREACHABLE)) return 'route-unreachable'
   if (/ended max-tokens|ended length/.test(reason)) return 'cut'
   if (/returned no text|no usable content/.test(reason)) return 'no-answer'
   return 'failed'
@@ -439,6 +443,7 @@ export function missionFailureKind(reason: string): MissionFailureKind {
  */
 export function turnFailureKind(reason: string): TurnFailureKind {
   if (reason.startsWith('le coût du tour a atteint sa borne')) return 'budget'
+  if (reason.startsWith(PROMPT_TOO_LONG)) return 'refused'
   if (/ended blocked/.test(reason)) return 'blocked'
   if (/ended aborted/.test(reason)) return 'aborted'
   if (/ended interrupted/.test(reason)) return 'interrupted'
@@ -448,13 +453,15 @@ export function turnFailureKind(reason: string): TurnFailureKind {
 /** How long an agent whose model route could not be reached is set aside as a peer. */
 export const ROUTE_UNREACHABLE_MS = 10 * 60_000
 
-/**
- * @param agent - an agent.
- * @param at - now, ISO.
- * @returns whether its model route is marked unreachable at that moment.
- */
-export function routeUnreachableAt(agent: Pick<Agent, 'routeUnreachable'>, at: string): boolean {
-  return agent.routeUnreachable !== undefined && agent.routeUnreachable.until > at
+/** What the host says of a step whose route does not answer, or is marked with no way round (its kind is read from it). */
+export const ROUTE_UNREACHABLE = 'la route du modèle ne répond pas'
+
+/** The host's refusal of a prompt estimated over its model's window, before any call. */
+export const PROMPT_TOO_LONG = 'la demande est trop longue pour le modèle'
+
+/** @param route - a model. @returns its key among the routes' marks. */
+export function routeKey(route: { readonly provider: string; readonly model: string }): string {
+  return `${route.provider}/${route.model}`
 }
 
 /** The host's sentence for each kind of a turn's failure: all that is served of it. */
@@ -469,6 +476,7 @@ export const TURN_FAILURE_SENTENCE: Readonly<Record<TurnFailureKind, string>> = 
   aborted: 'Le tour a été abandonné.',
   interrupted: 'Le tour a été interrompu.',
   refused: 'Tour refusé.',
+  'route-unreachable': 'La route du modèle ne répond pas.',
   stale: 'Tour sans objet.',
   restart: 'Interrompu par un redémarrage.',
 }
@@ -480,6 +488,7 @@ const FAILURE_SENTENCE: Readonly<Record<MissionFailureKind, string>> = {
   cancelled: 'annulé.',
   tools: 'des outils n’étaient pas disponibles ; il n’a pas été lancé.',
   budget: 'son coût a atteint sa borne.',
+  'route-unreachable': 'la route du modèle ne répond pas.',
   failed: 'erreur pendant l’exécution.',
 }
 
@@ -772,6 +781,8 @@ export class WorkbenchService {
         ...(result.tokens === undefined ? {} : { tokens: result.tokens }),
         ...((result.toolsUnavailable ?? []).length === 0 ? {} : { toolsUnavailable: [...(result.toolsUnavailable ?? [])] }),
         ...(result.eur === undefined || !Number.isFinite(result.eur) || result.eur < 0 ? {} : { eur: result.eur }),
+        ...(result.model === undefined ? {} : { model: result.model }),
+        ...(result.fallbackFrom === undefined ? {} : { fallbackFrom: result.fallbackFrom }),
       }
       const done = {
         ...state,
@@ -1181,50 +1192,46 @@ export class WorkbenchService {
   }
 
   /**
-   * Record that an agent's step could not reach its model route. The first
-   * failure marks nothing (a blip: routeFailedAt); a second one with no success
-   * between marks it for ROUTE_UNREACHABLE_MS (routeUnreachable, kept from its
-   * first failure while the mark lasts, pushed at each further one).
-   * @param agentId - the agent whose step could not reach its route.
-   * @returns the agent, or undefined when there is none.
+   * A call on a model route could not reach it. A first failure marks nothing (a
+   * blip); a second one with no success between marks it for
+   * ROUTE_UNREACHABLE_MS (kept from its first moment).
+   * @param key - the route (routeKey).
    */
-  noteRouteFailure(agentId: string): Promise<Agent | undefined> {
+  noteRouteFailure(key: string): Promise<RouteMark> {
     return this.#write((state) => {
-      const agent = (state.agents ?? []).find(candidate => candidate.id === agentId)
-      if (agent === undefined) return { state, event: [], value: undefined }
       const at = this.#at()
-      const active = agent.routeUnreachable !== undefined && routeUnreachableAt(agent, at)
-      const since = active && agent.routeUnreachable !== undefined ? agent.routeUnreachable.since : (agent.routeFailedAt ?? at)
+      const known = state.routes?.[key]
+      const active = known?.unreachable !== undefined && known.unreachable.until > at
+      const since = active && known.unreachable !== undefined ? known.unreachable.since : (known?.failedAt ?? at)
       const until = new Date(Date.parse(at) + ROUTE_UNREACHABLE_MS).toISOString()
-      const next: Agent = agent.routeFailedAt === undefined && !active
-        ? { ...agent, routeFailedAt: at }
-        : { ...agent, routeFailedAt: agent.routeFailedAt ?? at, routeUnreachable: { since, until } }
+      const next: RouteMark = known === undefined ? { failedAt: at } : { failedAt: known.failedAt, unreachable: { since, until } }
       return {
-        state: { ...state, agents: (state.agents ?? []).map(candidate => (candidate.id === agentId ? next : candidate)) },
-        event: next.routeUnreachable === undefined || active ? [] : { at, actor: 'mndt', action: 'agent.route-unreachable', subject: agentId },
+        state: { ...state, routes: { ...state.routes, [key]: next } },
+        event: next.unreachable === undefined || active ? [] : { at, actor: 'mndt', action: 'route.unreachable', subject: key },
         value: next,
       }
     })
   }
 
-  /**
-   * Lift an agent's unreachable mark and its pending failure: one of its turns
-   * reached its route. No write when it has neither.
-   * @param agentId - the agent.
-   */
-  async clearRouteUnreachable(agentId: string): Promise<void> {
-    const known = ((await this.#ready()).agents ?? []).find(candidate => candidate.id === agentId)
-    if (known?.routeUnreachable === undefined && known?.routeFailedAt === undefined) return
+  /** A call on a model route succeeded: its failures are forgotten. @param key - the route (routeKey). */
+  async clearRouteUnreachable(key: string): Promise<void> {
+    if ((await this.#ready()).routes?.[key] === undefined) return
     await this.#write((state) => {
-      const agent = (state.agents ?? []).find(candidate => candidate.id === agentId)
-      if (agent?.routeUnreachable === undefined && agent?.routeFailedAt === undefined) return { state, event: [], value: undefined }
-      const { routeUnreachable: _lifted, routeFailedAt: _failed, ...rest } = agent
+      if (state.routes?.[key] === undefined) return { state, event: [], value: undefined }
+      const { [key]: lifted, ...routes } = state.routes
       return {
-        state: { ...state, agents: (state.agents ?? []).map(candidate => (candidate.id === agentId ? rest : candidate)) },
-        event: { at: this.#at(), actor: 'mndt', action: 'agent.route-reachable', subject: agentId },
+        state: { ...state, routes },
+        event: lifted?.unreachable === undefined ? [] : { at: this.#at(), actor: 'mndt', action: 'route.reachable', subject: key },
         value: undefined,
       }
     })
+  }
+
+  /** @returns the routes marked unreachable now, by key. */
+  async unreachableRoutes(): Promise<ReadonlyMap<string, { readonly since: string; readonly until: string }>> {
+    const at = this.#at()
+    return new Map(Object.entries((await this.#ready()).routes ?? {})
+      .flatMap(([key, mark]) => (mark.unreachable !== undefined && mark.unreachable.until > at ? [[key, mark.unreachable] as const] : [])))
   }
 
   /** @returns every scheduled task (the routes keep those the reader may read). */
@@ -1383,6 +1390,8 @@ export class WorkbenchService {
     readonly eur?: number
     readonly reasonKind?: TurnFailureKind
     readonly toolsUnavailable?: readonly string[]
+    readonly model?: string
+    readonly fallbackFrom?: string
     /** False for a run cut by a restart: not the task's failure. */
     readonly counts?: boolean
   }): Promise<{ message: Message; schedule: Schedule } | undefined> {
@@ -1434,6 +1443,8 @@ export class WorkbenchService {
           ...(run.eur === undefined ? {} : { eur: run.eur }),
           ...(run.reasonKind === undefined ? {} : { reasonKind: run.reasonKind }),
           ...((run.toolsUnavailable ?? []).length === 0 ? {} : { toolsUnavailable: [...(run.toolsUnavailable ?? [])] }),
+          ...(run.model === undefined ? {} : { model: run.model }),
+          ...(run.fallbackFrom === undefined ? {} : { fallbackFrom: run.fallbackFrom }),
         },
         createdAt: at,
         updatedAt: at,
@@ -2084,9 +2095,13 @@ export class WorkbenchService {
    * @param askerId - its agent.
    * @param request - the request, its fields checked.
    * @param peerIds - the peers the agent chose.
+   * @param unreachable - the agents whose advice could not be played now (TurnScheduler.unreachablePeers).
    * @returns the help recorded.
    */
-  askPeers(messageId: string, turnId: string, askerId: string, request: HelpRequest, peerIds: readonly string[]): Promise<TurnHelp> {
+  askPeers(
+    messageId: string, turnId: string, askerId: string, request: HelpRequest, peerIds: readonly string[],
+    unreachable: readonly string[] = [],
+  ): Promise<TurnHelp> {
     const text = (value: unknown): boolean => typeof value === 'string' && value.trim() !== ''
     if (!text(request.task) || !text(request.tried) || !text(request.blocker)
       || !Array.isArray(request.options) || request.options.length === 0 || !request.options.every(text)
@@ -2115,10 +2130,9 @@ export class WorkbenchService {
       // A peer whose model route could not be reached a moment ago is not asked:
       // its advice would fail, and spend the help's bound on nothing. Said, so
       // the agent asks another peer or the channel's people.
-      const now = this.#at()
-      const unreachable = (state.agents ?? []).filter(agent => peers.includes(agent.id) && routeUnreachableAt(agent, now))
-      if (unreachable.length > 0) {
-        throw new HelpRefusal('peer-unreachable', `route du modèle injoignable pour ${unreachable.map(agent => `@${agent.handle}`).join(', ')} : demande à un autre agent du canal, ou aux personnes du canal`)
+      const cut = (state.agents ?? []).filter(agent => peers.includes(agent.id) && unreachable.includes(agent.id))
+      if (cut.length > 0) {
+        throw new HelpRefusal('peer-unreachable', `route du modèle injoignable pour ${cut.map(agent => `@${agent.handle}`).join(', ')} : demande à un autre agent du canal, ou aux personnes du canal`)
       }
       // The thread: the message's root, and every message under it.
       const rootOf = (id: string): string => {

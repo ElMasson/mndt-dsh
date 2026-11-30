@@ -395,21 +395,19 @@ if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
     && (together?.steps ?? []).some(step => step.role === 'synthesis' && step.verdict === undefined)
     && typeof together?.eur === 'number' && together.eur > 0 && together.eur <= bound,
   `status ${together?.status}, ${parts.length} part(s), steps ${(together?.steps ?? []).map(step => step.role).join(' ')}, eur ${together?.eur} (bound ${bound} €)`)
-  // The bound held once: a bound one worker fits under and the next does not.
-  // Its reservation (prompt + 8192 output tokens at glm-5.3's 5.5 €/M, about
-  // 0.05 €) passes 0.03 €, @assistant's (deepseek, about 0.02 €) does not.
+  // The bound held once, at the price each step is played at (roles.json): the two
+  // workers play on Qwen, declared free, and are kept; the synthesis plays on
+  // glm-5.3, whose reservation (prompt + 8192 output tokens at 5.5 €/M, about
+  // 0.05 €) passes 0.03 €, so it is the step stopped, whatever its agent's own model.
   const tight = 0.03
   const capped = await api('POST', `/channels/${room.id}/coordination`, { mode: 'parallel-synthesis', workers: [assistant.id, analyste.id], synthesizer: qwen.id, maxEurPerTurn: tight })
   const held = await turnIn(room.id, '@qwen fais la synthèse du trimestre')
   const heldSteps = held?.steps ?? []
   const done = heldSteps.filter(step => step.role === 'worker' && typeof step.text === 'string')
-  const stopped = heldSteps.find(step => step.role === 'worker' && step.verdict === 'skipped')
-  // The worker stopped is the one whose reservation would pass the bound,
-  // @analyste, and the part kept is @assistant's: the bound stops the right step.
-  check('coord-bound', capped.status === 200 && done.length === 1 && done[0].agentId === assistant.id
-    && stopped?.agentId === analyste.id && /borne/.test(stopped?.notes?.[0] ?? '')
-    && typeof held?.eur === 'number' && held.eur > 0 && held.eur <= tight,
-  `status ${held?.status}, steps ${heldSteps.map(step => `${step.role}${step.verdict ? `:${step.verdict}` : ''}@${agents.find(a => a.id === step.agentId)?.handle ?? step.agentId}`).join(' ')}, « ${stopped?.notes?.[0] ?? '-'} », eur ${held?.eur} (bound ${tight} €)`)
+  const stopped = heldSteps.find(step => step.role === 'synthesis' && step.verdict === 'skipped')
+  check('coord-bound', capped.status === 200 && done.length === 2 && done.every(step => step.model === 'vllm-qwen/fake-qwen' && step.eur === 0)
+    && /borne/.test(stopped?.notes?.[0] ?? '') && held?.eur === 0,
+  `status ${held?.status}, steps ${heldSteps.map(step => `${step.role}${step.verdict ? `:${step.verdict}` : ''} on ${step.model ?? '-'}`).join(', ')}, « ${stopped?.notes?.[0] ?? '-'} », eur ${held?.eur} (bound ${tight} €)`)
   const contexts = [...logs('fakellm').matchAll(/fake-llm context \d+: (\w+) (ok|ko|-)/g)].map(m => [m[1], m[2]])
   const bounded = kind => contexts.some(([k, v]) => k === kind && v === 'ok')
   check('context-injected', contexted.status === 200 && bounded('turn') && bounded('verifier') && bounded('synthesis') && !contexts.some(([, v]) => v === 'ko'),
@@ -682,6 +680,26 @@ check('restart-closes-council', councilBefore === '1' && councilAfter === '0' &&
   const datedFirst = lines.filter(line => line.dateFirst).length
   check('prompt-cache-prefix', pairs.length >= 3 && broken.length === 0 && withTools > 0 && unsorted === 0 && shared >= 2 && datedFirst === 0,
     `${lines.length} calls; ${pairs.length} pairs of turns of one agent with an unchanged static block (≥ 3), ${broken.length} not sharing all of it (0); ${withTools} calls with tools, ${unsorted} not in the host's order (0); agents sharing the preamble ${shared} (≥ 2); prompts opening with the date ${datedFirst} (0)`)
+}
+// The last of the drive: Qwen down (the fake answers 503 to its model, for this
+// probe alone), which marks its route for ten minutes. A first parallel turn's two
+// workers fail on it and mark it; the second's play on the declared fallback at
+// once, said on each step and on the turn, and paid.
+if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
+  const down = (await api('POST', '/channels', { name: 'panne-route', agents: [assistant.id, analyste.id, qwen.id], members: [] })).body.channel
+  await api('POST', `/channels/${down?.id}/coordination`, { mode: 'parallel-synthesis', workers: [assistant.id, qwen.id], synthesizer: analyste.id, maxEurPerTurn: 1 })
+  await turnIn(down?.id, '@analyste sonde-route un')
+  const fallen = await turnIn(down?.id, '@analyste sonde-route deux')
+  const workers = (fallen?.steps ?? []).filter(step => step.role === 'worker')
+  const marked = ((await api('GET', '/agents')).body.agents ?? []).find(a => a.id === qwen.id)?.routeUnreachable
+  check('route-fallback', fallen?.status === 'done' && workers.length === 2 && fallen?.fallbackFrom?.join() === 'volume'
+    && workers.every(step => step.model === 'scaleway-genapi/deepseek-v4.1-flash' && step.fallbackFrom === 'volume' && step.eur > 0) && marked !== undefined,
+  `status ${fallen?.status}, from ${fallen?.fallbackFrom ?? '-'}; workers ${workers.map(step => `${step.model ?? '-'} ${step.eur ?? '-'} € ${step.verdict ?? ''}`).join(', ')}; @qwen's route marked ${marked !== undefined}`)
+  // An agent spoken to directly stays on its own model, and says so.
+  const alone = (await api('POST', '/channels', { name: 'panne-seul', agents: [qwen.id], members: [] })).body.channel
+  const direct = await turnIn(alone?.id, '@qwen sonde-route bonjour')
+  check('route-direct', direct?.status === 'failed' && direct?.reasonKind === 'route-unreachable' && direct?.fallbackFrom === undefined,
+    `status ${direct?.status}, kind ${direct?.reasonKind ?? '-'}, « ${direct?.reason ?? '-'} »`)
 }
 console.log(`\nTOTAL ok=${results.filter(r => r.ok).length} ko=${results.filter(r => !r.ok).length}`)
 process.exit(results.some(r => !r.ok) ? 1 : 0)
