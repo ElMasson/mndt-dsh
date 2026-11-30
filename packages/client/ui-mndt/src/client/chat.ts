@@ -97,6 +97,12 @@ export interface ChatTurn {
   readonly finishedAt?: string
   /** The steps of a coordinated turn (#84), read through `stepsOf`, never trusted as is. */
   readonly steps?: unknown
+  /** Who the turn acts for (#180): read with `machineActivity`. */
+  readonly actor?: unknown
+  /** What it did on its actor's computer, as served to this reader (#180): read by `actionsOf`. */
+  readonly machineActivity?: unknown
+  /** The tools refused during it, by kind: read by `machinesWereBusy`. */
+  readonly toolRefusals?: unknown
   /** The model that answered (« provider/model »), for a turn of one call (#178): read by `playedModel`. */
   readonly model?: unknown
   /** Its agent's help from its peers (`ask_peers`), read through `helpOf`, never trusted as is. */

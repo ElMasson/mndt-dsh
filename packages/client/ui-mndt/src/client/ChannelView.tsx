@@ -520,6 +520,7 @@ export function ChannelThread(props: {
                 asks={asked.get(m.id)}
                 askedIds={asked}
                 canAnswer={props.canAnswer}
+                you={props.you}
                 t={t}
               />
             </div>
