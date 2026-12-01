@@ -655,7 +655,10 @@ describe('what is served, and to whom', () => {
     const listed = (await get('owner', '/schedules')).body as { schedules: Record<string, unknown>[] }
     const served = listed.schedules.find(item => item.id === task.id) as Record<string, unknown>
     expect(served).toMatchObject({ lastStatus: 'done', lastRunAt: reunion(26, 8, 1).toISOString(), missed: 0, running: false })
-    expect(served.eurThisMonth).toBeGreaterThan(0)
+    // The route counts the real month (its clock is the wall's): the run is in its own month, priced.
+    const state = await b.service.snapshot()
+    expect(scheduleSpentThisMonth(state, task.id, reunion(26, 9, 0), ZONE)).toBeGreaterThan(0)
+    expect(served.eurThisMonth).toBe(scheduleSpentThisMonth(state, task.id, new Date(), ZONE))
     expect(served.lastSlotAt).toBeUndefined()
     expect(served.runningSince).toBeUndefined()
     await b.service.requestApproval({
