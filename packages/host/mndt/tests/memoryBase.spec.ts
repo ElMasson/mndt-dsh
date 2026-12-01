@@ -81,6 +81,8 @@ describe.skipIf(unavailable !== undefined)('the memory base holds the scopes', {
     expect(await outcome(draft('w3', COMPANY, { audience: { minRole: 'admin', domains: [] } }))).toBe('not-allowed')
     expect(await outcome(draft('w4', COMPANY, { audience: { minRole: 'viewer', domains: ['finance'] } }))).toBe('not-allowed')
     expect(await outcome(draft('w5', { kind: 'person', id: B }, { createdBy: A }))).toBe('not-allowed')
+    // One domain they have, one they lack: readable to them, still beyond their rights.
+    expect(await outcome(draft('w8', COMPANY, { audience: { minRole: 'viewer', domains: ['rh', 'finance'] } }))).toBe('not-allowed')
     // An audience on a scope that has none: invalid.
     expect(await outcome(draft('w6', { kind: 'person', id: B }, { audience: { minRole: 'admin', domains: [] } }))).toBe('invalid')
     expect(await outcome(draft('w7', { kind: 'group', id: 'chn_b' }))).toBe('written')
