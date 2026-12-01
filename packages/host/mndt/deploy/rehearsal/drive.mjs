@@ -700,23 +700,45 @@ check('restart-closes-council', councilBefore === '1' && councilAfter === '0' &&
 // probe asks the API in a context of its own (the ninth rehearsal stopped here, on
 // « Target page, context or browser has been closed »).
 const lateBrowser = await chromium.launch()
-owner = await lateBrowser.newContext({ extraHTTPHeaders: { 'x-forwarded-email': OWNER }, locale: 'en-US' })
-if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
-  const down = (await api('POST', '/channels', { name: 'panne-route', agents: [assistant.id, analyste.id, qwen.id], members: [] })).body.channel
-  await api('POST', `/channels/${down?.id}/coordination`, { mode: 'parallel-synthesis', workers: [assistant.id, qwen.id], synthesizer: analyste.id, maxEurPerTurn: 1 })
-  await turnIn(down?.id, '@analyste sonde-route un')
-  const fallen = await turnIn(down?.id, '@analyste sonde-route deux')
-  const workers = (fallen?.steps ?? []).filter(step => step.role === 'worker')
-  const marked = ((await api('GET', '/agents')).body.agents ?? []).find(a => a.id === qwen.id)?.routeUnreachable
-  check('route-fallback', fallen?.status === 'done' && workers.length === 2 && fallen?.fallbackFrom?.join() === 'volume'
-    && workers.every(step => step.model === 'scaleway-genapi/deepseek-v4.1-flash' && step.fallbackFrom === 'volume' && step.eur > 0) && marked !== undefined,
-  `status ${fallen?.status}, from ${fallen?.fallbackFrom ?? '-'}; workers ${workers.map(step => `${step.model ?? '-'} ${step.eur ?? '-'} € ${step.verdict ?? ''}`).join(', ')}; @qwen's route marked ${marked !== undefined}`)
-  // An agent spoken to directly stays on its own model, and says so.
-  const alone = (await api('POST', '/channels', { name: 'panne-seul', agents: [qwen.id], members: [] })).body.channel
-  const direct = await turnIn(alone?.id, '@qwen sonde-route bonjour')
-  check('route-direct', direct?.status === 'failed' && direct?.reasonKind === 'route-unreachable' && direct?.fallbackFrom === undefined,
-    `status ${direct?.status}, kind ${direct?.reasonKind ?? '-'}, « ${direct?.reason ?? '-'} »`)
+try {
+  owner = await lateBrowser.newContext({ extraHTTPHeaders: { 'x-forwarded-email': OWNER }, locale: 'en-US' })
+  if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
+    const down = (await api('POST', '/channels', { name: 'panne-route', agents: [assistant.id, analyste.id, qwen.id], members: [] })).body.channel
+    await api('POST', `/channels/${down?.id}/coordination`, { mode: 'parallel-synthesis', workers: [assistant.id, qwen.id], synthesizer: analyste.id, maxEurPerTurn: 1 })
+    await turnIn(down?.id, '@analyste sonde-route un')
+    const fallen = await turnIn(down?.id, '@analyste sonde-route deux')
+    const workers = (fallen?.steps ?? []).filter(step => step.role === 'worker')
+    const marked = ((await api('GET', '/agents')).body.agents ?? []).find(a => a.id === qwen.id)?.routeUnreachable
+    check('route-fallback', fallen?.status === 'done' && workers.length === 2 && fallen?.fallbackFrom?.join() === 'volume'
+      && workers.every(step => step.model === 'scaleway-genapi/deepseek-v4.1-flash' && step.fallbackFrom === 'volume' && step.eur > 0) && marked !== undefined,
+    `status ${fallen?.status}, from ${fallen?.fallbackFrom ?? '-'}; workers ${workers.map(step => `${step.model ?? '-'} ${step.eur ?? '-'} € ${step.verdict ?? ''}`).join(', ')}; @qwen's route marked ${marked !== undefined}`)
+    // An agent spoken to directly stays on its own model, and says so.
+    const alone = (await api('POST', '/channels', { name: 'panne-seul', agents: [qwen.id], members: [] })).body.channel
+    const direct = await turnIn(alone?.id, '@qwen sonde-route bonjour')
+    check('route-direct', direct?.status === 'failed' && direct?.reasonKind === 'route-unreachable' && direct?.fallbackFrom === undefined,
+      `status ${direct?.status}, kind ${direct?.reasonKind ?? '-'}, « ${direct?.reason ?? '-'} »`)
+    // The probe leaves nothing marked (C, #188). No call leaves on a marked route
+    // (turns, missions and tasks check it first), so the mark is lifted the product's
+    // way: once its ten minutes are over, one call on Qwen that answers
+    // (clearRouteUnreachable), the fake answering again outside « sonde-route ».
+    // Proven in state.json: the API stops showing a mark at its end anyway.
+    const until = typeof marked?.until === 'string' ? Date.parse(marked.until) : Date.now()
+    await sleep(Math.max(0, until - Date.now()) + 2000)
+    const healed = await turnIn(alone?.id, '@qwen bonjour, la route est revenue')
+    const copy = `/tmp/${project}-routes-${Date.now()}.json`
+    docker('cp', `${project}-workbench:/state/state.json`, copy)
+    let left
+    try {
+      left = execFileSync('jq', ['-c', '.routes["vllm-qwen/fake-qwen"]', copy], { encoding: 'utf8' }).trim()
+    } finally {
+      unlinkSync(copy)
+    }
+    const shown = ((await api('GET', '/agents')).body.agents ?? []).find(a => a.id === qwen.id)?.routeUnreachable
+    check('route-lifted', healed?.status === 'done' && left === 'null' && shown === undefined,
+      `waited for the mark's end (${marked?.until ?? '-'}); @qwen's turn ${healed?.status ?? '-'}; its route in state.json ${left}; shown marked ${shown !== undefined}`)
+  }
+} finally {
+  await lateBrowser.close()
 }
-await lateBrowser.close()
 console.log(`\nTOTAL ok=${results.filter(r => r.ok).length} ko=${results.filter(r => !r.ok).length}`)
 process.exit(results.some(r => !r.ok) ? 1 : 0)
