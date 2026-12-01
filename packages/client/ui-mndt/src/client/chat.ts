@@ -29,6 +29,9 @@ export interface ChatAgent {
   readonly routeUnreachable?: unknown
 }
 
+/** Which tasks to read: a channel's, an agent's, or every one the reader may read (`{}`). */
+export type ScheduleQuery = { readonly channelId: string } | { readonly agentId: string } | Record<string, never>
+
 /** A channel: a team one, or the person's own lane (`solo`). */
 export interface ChatChannel {
   readonly id: string
@@ -258,11 +261,13 @@ export interface ChatFace {
    * The scheduled tasks a channel receives, or an agent runs (`GET /schedules?channelId=` or
    * `?agentId=`), as served: read row by row by the page. Optional: the team page only.
    */
-  schedules?(query: { readonly channelId: string } | { readonly agentId: string }): Promise<readonly unknown[]>
+  schedules?(query: ScheduleQuery): Promise<readonly unknown[]>
   /** Pause, resume or delete a task (`POST /schedules/:id/pause|resume`, `DELETE /schedules/:id`). */
   pauseSchedule?(id: string): Promise<void>
   resumeSchedule?(id: string): Promise<void>
   deleteSchedule?(id: string): Promise<void>
+  /** Run a task now (`POST /schedules/:id/run`, 202): its result is published in its destination. */
+  runSchedule?(id: string): Promise<void>
   /**
    * The person's own computer (« Mon ordinateur », #163): its state as served (`GET /me/machine`),
    * read row by row by the page; start and stop it; the owner's list of who has one on

@@ -7,6 +7,7 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { MandateRuns } from './mandateRuns.tsx'
+import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -540,6 +541,17 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
+  // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
+  // filters by reader); its automations stay the owner's.
+  const [readsTasks, setReadsTasks] = useState(false)
+  useEffect(() => {
+    if (team === undefined || team.owner === true || chat?.schedules === undefined) return
+    void chat.schedules({}).then(
+      (rows) => { setReadsTasks(rows.some(row => scheduleRowOf(row) !== undefined)) },
+      () => { setReadsTasks(false) },
+    )
+  }, [chat, team])
+  const scheduledOn = team?.owner === true || readsTasks
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true
@@ -552,8 +564,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // Any other channel opens as it is.
   useEffect(() => {
     if (team === undefined || view !== 'channel' || channelId !== 'team') return
-    setView(team.owner === true ? 'scheduled' : 'chat')
-  }, [team, view, channelId])
+    setView(team.owner === true || readsTasks ? 'scheduled' : 'chat')
+  }, [team, view, channelId, readsTasks])
 
   type MemberRole = 'viewer' | 'operator' | 'admin' | 'owner'
   const MEMBER_ROLES: readonly MemberRole[] = ['viewer', 'operator', 'admin', 'owner']
@@ -881,7 +893,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         you={state?.you ?? ''}
         name={team.name}
         live={error === undefined}
-        scheduled={team.owner === true}
+        scheduled={scheduledOn}
         machine={machinesOn}
       >
         {page}
@@ -913,6 +925,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // On a phone the rail is hidden: one switcher reaches the team channels (the lane first) and the
   // legacy ones, whichever view is open.
   const switched = view === 'chat' && chatId !== undefined ? `chat:${chatId}` : `legacy:${channelId}`
+  const laneOfOwner = chatChannels?.find(c => c.kind === 'solo')
   const mobileSwitcher = team !== undefined ? undefined : (
     <div className="mndt-mobile-bar" data-testid="mobile-switcher">
       <select
@@ -1995,15 +2008,24 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           {view !== 'machine' || !machinesOn || chat === undefined ? undefined : (
             <MachineScreen face={chat} canSeeMembers={state.canAdmin === true} names={team.names} title={t('shell.machine')} t={tc} />
           )}
-          {view !== 'scheduled' || team.owner !== true ? undefined : (
+          {view !== 'scheduled' || !scheduledOn ? undefined : (
             <ScheduledScreen
               api={api}
               missions={state.missions}
               onMissionsChanged={() => { void load() }}
+              automations={team.owner === true}
+              tasks={chat === undefined ? undefined : {
+                face: chat,
+                agents: chatAgents,
+                where: destination => (destination.kind === 'lane'
+                  ? destination.member.toLowerCase() === state.you.toLowerCase()
+                    ? tc('scheduleMyLane') : tc('scheduleLaneOf', { name: shownName(destination.member, team.names) })
+                  : chatChannels?.find(c => c.id === destination.channelId) === undefined ? tc('scheduleUnreadChannel')
+                    : `# ${chatChannels.find(c => c.id === destination.channelId)?.title ?? ''}`),
+              }}
               title={t('shell.scheduled')}
               onLane={() => {
-                const lane = chatChannels?.find(c => c.kind === 'solo')
-                if (lane !== undefined) setChatId(lane.id)
+                if (laneOfOwner !== undefined) setChatId(laneOfOwner.id)
                 setView('chat')
               }}
               t={tc}
