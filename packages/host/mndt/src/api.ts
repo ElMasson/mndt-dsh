@@ -33,6 +33,10 @@ import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
+import { MemoryRefusal } from './memory/base.ts'
+import type { MemoryScopeKind } from './memory/base.ts'
+import { legacy, newNoteId, served } from './memory/team-memory.ts'
+import type { TeamMemory } from './memory/team-memory.ts'
 import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent } from './visibility.ts'
 import type { Reader } from './visibility.ts'
 import type { GrantSource } from './policy.ts'
@@ -136,6 +140,12 @@ export interface MndtApiOptions {
   readonly capturesDir?: string
   readonly service: WorkbenchService
   readonly runner: MissionRunner
+  /**
+   * The space's memory base (memory phase 1), when it has one: then every note is
+   * read and written there, under the base's own rules, and state.json's notes are
+   * no longer served. Absent, the notes stay in state.json, as before.
+   */
+  readonly memory?: TeamMemory
   readonly identity: IdentityOptions
   readonly grants: GrantSource
   /** Mounted connectors, when the host can enumerate them. */
@@ -282,6 +292,25 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * @returns their channels and whether they may decide.
    */
   const readerOf = async (identity: string): Promise<Reader> => readerIn(await service.snapshot(), await grants.grants(), identity)
+
+  /**
+   * The memory base's reader for a person: their role, the channels they are a
+   * member of. @param memory - the base. @param identity - the person.
+   */
+  const memoryReaderOf = async (memory: TeamMemory, identity: string) => {
+    const table = await grants.grants()
+    return memory.readerFor(identity, table.ok ? roleOf(table.grants, identity) : undefined, (await service.snapshot()).channels ?? [])
+  }
+  /** @param memory - the base. @returns the refusal when it is unavailable: said, never an empty memory. */
+  const memoryUnavailable = (memory: TeamMemory): MndtApiResponse | undefined => {
+    const status = memory.status()
+    return status.ok ? undefined : respond(503, { error: status.reason, code: 'memory-unavailable' })
+  }
+  /** @param error - what the base answered. @returns its refusal as the host's, or rethrows any other fault. */
+  const memoryRefusal = (error: unknown): MndtApiResponse => {
+    if (error instanceof MemoryRefusal) return respond(error.code === 'invalid' ? 400 : 403, { error: error.message, code: error.code })
+    throw error
+  }
 
   /**
    * The same reader, resolved from a given state: a decision checks it inside
@@ -836,10 +865,16 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const table = await grants.grants()
         const canAdmin = table.ok && can(table.grants, identity, 'rights.write').allowed
         const reader = await readerOf(identity)
-        const hits = searchState(snapshot, identity, canAdmin, request.query?.q ?? '',
+        const memory = options.memory
+        const hits = searchState(memory === undefined ? snapshot : { ...snapshot, memories: [] }, identity, canAdmin, request.query?.q ?? '',
           approval => canReadApproval(reader, approval), item => canReadMission(reader, item),
           approval => cardOrigin(reader, approval, snapshot))
-        return respond(200, { hits })
+        const q = (request.query?.q ?? '').trim()
+        if (memory === undefined || !memory.status().ok || q === '') return respond(200, { hits })
+        // The notes, from the base: those its rules let this person read.
+        const notes = await memory.base.notes(await memoryReaderOf(memory, identity), { q, limit: 20 })
+        const noteHits = notes.map(note => ({ id: note.id, kind: 'memory', label: note.text.slice(0, 90), at: note.createdAt, detail: legacy(note).scope }))
+        return respond(200, { hits: [...hits, ...noteHits].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, 40) })
       }
 
       if (request.method === 'GET' && path === '/metrics') {
@@ -907,7 +942,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           briefs: snapshot.briefs.filter(brief => canReadMission(reader, brief)).slice(0, 30),
           approvals: snapshot.approvals.filter(approval => approval.state === 'pending' && canReadApproval(reader, approval))
             .map(approval => servedCard(reader, approval, snapshot)),
-          memories: snapshot.memories.filter(note => note.scope === 'team' || note.createdBy === identity).slice(0, 20),
+          memories: options.memory === undefined
+            ? snapshot.memories.filter(note => note.scope === 'team' || note.createdBy === identity).slice(0, 20)
+            : options.memory.status().ok
+              ? (await options.memory.base.notes(await memoryReaderOf(options.memory, identity), { limit: 20 })).map(legacy)
+              : [],
+          ...(options.memory !== undefined && !options.memory.status().ok ? { memoryUnavailable: true } : {}),
           events: snapshot.events.filter(event => canReadEvent(reader, event, snapshot)).slice(-40)
             .map(event => servedEvent(reader, event, snapshot)),
           mandates: snapshot.mandates
@@ -1462,6 +1502,29 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         return respond(200, { mission: updated })
       }
 
+      if (request.method === 'POST' && /^\/memory\/[^/]+\/scope$/.test(path) && options.memory !== undefined) {
+        const memory = options.memory
+        const unavailable = memoryUnavailable(memory)
+        if (unavailable !== undefined) return unavailable
+        const id = path.split('/')[2] ?? ''
+        const input = parseBody(request.body)
+        const target = input.scope === 'team' || input.scope === 'user' ? memory.scopeOf(input.scope, identity) : undefined
+        if (target === undefined) return respond(400, { error: 'scope must be team or user' })
+        // Sharing is held by sharing.write, as before; the base adds its own rule:
+        // only who wrote a note moves it (a note is replaced, never rewritten).
+        if (input.scope === 'team') {
+          const denied = await authorise(identity, 'sharing.write')
+          if (denied !== undefined) return denied
+        }
+        try {
+          const moved = await memory.base.move(await memoryReaderOf(memory, identity), id, { id: newNoteId(), ...target })
+          if (moved === undefined) return respond(404, { error: `no memory ${id}` })
+          return respond(200, { memory: legacy(moved), note: served(moved), supersedes: id })
+        } catch (error) {
+          return memoryRefusal(error)
+        }
+      }
+
       if (request.method === 'POST' && /^\/memory\/[^/]+\/scope$/.test(path)) {
         const id = path.split('/')[2] ?? ''
         const notes = await service.recall({ limit: 500 })
@@ -1481,6 +1544,24 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         return respond(200, { memory: updated })
       }
 
+      if (request.method === 'GET' && path === '/memory' && options.memory !== undefined) {
+        const memory = options.memory
+        const unavailable = memoryUnavailable(memory)
+        if (unavailable !== undefined) return unavailable
+        // B's names (01/12): person, group, company, agent; the previous ones (team, user) still read.
+        const asked = request.query?.scope
+        const scope: MemoryScopeKind | undefined = asked === 'team' ? 'company' : asked === 'user' ? 'person'
+          : asked === 'person' || asked === 'group' || asked === 'company' || asked === 'agent' ? asked : undefined
+        if (asked !== undefined && asked !== '' && scope === undefined) return respond(400, { error: 'scope must be person, group, company or agent' })
+        const channelId = request.query?.channelId
+        const agentId = request.query?.agentId
+        const rows = (await memory.base.notes(await memoryReaderOf(memory, identity), {
+          ...(scope === undefined ? {} : { scope }), ...(request.query?.q === undefined ? {} : { q: request.query.q }), limit: 500,
+        })).filter(row => (channelId === undefined || (row.scope.kind === 'group' && row.scope.id === channelId))
+          && (agentId === undefined || (row.scope.kind === 'agent' && row.scope.id === agentId)))
+        return respond(200, { notes: rows.map(served), memories: rows.filter(row => row.scope.kind !== 'group' && row.scope.kind !== 'agent').map(legacy) })
+      }
+
       if (request.method === 'GET' && path === '/memory') {
         const scope = request.query?.scope
         const notes = await service.recall(scope === undefined ? {} : { scope: scope as never })
@@ -1498,6 +1579,23 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // team scope explicitly is the act of sharing.
         const scope = input.scope === 'team' || input.scope === 'mission' ? input.scope : 'user'
         if (kind !== 'fact' && kind !== 'decision' && kind !== 'preference') return respond(400, { error: 'kind must be fact, decision or preference' })
+        if (options.memory !== undefined) {
+          const memory = options.memory
+          const unavailable = memoryUnavailable(memory)
+          if (unavailable !== undefined) return unavailable
+          const asked = input.scope === 'group' || input.scope === 'person' || input.scope === 'company' ? input.scope : scope
+          const target = memory.scopeOf(asked, identity, typeof input.channelId === 'string' ? input.channelId : undefined)
+          if (target === undefined) return respond(400, { error: 'a group note names its channelId' })
+          const text = typeof input.text === 'string' ? input.text.trim() : ''
+          if (text === '' || text.length > 4000) return respond(400, { error: 'text must be 1 to 4000 characters' })
+          try {
+            const writer = await memoryReaderOf(memory, identity)
+            const note = await memory.base.write(writer, { id: newNoteId(), ...target, kind, text, createdBy: identity })
+            return respond(201, { memory: legacy(note), note: served(note) })
+          } catch (error) {
+            return memoryRefusal(error)
+          }
+        }
         const note = await service.remember({
           scope,
           kind,

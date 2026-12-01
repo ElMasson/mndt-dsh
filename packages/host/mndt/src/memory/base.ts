@@ -230,6 +230,35 @@ export class MemoryBase {
     }
   }
 
+  /**
+   * Move a note to another scope: never rewritten, the note is replaced. A new
+   * note carries its text under the new scope, and the old one is invalidated
+   * (valid_to, superseded_by), both in one transaction and both under the
+   * base's rules: only who may write the old note moves it, and only where they
+   * may write.
+   * @param reader - who moves it. @param id - the note. @param target - the new note (its id, scope, audience).
+   * @returns the new note, or undefined when the reader reads no valid note of that id.
+   */
+  async move(reader: MemoryReader, id: string, target: Pick<MemoryDraft, 'id' | 'scope' | 'audience'>): Promise<MemoryRow | undefined> {
+    try {
+      return await this.as(reader, async (client) => {
+        const old = (await client.query('SELECT * FROM note WHERE id = $1 AND valid_to IS NULL', [id])).rows[0] as Record<string, unknown> | undefined
+        if (old === undefined) return undefined
+        const row = await client.query(
+          `INSERT INTO note (id, scope_kind, scope_id, min_role, domains, kind, text, source, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          [target.id, target.scope.kind, target.scope.id, target.audience?.minRole ?? 'viewer', target.audience?.domains ?? [],
+            old.kind, old.text, old.source === null ? null : JSON.stringify(old.source), reader.actor.trim().toLowerCase()],
+        )
+        const moved = await client.query('UPDATE note SET valid_to = now(), superseded_by = $2 WHERE id = $1', [id, target.id])
+        if (moved.rowCount !== 1) throw new MemoryRefusal('not-allowed', 'cette note sort de vos droits')
+        return noteOf(row.rows[0] as Record<string, unknown>)
+      })
+    } catch (error) {
+      throw refusalOf(error)
+    }
+  }
+
   /** Close both pools. */
   async close(): Promise<void> {
     await Promise.all([this.#owner.end(), this.#app.end()])

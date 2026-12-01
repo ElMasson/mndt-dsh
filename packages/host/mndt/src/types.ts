@@ -54,6 +54,8 @@ export interface PageState {
   readonly briefs: readonly import('./core/types.ts').Brief[]
   readonly approvals: readonly import('./core/types.ts').Approval[]
   readonly memories: readonly import('./core/types.ts').MemoryNote[]
+  /** The space has a memory base that did not start: its notes are not served (said, never read as none). */
+  readonly memoryUnavailable?: true
   readonly events: readonly import('./core/types.ts').WorkbenchEvent[]
   readonly mandates: readonly import('./core/types.ts').Mandate[]
 }
