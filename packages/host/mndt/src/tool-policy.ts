@@ -35,6 +35,11 @@ export interface ToolPolicy {
   readonly servers: ReadonlySet<string> | 'any'
   /** The tools outside MCP allowed, by exact name. */
   readonly tools: ReadonlySet<string>
+  /**
+   * When given, of each server only the tools these patterns name (`list_*`); a
+   * server absent here brings none. The approvals are not held by it.
+   */
+  readonly only?: ReadonlyMap<string, readonly string[]>
 }
 
 /**
@@ -82,6 +87,14 @@ export function noCardsPolicy(servers: readonly string[]): ToolPolicy {
   return { servers: new Set(connectors), tools: new Set(ALLOWED_TOOLS) }
 }
 
+/**
+ * @param read - by server, the patterns of its reading tools.
+ * @returns the policy of a run that only reads (the briefing): those tools, and the approvals' cards.
+ */
+export function readingPolicy(read: ReadonlyMap<string, readonly string[]>): ToolPolicy {
+  return { ...channelPolicy([...read.keys()]), only: read }
+}
+
 /** The policy of a mission on a team instance: MCP tools only, never the engine's own. */
 export const TEAM_MISSION_POLICY: ToolPolicy = { servers: 'any', tools: new Set(ALLOWED_TOOLS) }
 
@@ -94,7 +107,12 @@ export function toolRefusal(name: string, policy: ToolPolicy): string | undefine
   if (policy.tools.has(name)) return undefined
   const server = mcpServerOf(name)
   if (server === undefined) return `the tool ${name} is not open to the agents of the team`
-  if (policy.servers === 'any' || policy.servers.has(server)) return undefined
+  if (policy.servers === 'any' || policy.servers.has(server)) {
+    if (policy.only === undefined || ALWAYS_SERVERS.includes(server)) return undefined
+    const tool = name.slice(`mcp__${server}__`.length)
+    const named = (policy.only.get(server) ?? []).some(pattern => (pattern.endsWith('*') ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern))
+    return named ? undefined : `the tool ${name} does not read`
+  }
   return `the MCP server ${server} is not allowed in this channel`
 }
 

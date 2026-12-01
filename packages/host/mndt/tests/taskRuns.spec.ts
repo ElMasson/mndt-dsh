@@ -287,6 +287,153 @@ describe('the space\'s models by role (roles.json)', () => {
   })
 })
 
+describe('a run launched by hand', () => {
+  /** @returns a bench with its task and an API over it. */
+  const handBench = async () => {
+    const b = await bench()
+    const task = await b.approve()
+    const people = [owner, operator, viewer, other]
+    const api = createMndtApi({
+      service: b.service, tasks: b.tasks, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
+      identity: { tokens: Object.fromEntries(people.map(user => [user, { user }])) }, grants: b.grants, timeZone: ZONE,
+    })
+    const run = async (who: string) => {
+      const answer = await api({ method: 'POST', path: `/schedules/${task.id}/run`, authorization: `Bearer ${who}`, body: '{}' })
+      return { status: answer.status, body: answer.body as Record<string, unknown> }
+    }
+    const row = async (who: string) => ((await api({ method: 'GET', path: '/schedules', authorization: `Bearer ${who}` })).body as { schedules: (Schedule & { can: Record<string, boolean> })[] })
+      .schedules.find(item => item.id === task.id)
+    return { ...b, task, api, run, row }
+  }
+  /** @returns a promise held, and what releases it. */
+  const held = () => {
+    let release: () => void = () => undefined
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    return { hold, release }
+  }
+
+  it('its requester or a decider; nobody else; it acts for its requester, and its message says who launched it', async () => {
+    const b = await handBench()
+    expect((await b.run(viewer)).status).toBe(403)
+    expect([(await b.row(owner))?.can.run, (await b.row(operator))?.can.run, (await b.row(viewer))?.can.run]).toEqual([true, true, false])
+    const answer = await b.run(owner)
+    expect(answer.status).toBe(202)
+    await b.tasks.settled()
+    expect(b.engine.runs.map(run => [run.actor, run.turnId, run.budget?.eur])).toEqual([[operator, answer.body.runId, 0.4]])
+    const published = await b.runsIn(b.channel.id)
+    expect(published.map(message => message.mission)).toMatchObject([{ id: answer.body.runId, kind: 'scheduled', status: 'done', launchedBy: owner, scheduleId: b.task.id }])
+  })
+
+  it('does not consume the day\'s slot, nor move it: the slot runs the same day, with no launchedBy', async () => {
+    const b = await handBench()
+    b.set(reunion(26, 7, 0))
+    await b.run(operator)
+    await b.tasks.settled()
+    expect((await b.schedule(b.task.id))?.lastSlotAt).toBeUndefined()
+    b.set(reunion(26, 8, 2))
+    await b.pass()
+    expect((await b.runsIn(b.channel.id)).map(message => message.mission?.launchedBy)).toEqual([operator, undefined])
+    expect((await b.schedule(b.task.id))?.missed ?? 0).toBe(0)
+  })
+
+  it('a double click: one run, the other 409 schedule-running', async () => {
+    const b = await handBench()
+    const { hold, release } = held()
+    b.engine.hold = hold
+    const answers = await Promise.all([b.run(owner), b.run(operator), b.run(owner)])
+    expect(answers.map(answer => answer.status).sort()).toEqual([202, 409, 409])
+    expect(answers.filter(answer => answer.status === 409).map(answer => answer.body.code)).toEqual(['schedule-running', 'schedule-running'])
+    expect((await b.row(owner))?.can.run).toBe(false)
+    release()
+    await b.tasks.settled()
+    expect(b.engine.runs).toHaveLength(1)
+    expect((await b.schedule(b.task.id))?.runningSince).toBeUndefined()
+  })
+
+  it('meeting its slot: never two at once; the slot waits for the run by hand, then runs', async () => {
+    const b = await handBench()
+    const { hold, release } = held()
+    b.engine.hold = hold
+    b.set(reunion(26, 8, 1))
+    const [answer] = await Promise.all([b.run(owner), b.tasks.tick()])
+    await until(() => b.engine.runs.length > 0)
+    expect(b.engine.runs).toHaveLength(1)
+    await b.tasks.tick()
+    expect(b.engine.runs).toHaveLength(1)
+    // Neither was said cut by a restart.
+    expect((await b.runsIn(b.channel.id)).map(message => message.text)).not.toContain(CUT_BY_RESTART_TEXT)
+    b.engine.hold = undefined
+    release()
+    await b.tasks.settled()
+    if (answer.status === 202) {
+      await b.pass()
+      expect((await b.runsIn(b.channel.id)).map(message => message.mission?.launchedBy)).toEqual([owner, undefined])
+    } else {
+      expect([answer.status, answer.body.code]).toEqual([409, 'schedule-running'])
+      expect(await b.runsIn(b.channel.id)).toHaveLength(1)
+    }
+  })
+
+  it('the slot going on: 409', async () => {
+    const b = await handBench()
+    const { hold, release } = held()
+    b.engine.hold = hold
+    b.set(reunion(26, 8, 1))
+    await b.tasks.tick()
+    await until(() => b.engine.runs.length > 0)
+    expect((await b.run(owner)).body.code).toBe('schedule-running')
+    release()
+    await b.tasks.settled()
+  })
+
+  it('a paused task: a decider runs it, not its requester, and it stays paused; a failure by hand does not count', async () => {
+    const b = await handBench()
+    await b.service.changeSchedule(b.task.id, 'pause', owner)
+    expect((await b.run(operator)).body.code).toBe('not-allowed')
+    expect([(await b.row(owner))?.can.run, (await b.row(operator))?.can.run]).toEqual([true, false])
+    b.engine.answer = () => { throw new Error('the agent turn failed: boom') }
+    for (let n = 0; n < 4; n += 1) {
+      expect((await b.run(owner)).status).toBe(202)
+      await b.tasks.settled()
+    }
+    expect(await b.schedule(b.task.id)).toMatchObject({ state: 'paused', pausedBecause: 'owner', failures: 0 })
+  })
+
+  it('deleted meanwhile: 404, or nothing run nor published; its mark of a run gone', async () => {
+    const b = await handBench()
+    const real = b.service.confirmScheduleRun.bind(b.service)
+    b.service.confirmScheduleRun = async (id, byHand) => {
+      await b.service.changeSchedule(id, 'delete', owner)
+      return real(id, byHand)
+    }
+    expect((await b.run(owner)).status).toBe(202)
+    await b.tasks.settled()
+    expect(b.engine.runs).toHaveLength(0)
+    expect(await b.runsIn(b.channel.id)).toEqual([])
+    expect((await b.schedule(b.task.id))?.runningSince).toBeUndefined()
+    expect((await b.run(owner)).status).toBe(404)
+  })
+
+  it('refused and said: the ceiling, the agent gone, the requester gone', async () => {
+    const poor = await handBench()
+    await poor.service.updateAgent(poor.agent.id, { eurPerMonth: 0.3 }, owner, 'owner')
+    expect((await poor.run(owner)).body.code).toBe('ceiling-reached')
+    const left = await handBench()
+    left.setGrants([{ subject: owner, role: 'owner' }, { subject: operator, role: 'viewer' }])
+    expect((await left.run(owner)).body.code).toBe('requester-left')
+    const retired = await handBench()
+    await retired.service.retireAgent(retired.agent.id, owner)
+    expect((await retired.run(owner)).body.code).toBe('agent-retired')
+    for (const b of [poor, left, retired]) {
+      expect(b.engine.runs).toHaveLength(0)
+      expect((await b.schedule(b.task.id))?.runningSince).toBeUndefined()
+    }
+    // Refused by hand, nothing changes; a retired agent's task was paused by its retirement.
+    for (const b of [poor, left]) expect(await b.schedule(b.task.id)).toMatchObject({ state: 'active' })
+    expect(await retired.schedule(retired.task.id)).toMatchObject({ state: 'paused', pausedBecause: 'agent-retired' })
+  })
+})
+
 describe('the ceiling, with what is in flight', () => {
   it('a conversation\'s turn in flight and a run of the same agent never go over its ceiling together', async () => {
     const b = await bench({ eurPerMonth: 0.6 })
@@ -510,7 +657,10 @@ describe('what is served, and to whom', () => {
     const listed = (await get('owner', '/schedules')).body as { schedules: Record<string, unknown>[] }
     const served = listed.schedules.find(item => item.id === task.id) as Record<string, unknown>
     expect(served).toMatchObject({ lastStatus: 'done', lastRunAt: reunion(26, 8, 1).toISOString(), missed: 0, running: false })
-    expect(served.eurThisMonth).toBeGreaterThan(0)
+    // The route counts the real month (its clock is the wall's): the run is in its own month, priced.
+    const state = await b.service.snapshot()
+    expect(scheduleSpentThisMonth(state, task.id, reunion(26, 9, 0), ZONE)).toBeGreaterThan(0)
+    expect(served.eurThisMonth).toBe(scheduleSpentThisMonth(state, task.id, new Date(), ZONE))
     expect(served.lastSlotAt).toBeUndefined()
     expect(served.runningSince).toBeUndefined()
     await b.service.requestApproval({

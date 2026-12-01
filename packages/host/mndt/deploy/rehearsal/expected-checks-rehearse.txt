@@ -6,6 +6,7 @@ agent-turn
 automations-date-header
 briefing-in-lane
 briefing-private
+briefing-task
 briefing-without-facts
 channel
 complete

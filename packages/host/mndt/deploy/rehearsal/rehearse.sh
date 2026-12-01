@@ -283,12 +283,12 @@ echo "seed-team.sh exit $seeded"
 # installs): it runs, without them, and its prompt says so. Until 65956bcddc the
 # facts were required for every briefing, so each one failed on such an instance.
 if health 80; then
-  briefed=$(curl -s -m 240 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
-    http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
+  briefed=$(curl -s -m 240 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{"kind":"briefing","prompt":"Briefing du matin."}' \
+    http://127.0.0.1:18080/mndt-api/missions)
   last=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/missions | jq -c '[.missions[]? | select(.kind == "briefing")] | last | {status, error: (.error // "")}' 2>/dev/null)
   briefs=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
   noted=$(docker logs $project-fakellm 2>&1 | grep -c 'fake-llm no-facts-note' || true)
-  if [ "$briefed" = 200 ] && [ "$briefs" -ge 1 ] && [ "$noted" -ge 1 ] && ! echo "$last" | grep -q 'failed'; then
+  if [ "$briefed" = 201 ] && [ "$briefs" -ge 1 ] && [ "$noted" -ge 1 ] && ! echo "$last" | grep -q 'failed'; then
     echo "OK  briefing-without-facts  no facts server mounted: the owner's briefing ran ($briefed), $briefs brief(s), its prompt says the facts are not mounted"
   else
     echo "KO  briefing-without-facts  run $briefed, briefs $briefs, last briefing $last, note in a prompt $noted"

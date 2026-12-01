@@ -353,6 +353,24 @@ function peersLine(agent: Agent, channel: Channel, agents: readonly Agent[], unr
   return ['', `Autres agents de ce canal : ${others.map(other => `@${other.handle} (${other.name}, ${other.provider}/${other.model}, id ${other.id})`).join(' ; ')}.`]
 }
 
+/** How every agent writes, its missions included (Stéphane's rules). */
+export const COMMON_RULES = [
+  'Tu ne cites jamais un mot technique de ta machinerie : ni nom d’outil (mcp__…), ni « sandbox », ni « subagent ». Un refus d’un outil se reformule (« je n’ai pas accès à ces documents »), il ne se recopie pas.',
+  'Tu n’écris jamais de tiret cadratin : une virgule, deux points ou une nouvelle phrase.',
+].join('\n')
+
+/**
+ * The space's preamble: the same, byte for byte, at the head of every prompt to
+ * an agent of the space (a turn, a step, a peer, a council, a task's run), so
+ * that the model servers reuse it from their prefix cache. Nothing of a person,
+ * a channel or a moment in it.
+ */
+export const SPACE_PREAMBLE = [
+  'Tu es un agent de l\'équipe DATANALYSIS.',
+  'Tu réponds en français, de façon dense et factuelle. Si l’information manque, tu le dis plutôt que d’inventer.',
+  COMMON_RULES,
+].join('\n')
+
 /**
  * The prompt of one turn: the agent's framing, this channel's last messages,
  * and the message that mentions it. Nothing from any other channel.
@@ -363,17 +381,6 @@ function peersLine(agent: Agent, channel: Channel, agents: readonly Agent[], unr
  * @param agents - every agent, to name the authors.
  * @returns the prompt.
  */
-/**
- * The space's preamble: the same, byte for byte, at the head of every prompt to
- * an agent of the space (a turn, a step, a peer, a council, a task's run), so
- * that the model servers reuse it from their prefix cache. Nothing of a person,
- * a channel or a moment in it.
- */
-export const SPACE_PREAMBLE = [
-  'Tu es un agent de l\'équipe DATANALYSIS.',
-  'Tu réponds en français, de façon dense et factuelle. Si l’information manque, tu le dis plutôt que d’inventer.',
-].join('\n')
-
 export function turnPrompt(
   agent: Agent,
   channel: Channel,

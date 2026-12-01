@@ -392,6 +392,8 @@ interface PublishedMission {
    */
   readonly scheduled: boolean
   readonly failed: boolean
+  /** Who ran the task by hand (PR 3); absent on a run of its cadence. */
+  readonly launchedBy?: string
   /** The unreachable route it was played on the fallback of, and the model that played it (#182). */
   readonly fallbackFrom?: string
   readonly model?: string | undefined
@@ -419,6 +421,8 @@ export function publishedMissionOf(m: ChatMessage): PublishedMission | undefined
     failed: at('status') === 'failed',
     ...(typeof at('reasonKind') === 'string' ? { reasonKind: at('reasonKind') as string } : {}),
     ...(typeof eur === 'number' && Number.isFinite(eur) && eur >= 0 ? { eur } : {}),
+    ...(typeof at('launchedBy') === 'string' && at('kind') === 'scheduled' && /^[^\s@]{1,64}@[^\s@]{1,190}$/u.test(at('launchedBy') as string)
+      ? { launchedBy: at('launchedBy') as string } : {}),
     // Server names only (a technical format), as on a turn.
     ...(typeof at('fallbackFrom') === 'string' && routesLeft(at('fallbackFrom')).length === 1 ? { fallbackFrom: at('fallbackFrom') as string } : {}),
     ...(playedModel(at('model')) === undefined ? {} : { model: playedModel(at('model'))?.model }),
@@ -516,6 +520,11 @@ export function WebMessage(props: {
           {/* The title is the model's (its first heading): second-tier text, never the author's name. */}
           {published === undefined || published.title === '' ? undefined : (
             <span className="mw-message-time" data-testid="mission-title">{published.title}</span>
+          )}
+          {published?.launchedBy === undefined ? undefined : (
+            <span className="mw-message-time" data-testid="mission-launched-by">
+              {t('scheduleLaunchedBy', { name: shownName(published.launchedBy, props.names) })}
+            </span>
           )}
           {published?.eur === undefined ? undefined : <span className="mw-message-time" data-testid="mission-eur" title={published.model}>{euros(published.eur)}</span>}
           <span className="mw-message-time">{clock(m.createdAt)}</span>

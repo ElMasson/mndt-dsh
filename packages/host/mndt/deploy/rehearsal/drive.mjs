@@ -198,25 +198,37 @@ check('member-no-mission', memberMission.status === 404, `POST /missions by ${SE
 // An admin who is not the owner: neither a mission nor an automation run.
 const adminContext = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-email': ADMIN } })
 await (await adminContext.newPage()).goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
-const adminRun = await api('POST', '/automations/auto_briefing/run', {}, adminContext)
+const adminRun = await api('POST', '/automations/auto_approvals/run', {}, adminContext)
 const adminMission = await api('POST', '/missions', { kind: 'custom', prompt: 'sonde-outils-admin' }, adminContext)
-check('admin-no-mission', adminRun.status === 404 && adminMission.status === 404, `POST /automations/auto_briefing/run ${adminRun.status}, POST /missions ${adminMission.status} by ${ADMIN} (admin, not owner)`)
-// The scheduler's first pass on a team instance: auto_briefing, enabled by the
-// deployment and by no owner, is switched off with its reason; it ran nothing.
+check('admin-no-mission', adminRun.status === 404 && adminMission.status === 404, `POST /automations/auto_approvals/run ${adminRun.status}, POST /missions ${adminMission.status} by ${ADMIN} (admin, not owner)`)
+// The scheduler's first pass on a team instance: auto_briefing became the task of
+// @briefing in the owner's lane, paused (no owner had enabled the automation), and
+// left the registry; nothing ran. A mission from before this drive is not counted.
 const registry = (await api('GET', '/automations')).body.items ?? []
-const briefingItem = registry.find(item => item.id === 'auto_briefing')
+const briefingTasks = ((await api('GET', '/schedules')).body.schedules ?? []).filter(task => task.kind === 'briefing')
+const briefingTask = briefingTasks[0]
 const missionsBefore = ((await api('GET', '/missions')).body.missions ?? []).filter(mission => mission.kind === 'briefing' && mission.createdAt >= DRIVE_START).length
-// After an update from an installed instance, the owner may have run the old
-// briefing by hand (rehearse-update phase A2): its outcome is that run's
-// (« done »), and the automation stays switched off. Either way it must be off,
-// and nothing may have run during this drive.
-const allMissions = (await api('GET', '/missions')).body.missions ?? []
-const earlierRun = briefingItem?.lastMissionId !== undefined
-  && allMissions.some(mission => mission.id === briefingItem.lastMissionId && mission.createdAt < DRIVE_START)
-check('scheduler-first-pass', briefingItem?.enabled === false && (/owner/.test(briefingItem?.lastOutcome ?? '') || earlierRun) && missionsBefore === 0,
-  `auto_briefing enabled ${briefingItem?.enabled}, « ${briefingItem?.lastOutcome ?? '-'} »${earlierRun ? ' (a run before this drive)' : ''}, briefing missions before any run: ${missionsBefore}`)
+check('scheduler-first-pass', registry.length > 0 && !registry.some(item => item.id === 'auto_briefing') && briefingTasks.length === 1
+  && briefingTask?.state === 'paused' && briefingTask?.title === 'Briefing du matin' && briefingTask?.destination?.kind === 'lane' && missionsBefore === 0,
+`registry ${registry.map(item => item.id).join(' ')}; ${briefingTasks.length} briefing task(s), ${briefingTask?.state ?? '-'}, ${JSON.stringify(briefingTask?.cadence)}, ${briefingTask?.destination?.kind ?? '-'}; briefing missions before any run: ${missionsBefore}`)
+// Run by hand, paused and staying so: in its owner's lane, on the briefing's route;
+// a member neither sees it nor runs it.
+{
+  const memberRun = await api('POST', `/schedules/${briefingTask?.id}/run`, {}, viewer)
+  const launched = await api('POST', `/schedules/${briefingTask?.id}/run`, {}, owner, 60000)
+  const lane = ((await api('GET', '/channels')).body.channels ?? []).find(candidate => candidate.kind === 'solo')
+  let ran
+  for (let waited = 0; waited < 180_000 && ran === undefined; waited += 3000) {
+    ran = ((await api('GET', `/channels/${lane?.id}/messages`)).body.messages ?? []).find(m => m.mission?.id === launched.body.runId)
+    if (ran === undefined) await sleep(3000)
+  }
+  const after = ((await api('GET', '/schedules')).body.schedules ?? []).find(task => task.id === briefingTask?.id)
+  check('briefing-task', memberRun.status === 404 && launched.status === 202 && ran?.mission?.status === 'done' && ran?.mission?.launchedBy === OWNER
+    && ran?.mission?.model === 'scaleway-genapi/glm-5.3' && after?.state === 'paused',
+  `${SECOND} ${memberRun.status}, owner ${launched.status} ${launched.body.code ?? ''}; message ${ran?.mission?.status ?? 'none'} by ${ran?.mission?.launchedBy ?? '-'} on ${ran?.mission?.model ?? '-'}, ${ran?.mission?.reasonKind ?? ''}; task ${after?.state ?? '-'}`)
+}
 // A briefing the owner runs is theirs and private: neither a member nor the admin reads it.
-const briefing = await api('POST', '/automations/auto_briefing/run', {}, owner, 180000)
+const briefing = await api('POST', '/missions', { kind: 'briefing', prompt: 'Briefing du matin.' }, owner, 180000)
   .catch(error => ({ status: 0, body: { error: String(error).split('\n')[0] } }))
 const readsOf = async context => ({
   missions: ((await api('GET', '/missions', undefined, context)).body.missions ?? []).length,
@@ -225,7 +237,7 @@ const readsOf = async context => ({
 const ownerReads = await readsOf(owner)
 const viewerReads = await readsOf(viewer)
 const adminReads = await readsOf(adminContext)
-check('briefing-private', briefing.status === 200 && ownerReads.missions > 0 && viewerReads.missions + viewerReads.briefs + adminReads.missions + adminReads.briefs === 0,
+check('briefing-private', briefing.status === 201 && ownerReads.missions > 0 && viewerReads.missions + viewerReads.briefs + adminReads.missions + adminReads.briefs === 0,
   `run ${briefing.status} ${briefing.body.error ?? ''}; owner reads ${ownerReads.missions} mission(s) ${ownerReads.briefs} brief(s); ${SECOND} ${JSON.stringify(viewerReads)}; ${ADMIN} ${JSON.stringify(adminReads)}`)
 // The admin reads the journal, finds the owner's brief there, and tries to approve it.
 const ownerBriefs = (await api('GET', '/briefs')).body.briefs ?? []
@@ -620,32 +632,30 @@ check('restart-closes-council', councilBefore === '1' && councilAfter === '0' &&
 `count before ${councilBefore}, after ${councilAfter}, turn ${closedCouncil?.status}, council ${closedCouncil?.council?.state ?? '-'}, API back ${councilBack}`)
 // The scheduler starts an automation by itself (« dernière : 2026-11-15 », 26/11:
 // no check proved it; scheduler-first-pass only shows the switch-off at start).
-// The owner sets the briefing to the current minute of the instance's zone and
-// enables it; a pass (every 30 s) must start it (lastFiredDate today, lastFiredAt
-// after the check began: lastMissionId is written only once the run is over),
-// and the scheduler's last pass (schedulerAt) must be fresh. The briefing's time
-// and switch are put back as they were found, whatever happens.
+// The owner sets « Relance des approbations » to the current minute of the instance's
+// zone and enables it; a pass (every 30 s) must start it (lastFiredDate today,
+// lastFiredAt after the check began: lastMissionId is written only once the run is
+// over), and the scheduler's last pass (schedulerAt) must be fresh. It is put back
+// as it was found, whatever happens. (The briefing is a task: briefing-task.)
 {
   const began = Date.now()
   const listed = (await asOwner('GET', '/automations')).body
   const zone = listed.timeZone ?? 'UTC'
   const passAge = listed.schedulerAt === undefined ? Infinity : began - Date.parse(listed.schedulerAt)
-  const before = (listed.items ?? []).find(item => item.id === 'auto_briefing')
+  const before = (listed.items ?? []).find(item => item.id === 'auto_approvals')
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     .formatToParts(new Date(began)).map(part => [part.type, part.value]))
   const today = `${parts.year}-${parts.month}-${parts.day}`
   const startedHere = item => item?.lastFiredDate === today && Date.parse(item.lastFiredAt ?? '') >= began - 1000
   let after
   try {
-    await asOwner('POST', '/schedule', { at: `${parts.hour}:${parts.minute}` })
-    await asOwner('POST', '/automations/auto_briefing/toggle', { enabled: true })
+    await asOwner('POST', '/automations', { ...before, at: `${parts.hour}:${parts.minute}`, enabled: true })
     for (let waited = 0; waited < 100_000 && !startedHere(after); waited += 5000) {
       await sleep(5000)
-      after = ((await asOwner('GET', '/automations')).body.items ?? []).find(item => item.id === 'auto_briefing')
+      after = ((await asOwner('GET', '/automations')).body.items ?? []).find(item => item.id === 'auto_approvals')
     }
   } finally {
-    if (before?.at !== undefined) await asOwner('POST', '/schedule', { at: before.at })
-    await asOwner('POST', '/automations/auto_briefing/toggle', { enabled: before?.enabled === true })
+    if (before !== undefined) await asOwner('POST', '/automations', { ...before, enabled: before.enabled === true })
   }
   check('scheduler-fires', startedHere(after) && passAge < 120_000,
     `set to ${parts.hour}:${parts.minute} (${zone}): lastFiredDate ${after?.lastFiredDate ?? '-'}, lastFiredAt ${after?.lastFiredAt ?? '-'}, last pass ${Number.isFinite(passAge) ? `${Math.round(passAge / 1000)} s ago` : 'never served'}; put back to ${before?.at ?? '-'}, ${before?.enabled === true ? 'enabled' : 'suspended'}`)

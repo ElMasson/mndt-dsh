@@ -21,12 +21,14 @@ import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, R
 import { eurOf, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
-import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, scopeToolPolicy } from './tool-policy.ts'
+import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, readingPolicy, scopeToolPolicy } from './tool-policy.ts'
 import { ToolsReadiness } from './tools-ready.ts'
 import type { ToolsRegistryLike } from './tools-ready.ts'
 import type { PolicyHostLike, ToolPolicy } from './tool-policy.ts'
 import { clearOperatorWarning, warnOperator, warnOperatorOnce } from './operator-log.ts'
 import { withoutThought } from './thought-text.ts'
+import { NO_FACTS_NOTE } from './prompt-notes.ts'
+import { COMMON_RULES } from './core/index.ts'
 import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 
@@ -102,8 +104,7 @@ export function missionRequiredServers(mission: Pick<Mission, 'kind'>, factsConf
   return [...ALWAYS_SERVERS, ...(mission.kind === 'briefing' && factsConfigured ? ['workbench_facts'] : [])]
 }
 
-/** The note a briefing's prompt carries when the space mounts no facts server. */
-export const NO_FACTS_NOTE = 'Outils indisponibles pour cette mission : workbench_facts (non monté sur cet espace). Ne prétends pas les avoir consultés.'
+export { NO_FACTS_NOTE } from './prompt-notes.ts'
 
 /**
  * What a first message reads beyond its prompt, the system and the tools'
@@ -130,6 +131,7 @@ export function defaultFrame(mission: Mission): string {
   return [
     'Tu travailles pour Duke Analytics. Tu réponds en français, en markdown, de façon dense et factuelle.',
     'Chaque affirmation doit pouvoir être rattachée à une source que tu cites à la fin, sous "Sources".',
+    COMMON_RULES,
     'Tu n’envoies jamais de courriel, ne publies rien et ne dépenses rien : tu prépares, un humain décide.',
     goals[mission.kind] ?? goals.custom,
     '',
@@ -525,7 +527,9 @@ export class DshTurnRunner implements TurnEngine {
     // A worker of « en parallèle puis synthèse » keeps its connectors, not the approvals.
     const policy = input.tools === 'none'
       ? NO_TOOLS_POLICY
-      : input.tools === 'no-cards' ? noCardsPolicy(input.servers) : channelPolicy(input.servers)
+      : input.tools === 'no-cards'
+        ? noCardsPolicy(input.servers)
+        : input.read === undefined ? channelPolicy(input.servers) : readingPolicy(input.read)
     assertInProcessChildren(this.#ctx, engine)
     const { created, unscope } = await createUnderPolicy(this.#ctx, policy, input.turnId, () => this.#ctx.agents.create({
       sessionId: input.turnId as never,

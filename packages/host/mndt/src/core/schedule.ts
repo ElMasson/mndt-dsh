@@ -43,6 +43,12 @@ export interface Schedule extends ScheduleProposal {
   readonly approvedAt: string
   /** The card it was approved from. */
   readonly approvalId: string
+  /**
+   * The space's briefing: set by the host (its migration, a new installation),
+   * never by a card. It is played on the « briefing » role's route and reads the
+   * mounted connectors by their reading tools only.
+   */
+  readonly kind?: 'briefing'
   readonly lastRunAt?: string
   readonly lastEur?: number
   /**
@@ -67,7 +73,7 @@ export interface Schedule extends ScheduleProposal {
 }
 
 /** The codes of a refused proposal or gesture, the screen's to translate. */
-export type ScheduleRefusalCode = 'schedule-invalid' | 'cadence-too-frequent' | 'destination-not-yours' | 'not-allowed'
+export type ScheduleRefusalCode = 'schedule-invalid' | 'cadence-too-frequent' | 'destination-not-yours' | 'not-allowed' | 'briefing-is-kept'
 
 /** A refusal of a proposal or a gesture on a task: the host's words, with a code. */
 export class ScheduleRefusal extends Refusal {

@@ -54,7 +54,7 @@ async function seed(env: Record<string, string>): Promise<string> {
 const agentsJson = readFileSync(join(deploy, 'tenant', 'agents.json'), 'utf8')
 
 describe('seeding a tenant', { timeout: 30_000 }, () => {
-  it('declares the three lot 1 agents through the API, once, each on its own model', async () => {
+  it('declares the agents of a tenant through the API, once, each on its own model', async () => {
     const { url, service } = await realApi()
     const env = { MNDT_API_URL: url, MNDT_OWNER: owner, AGENTS_JSON: agentsJson, VLLM_QWEN_MODEL: 'qwen3.5-35b-a3b' }
     await seed(env)
@@ -63,11 +63,12 @@ describe('seeding a tenant', { timeout: 30_000 }, () => {
       ['assistant', 'scaleway-genapi/deepseek-v4.1-flash', 5],
       ['analyste', 'scaleway-genapi/glm-5.3', 5],
       ['qwen', 'vllm-qwen/qwen3.5-35b-a3b', 5],
+      ['briefing', 'scaleway-genapi/glm-5.3', 5],
     ])
     expect(agents.every(a => a.createdBy === owner)).toBe(true)
     const again = await seed(env)
     expect(again).toContain('already declared')
-    expect(await service.listAgents()).toHaveLength(3)
+    expect(await service.listAgents()).toHaveLength(4)
   })
 
   it('declares each agent with the connectors mounted now, and says which wait', async () => {
@@ -84,7 +85,7 @@ describe('seeding a tenant', { timeout: 30_000 }, () => {
     const { url, service } = await realApi()
     const printed = await seed({ MNDT_API_URL: url, MNDT_OWNER: owner, AGENTS_JSON: agentsJson, VLLM_QWEN_MODEL: '' })
     expect(printed).toContain('@qwen: skipped')
-    expect((await service.listAgents()).map(a => a.handle)).toEqual(['assistant', 'analyste'])
+    expect((await service.listAgents()).map(a => a.handle)).toEqual(['assistant', 'analyste', 'briefing'])
   })
 
   it('sets one agent ceiling as the owner, for step R-12, without touching the check', async () => {

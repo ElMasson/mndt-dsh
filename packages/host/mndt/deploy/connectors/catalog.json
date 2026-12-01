@@ -16,6 +16,11 @@
       "mail_search",
       "calendar_upcoming"
     ],
+    "read": [
+      "mail_recent",
+      "mail_search",
+      "calendar_upcoming"
+    ],
     "deny": [],
     "readPaths": [
       "/state/actor"
@@ -32,6 +37,10 @@
       "MCP_REMOTE_CONFIG_DIR": "/state/mcp-auth"
     },
     "allow": [
+      "list_*",
+      "get_*"
+    ],
+    "read": [
       "list_*",
       "get_*"
     ],
@@ -61,6 +70,11 @@
       "search_*",
       "list_*"
     ],
+    "read": [
+      "get_*",
+      "search_*",
+      "list_*"
+    ],
     "deny": [
       "dolibarr_raw_api"
     ],
@@ -80,6 +94,11 @@
       "PYTHONPATH": "/opt/mndt-tools/swing/src:/opt/mndt-tools/swing/site"
     },
     "allow": [
+      "list_*",
+      "get_*",
+      "search_*"
+    ],
+    "read": [
       "list_*",
       "get_*",
       "search_*"
