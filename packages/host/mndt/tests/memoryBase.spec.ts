@@ -6,6 +6,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { MemoryBase } from '../src/memory/base.ts'
+import { migrateNotes } from '../src/memory/migrate-notes.ts'
+import type { MemoryNote } from '../src/core/index.ts'
 import type { MemoryDraft, MemoryReader, MemoryRefusal, MemoryRole } from '../src/memory/base.ts'
 import { memoryBaseUnavailable, startMemoryBase } from './support/memory-db.ts'
 import type { TestMemoryBase } from './support/memory-db.ts'
@@ -128,5 +130,39 @@ describe.skipIf(unavailable !== undefined)('the memory base holds the scopes', {
     expect(await ids({ actor: A, role: 'owner', domains: ['finance'] })).not.toContain('c_fin')
     const kept = await base.as(owner, async client => (await client.query('SELECT * FROM erasure')).rows)
     expect(kept).toEqual([{ note_id: 'c_fin', erased_by: A, erased_at: expect.any(Date) }])
+  })
+})
+
+describe.skipIf(unavailable !== undefined)('the notes of state.json, copied once', { timeout: 120_000 }, () => {
+  let db: TestMemoryBase
+  let base: MemoryBase
+  beforeAll(async () => {
+    db = await startMemoryBase()
+    base = new MemoryBase({ host: db.host, ownerPassword: db.ownerPassword, appPassword: db.appPassword })
+    await base.migrate()
+  }, 120_000)
+  afterAll(async () => {
+    await base?.close()
+    db?.stop()
+  })
+  const at = '2026-11-20T08:00:00.000Z'
+  const NOTES: MemoryNote[] = [
+    { id: 'mem_team', scope: 'team', kind: 'decision', text: 'On facture au mois.', createdBy: 'Alice@datanalysis.re', createdAt: at },
+    { id: 'mem_user', scope: 'user', kind: 'preference', text: 'Je préfère le matin.', createdBy: B, createdAt: at },
+    { id: 'mem_mission', scope: 'mission', kind: 'fact', text: 'Le client a payé.', createdBy: A, createdAt: at },
+  ]
+
+  it('team to company (read by every member), user and mission to their author\'s person; the same ids, the same dates; a rerun doubles nothing', async () => {
+    expect(await migrateNotes(base, NOTES, 'datanalysis')).toEqual({ copied: 3, kept: 0 })
+    expect(await migrateNotes(base, NOTES, 'datanalysis')).toEqual({ copied: 0, kept: 3 })
+    const read = async (reader: MemoryReader) => (await base.notes(reader)).map(note => [note.id, note.scope.kind, note.createdAt])
+    expect(await read({ actor: 'x@datanalysis.re', role: 'viewer' })).toEqual([['mem_team', 'company', at]])
+    expect(await read({ actor: B })).toEqual([['mem_user', 'person', at]])
+    expect(await read({ actor: A })).toEqual([['mem_mission', 'person', at]])
+  })
+
+  it('a note the base does not account for stops the memory, said with its count', async () => {
+    const broken: MemoryNote = { id: 'mem broken', scope: 'user', kind: 'fact', text: 'x', createdBy: A, createdAt: at }
+    await expect(migrateNotes(base, [...NOTES, broken], 'datanalysis')).rejects.toThrow()
   })
 })
