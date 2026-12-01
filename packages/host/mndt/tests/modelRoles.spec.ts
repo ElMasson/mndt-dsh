@@ -36,6 +36,14 @@ describe('the space\'s models by role (roles.json)', () => {
     }
   })
 
+  it('the council\'s framing (cf) and its synthesis (cs) both on the jugement route, whatever agent plays them (role-routes in the rehearsal sees only the framing: its councils decide by vote)', () => {
+    const { policy } = policyOf(defaultPolicy)
+    for (const suffix of ['cf', 'cs']) {
+      expect([suffix, resolveModel(policy, stepRole(suffix), assistant)])
+        .toEqual([suffix, { provider: 'scaleway-genapi', model: 'glm-5.3', route: 'jugement' }])
+    }
+  })
+
   it('no file, no policy: every role keeps its agent\'s model, as before', () => {
     const read = parseModelRoles(undefined, env, prices)
     expect(read).toEqual({ ok: true, policy: NO_MODEL_ROLES })
