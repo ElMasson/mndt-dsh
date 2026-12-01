@@ -281,6 +281,15 @@ export interface ChatFace {
    * The notes this reader may read in a scope (`GET /memory`, tenth jump), as served: read note by
    * note by the page. Optional: the team page only.
    */
+  /** Erase a note for good (`DELETE /memory/:id`, owner). */
+  eraseMemory?(id: string): Promise<void>
+  /** The space's domains and who has which (tenth jump, owner), as served: read by domains.tsx. */
+  domains?(): Promise<unknown>
+  addDomain?(id: string): Promise<void>
+  domainImpact?(id: string): Promise<unknown>
+  removeDomain?(id: string): Promise<void>
+  memberDomains?(): Promise<unknown>
+  setMemberDomains?(subject: string, change: { readonly domains: readonly string[]; readonly version: number }): Promise<void>
   memory?(query: {
     readonly scope: MemoryScope
     readonly channelId?: string

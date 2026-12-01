@@ -6,6 +6,7 @@
  * A channel is a perimeter of responsibility (the team, one mandate, the system),
  * every post is typed, and the approval card is the only place a decision is made.
  */
+import { DomainsScreen, catalogueOf } from './domains.tsx'
 import { MemoryScreen } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
@@ -184,7 +185,7 @@ export interface TeamFrame {
 }
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
-type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings'
+type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains'
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
@@ -541,6 +542,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
+  // The tile shows only where the core serves the domains (tenth jump).
+  const [domainsOn, setDomainsOn] = useState(false)
+  useEffect(() => {
+    if (chat?.domains === undefined || team?.owner !== true || view !== 'settings') return
+    void chat.domains().then((raw) => { setDomainsOn(catalogueOf(raw) !== undefined) }, () => { setDomainsOn(false) })
+  }, [chat, team?.owner, view])
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true
@@ -2020,6 +2027,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               t={tc}
             />
           )}
+          {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
+            <DomainsScreen face={chat} names={team.names} t={tc} />
+          )}
           {view !== 'settings' ? undefined : (
             <section className="mw-screen" data-testid="team-settings">
               <h1 className="mw-title">{t('shell.settings')}</h1>
@@ -2035,6 +2045,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     <button type="button" className="mw-tile mw-tile-link" onClick={() => { setView('admin') }}>
                       <span className="mw-tile-title"><Icon name="UserCog" className="mw-slate" />{t('ui.administration')}</span>
                       <span className="mw-tile-text">{t('shell.settings-admin')}</span>
+                    </button>
+                  </li>
+                )}
+                {team.owner !== true || !domainsOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-domains" onClick={() => { setView('domains') }}>
+                      <span className="mw-tile-title"><Icon name="Lock" className="mw-slate" />{tc('domainsTitle')}</span>
+                      <span className="mw-tile-text">{tc('domainsTile')}</span>
                     </button>
                   </li>
                 )}

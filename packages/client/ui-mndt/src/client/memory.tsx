@@ -29,11 +29,14 @@ export interface MemoryNote {
   readonly audience?: Audience
   readonly source?: { readonly kind: string; readonly at?: string }
   readonly replaces: boolean
+  /** This reader may erase it for good (the owner), as the core says. */
+  readonly canErase: boolean
 }
 
 const SCOPES: readonly MemoryScope[] = ['person', 'group', 'company', 'agent']
 const KINDS = ['fact', 'decision', 'preference'] as const
-const DOMAIN = /^[a-z0-9][a-z0-9-]{0,31}$/u
+/** A domain's name, as the core holds it. */
+export const DOMAIN = /^[a-z0-9][a-z0-9-]{0,31}$/u
 
 /** @param value - anything. @returns it when it is an object. */
 function recordOf(value: unknown): Record<string, unknown> | undefined {
@@ -81,6 +84,7 @@ export function noteOf(raw: unknown): MemoryNote | undefined {
     id, scope, text, createdBy, createdAt,
     kind: KINDS.find(k => k === n.kind),
     replaces: textOf(n.supersedes) !== undefined,
+    canErase: n.canErase === true,
     ...(audience === undefined ? {} : { audience }),
     ...(sourceKind === undefined ? {} : {
       source: { kind: sourceKind, ...(sourceAt === undefined || Number.isNaN(Date.parse(sourceAt)) ? {} : { at: sourceAt }) },
@@ -204,18 +208,68 @@ export function MemoryProposalSheet(props: {
   )
 }
 
+/** Erase a note for good: folded, then confirmed in place. No undo, and none promised. */
+function EraseNote(props: {
+  readonly erase: () => Promise<void>
+  readonly days: number | undefined
+  readonly onErased: () => void
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { t } = props
+  const [step, setStep] = useState<'closed' | 'open' | 'confirm'>('closed')
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState(false)
+  const inFlight = useRef(false)
+  const erase = async (): Promise<void> => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    setRefused(false)
+    try {
+      await props.erase()
+      props.onErased()
+    } catch {
+      setRefused(true)
+    }
+    inFlight.current = false
+    setBusy(false)
+  }
+  if (step === 'closed') {
+    return <button type="button" className="mw-text-button" aria-label={t('memoryMore')} onClick={() => { setStep('open') }}>…</button>
+  }
+  if (step === 'open') {
+    return (
+      <div className="mw-ctx-actions">
+        <button type="button" className="mw-text-button" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
+        <button type="button" className="mw-text-button" onClick={() => { setStep('closed') }}>{t('cancel')}</button>
+      </div>
+    )
+  }
+  return (
+    <div data-testid="memory-erase-confirm">
+      <p className="mw-ctx-small">
+        {t('memoryEraseAsk')}
+        {' '}{props.days === undefined ? t('memoryEraseBackups') : t(props.days === 1 ? 'memoryEraseDay' : 'memoryEraseDays', { n: props.days })}
+      </p>
+      {refused ? <p className="mw-ctx-error" role="alert">{t('memoryEraseRefused')}</p> : undefined}
+      <div className="mw-ctx-actions">
+        <button type="button" className="mw-text-button" data-tone="danger" disabled={busy} onClick={() => { void erase() }}>{t('memoryErase')}</button>
+        <button type="button" className="mw-text-button" disabled={busy} onClick={() => { setStep('closed') }}>{t('cancel')}</button>
+      </div>
+    </div>
+  )
+}
+
 const TABS: readonly { readonly scope: MemoryScope; readonly icon: IconName }[] = [
   { scope: 'person', icon: 'Lock' }, { scope: 'group', icon: 'Hash' }, { scope: 'company', icon: 'Building2' }, { scope: 'agent', icon: 'Bot' },
 ]
 
 /** The memory place: four tabs, a search; `fallback` where the core serves no memory yet. */
 export function MemoryScreen(props: {
-  readonly face: Pick<ChatFace, 'memory'>
+  readonly face: Pick<ChatFace, 'memory' | 'eraseMemory'>
   readonly channels: readonly ChatChannel[]
   readonly agents: readonly ChatAgent[]
   readonly names?: Readonly<Record<string, string>> | undefined
-  /** Gestures of a note, when the reader has any. */
-  readonly gestures?: ((note: MemoryNote, reload: () => void) => ReactNode) | undefined
   readonly title: string
   readonly fallback: ReactNode
   readonly t: ChatTranslate
@@ -226,6 +280,13 @@ export function MemoryScreen(props: {
   const [q, setQ] = useState('')
   const [notes, setNotes] = useState<readonly MemoryNote[] | undefined>(undefined)
   const [state, setState] = useState<'ok' | 'failed' | 'absent'>('ok')
+  const [days, setDays] = useState<number | undefined>(undefined)
+  const [erased, setErased] = useState(false)
+  useEffect(() => {
+    if (!erased) return
+    const timer = setTimeout(() => { setErased(false) }, 5000)
+    return () => { clearTimeout(timer) }
+  }, [erased])
   const asked = useRef(0)
   const load = useCallback(async (): Promise<void> => {
     if (face.memory === undefined) return
@@ -238,6 +299,8 @@ export function MemoryScreen(props: {
       const rows: unknown = raw?.notes
       if (!Array.isArray(rows)) throw new Error('unreadable memory')
       setNotes(rows.map(noteOf).filter((n): n is MemoryNote => n !== undefined && n.scope.kind === scope))
+      const kept: unknown = raw?.eraseRetentionDays
+      setDays(typeof kept === 'number' && Number.isInteger(kept) && kept > 0 ? kept : undefined)
       setState('ok')
     } catch (failure) {
       if (mine !== asked.current) return
@@ -291,6 +354,7 @@ export function MemoryScreen(props: {
         onChange={(event) => { setTyped(event.target.value) }}
       />
       <div role="tabpanel" aria-label={t(`memoryTab_${scope}`)} className="mw-memory-column">
+        {erased ? <p className="mw-ctx-small" role="status" data-testid="memory-erased">{t('memoryErased')}</p> : undefined}
         {state === 'failed' ? <p className="mw-empty" role="alert">{t('memoryUnreadable')}</p> : undefined}
         {state === 'ok' && notes === undefined ? <p className="mw-empty">{t('memoryLoading')}</p> : undefined}
         {notes?.length === 0 ? <p className="mw-memory-none">{t(q === '' ? 'memoryNone' : 'memoryNoneFound')}</p> : undefined}
@@ -299,7 +363,19 @@ export function MemoryScreen(props: {
             {place === undefined ? undefined : <h2 className="mw-memory-title">{place}</h2>}
             {rows.map(note => (
               <MemoryCard key={note.id} note={note} names={props.names} t={t}>
-                {props.gestures?.(note, () => { void load() })}
+                {!note.canErase || face.eraseMemory === undefined ? undefined : (
+                  <EraseNote
+                    erase={() => face.eraseMemory?.(note.id) ?? Promise.resolve()}
+                    days={days}
+                    onErased={() => {
+                      setErased(true)
+                      // Gone at once here too; the list read again confirms it.
+                      setNotes(held => held?.filter(n => n.id !== note.id))
+                      void load()
+                    }}
+                    t={t}
+                  />
+                )}
               </MemoryCard>
             ))}
           </section>
