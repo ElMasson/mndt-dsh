@@ -296,6 +296,11 @@ export function MemoryScreen(props: {
       const raw = recordOf(await face.memory({ scope, ...(q === '' ? {} : { q }) }))
       // An older answer never replaces the tab shown now.
       if (mine !== asked.current) return
+      // A host without the memory base serves the former shape alone (`memories`): the former view.
+      if (raw !== undefined && !('notes' in raw) && Array.isArray(raw.memories)) {
+        setState('absent')
+        return
+      }
       const rows: unknown = raw?.notes
       if (!Array.isArray(rows)) throw new Error('unreadable memory')
       setNotes(rows.map(noteOf).filter((n): n is MemoryNote => n !== undefined && n.scope.kind === scope))
