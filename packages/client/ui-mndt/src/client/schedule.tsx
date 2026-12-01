@@ -240,9 +240,11 @@ export function scheduleRowOf(raw: unknown): ScheduleRow | undefined {
 }
 
 type RefusalKey = 'scheduleNotAllowed' | 'scheduleAlreadyRunning' | 'scheduleCeiling' | 'scheduleNoAgent' | 'scheduleNoRequester'
+  | 'scheduleAgentBusy' | 'endRoute' | 'scheduleBriefingKept'
 const REFUSALS: ReadonlyMap<string, RefusalKey> = new Map<string, RefusalKey>([
   ['not-allowed', 'scheduleNotAllowed'], ['schedule-running', 'scheduleAlreadyRunning'], ['ceiling-reached', 'scheduleCeiling'],
   ['agent-retired', 'scheduleNoAgent'], ['agent-left', 'scheduleNoAgent'], ['requester-left', 'scheduleNoRequester'],
+  ['agent-busy', 'scheduleAgentBusy'], ['route-unreachable', 'endRoute'], ['briefing-is-kept', 'scheduleBriefingKept'],
 ])
 
 /** How often the tasks are read again while one runs, in milliseconds. */

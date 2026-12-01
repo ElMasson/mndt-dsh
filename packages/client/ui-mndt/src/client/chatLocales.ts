@@ -569,6 +569,8 @@ export const chatEn = {
   scheduleNoRequester: 'Whoever asked for it no longer has access.',
   scheduleLaunchedBy: 'run by {name}',
   scheduleMyLane: 'my lane',
+  scheduleAgentBusy: 'Its agent is busy with another task: try again in a moment.',
+  scheduleBriefingKept: 'The morning briefing can be paused, not deleted.',
 } as const
 
 /** One copy key. */
@@ -1138,6 +1140,8 @@ export const chatFr: Record<ChatKey, string> = {
   scheduleNoRequester: 'Son demandeur n\'y a plus accès.',
   scheduleLaunchedBy: 'lancée par {name}',
   scheduleMyLane: 'ma lane',
+  scheduleAgentBusy: 'Son agent est occupé par une autre tâche : réessayez dans un instant.',
+  scheduleBriefingKept: 'Le briefing du matin se suspend, il ne se supprime pas.',
 }
 
 /** The same slot, mirrored: the registry requires zh. */

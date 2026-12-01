@@ -68,6 +68,8 @@ describe('run a task now', () => {
       ['requester-left', 409, 'Son demandeur n\'y a plus accès.'], ['not-allowed', 403, 'Vous ne pouvez pas faire cela sur cette tâche.'],
       ['constructor', 409, 'Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.'],
       [undefined, 404, 'Cette tâche n\'existe plus.'],
+      ['agent-busy', 409, 'Son agent est occupé par une autre tâche : réessayez dans un instant.'],
+      ['route-unreachable', 409, 'la route du modèle ne répond pas'],
     ] as const) {
       await draw({ schedules: async () => [task()], runSchedule: async () => { throw new ChatRefusal('sk-live 10.0.0.4', status, code) } })
       click()
@@ -158,5 +160,20 @@ describe('Tâches planifiées, every task the reader may read', () => {
   it('the double serves them all without a filter', async () => {
     const chat = createMockChat({ you, agents: [], channels: [], schedules: [task(), task({ id: 'sch_2', agentId: 'agt_2' })] }, () => Date.parse(at))
     expect(await chat.schedules({})).toHaveLength(2)
+  })
+})
+
+describe('the morning briefing\'s task', () => {
+  it('paused, never deleted: the screen follows can.delete; a refusal is said in fixed words', async () => {
+    const briefing = task({ kind: 'briefing', can: { pause: true, resume: false, delete: false, run: true } })
+    await draw(faceOf(briefing))
+    expect(screen.getByRole('button', { name: 'Mettre en pause' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Supprimer' })).toBeNull()
+    const deleteSchedule = async (): Promise<void> => { throw new ChatRefusal('raw', 409, 'briefing-is-kept') }
+    await draw({ schedules: async () => [task({ kind: 'briefing', can: { delete: true } })], deleteSchedule })
+    fireEvent.click(screen.getByRole('button', { name: 'Supprimer' }))
+    const confirm = screen.getAllByRole('button').find(b => b.textContent !== 'Annuler' && b.getAttribute('data-tone') === 'danger')
+    if (confirm !== undefined) fireEvent.click(confirm)
+    expect((await screen.findByRole('alert')).textContent).toBe('Le briefing du matin se suspend, il ne se supprime pas.')
   })
 })
