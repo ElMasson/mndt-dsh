@@ -143,8 +143,8 @@ export function createHttpChat(
     stopMachine: async () => (await post<{ machine?: unknown }>('/me/machine/stop', {})).machine,
     machineMembers: async () => get<unknown>('/machines/members'),
     schedules: async (query) => {
-      const at = 'channelId' in query ? `channelId=${id(query.channelId)}` : `agentId=${id(query.agentId)}`
-      const body = await get<{ schedules?: unknown }>(`/schedules?${at}`)
+      const at = 'channelId' in query ? `?channelId=${id(query.channelId)}` : 'agentId' in query ? `?agentId=${id(query.agentId)}` : ''
+      const body = await get<{ schedules?: unknown }>(`/schedules${at}`)
       const rows: unknown = body.schedules
       return Array.isArray(rows) ? rows.map((row: unknown) => row) : []
     },

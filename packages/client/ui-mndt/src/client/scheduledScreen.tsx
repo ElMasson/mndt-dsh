@@ -12,7 +12,7 @@ import type { ChatTranslate } from './chatLocales.ts'
 import type { AutomationRow, MissionRow, MndtFace } from './face.ts'
 import { when } from './format.ts'
 import { ScheduleList, cadenceWords, runTime } from './schedule.tsx'
-import type { ScheduleFace, ScheduleRow } from './schedule.tsx'
+import type { Destination, ScheduleFace, ScheduleRow } from './schedule.tsx'
 
 const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/u
 
@@ -64,12 +64,22 @@ export function ScheduledScreen(props: {
   /** Read the page state again after a mission gesture. */
   readonly onMissionsChanged?: (() => void) | undefined
   readonly onLane: () => void
-  /** The tasks of the owner's lane (the migrated briefing among them), when the page knows it. */
-  readonly tasks?: { readonly face: ScheduleFace; readonly channelId: string; readonly agents: readonly ChatAgent[] } | undefined
+  /**
+   * Every task the reader may read (`GET /schedules` without a filter: the core filters by reader), each
+   * with where it publishes; the migrated briefing among them.
+   */
+  readonly tasks?: {
+    readonly face: ScheduleFace
+    readonly agents: readonly ChatAgent[]
+    readonly where: (destination: Destination) => string
+  } | undefined
+  /** The owner's automations and « Derniers passages »: the owner's alone (shown unless false). */
+  readonly automations?: boolean | undefined
   readonly title: string
   readonly t: ChatTranslate
 }): ReactNode {
   const { api, t } = props
+  const owner = props.automations !== false
   const [tasks, setTasks] = useState<readonly ScheduleRow[]>([])
   const [rows, setRows] = useState<readonly AutomationRow[] | undefined>(undefined)
   const [zone, setZone] = useState<string | undefined>(undefined)
@@ -84,6 +94,7 @@ export function ScheduledScreen(props: {
   // One gesture at a time: a second click before the first answer does nothing (a ref, set at once).
   const inFlight = useRef(false)
   const load = useCallback(async (): Promise<void> => {
+    if (!owner) return
     try {
       const answer = await api.automations()
       setRows(answer.items)
@@ -99,7 +110,7 @@ export function ScheduledScreen(props: {
       // Not the thrown text: a fixed sentence (an owner-only 404 or a network error alike).
       setFailed(true)
     }
-  }, [api])
+  }, [api, owner])
   useEffect(() => { void load() }, [load])
   /** @param row - the line. @param gesture - what to do. Runs it alone, and always frees the line. */
   const once = async (row: AutomationRow, gesture: () => Promise<void>): Promise<void> => {
@@ -164,8 +175,8 @@ export function ScheduledScreen(props: {
           {t('scheduledSchedulerStopped', { at: runTime(schedulerAt, zone) })}
         </p>
       )}
-      {rows === undefined && !failed ? <p className="mw-empty">{t('scheduledLoading')}</p> : undefined}
-      {shown !== undefined && shown.length === 0 && tasks.length === 0 ? <div className="mw-empty-state"><p>{t('scheduledNone')}</p></div> : undefined}
+      {owner && rows === undefined && !failed ? <p className="mw-empty">{t('scheduledLoading')}</p> : undefined}
+      {(shown?.length ?? 0) === 0 && tasks.length === 0 && (rows !== undefined || !owner) ? <div className="mw-empty-state"><p>{t('scheduledNone')}</p></div> : undefined}
       {shown === undefined || shown.length === 0 ? undefined : (
         <div className="mw-card">
           {shown.map(row => (
@@ -229,13 +240,14 @@ export function ScheduledScreen(props: {
       {props.tasks === undefined ? undefined : (
         <ScheduleList
           face={props.tasks.face}
-          query={{ channelId: props.tasks.channelId }}
+          query={{}}
+          where={props.tasks.where}
           agents={props.tasks.agents}
           onRows={setTasks}
           t={t}
         />
       )}
-      {props.missions === undefined || props.missions.length === 0 ? undefined : (
+      {!owner || props.missions === undefined || props.missions.length === 0 ? undefined : (
         <RecentRuns missions={props.missions} api={api} onChanged={props.onMissionsChanged} t={t} />
       )}
     </section>

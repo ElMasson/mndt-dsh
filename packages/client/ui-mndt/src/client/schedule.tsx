@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
-import type { ChatAgent, ChatFace } from './chat.ts'
+import type { ChatAgent, ChatFace, ScheduleQuery } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { euros, pageLanguage } from './format.ts'
 import { renderBrief } from './markdown.tsx'
@@ -190,6 +190,8 @@ export interface ScheduleRow {
   readonly eurPerMonthMax?: number
   readonly missed: number
   readonly can: { readonly pause: boolean; readonly resume: boolean; readonly delete: boolean; readonly run: boolean }
+  /** Where its result is published. */
+  readonly destination?: Destination
   /** The migrated morning briefing (PR 3). */
   readonly briefing: boolean
 }
@@ -233,6 +235,7 @@ export function scheduleRowOf(raw: unknown): ScheduleRow | undefined {
     running: r.running === true,
     can: { pause: can.pause === true, resume: can.resume === true, delete: can.delete === true, run: can.run === true },
     briefing: r.kind === 'briefing',
+    ...(destinationOf(r.destination) === undefined ? {} : { destination: destinationOf(r.destination) as Destination }),
   }
 }
 
@@ -267,7 +270,9 @@ export type ScheduleFace = Pick<ChatFace, 'schedules' | 'pauseSchedule' | 'resum
  */
 export function ScheduleList(props: {
   readonly face: ScheduleFace
-  readonly query: { readonly channelId: string } | { readonly agentId: string }
+  readonly query: ScheduleQuery
+  /** Where a task publishes, in words: shown when the list holds tasks of several places. */
+  readonly where?: ((destination: Destination) => string) | undefined
   readonly agents: readonly ChatAgent[]
   /** The tasks read, for a screen that shows something else beside them. */
   readonly onRows?: ((rows: readonly ScheduleRow[]) => void) | undefined
@@ -281,7 +286,7 @@ export function ScheduleList(props: {
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [confirming, setConfirming] = useState<string | undefined>(undefined)
-  const key = 'channelId' in props.query ? `c:${props.query.channelId}` : `a:${props.query.agentId}`
+  const key = 'channelId' in props.query ? `c:${props.query.channelId}` : 'agentId' in props.query ? `a:${props.query.agentId}` : 'all'
   const load = useCallback(async (): Promise<void> => {
     if (face.schedules === undefined) return
     try {
@@ -339,6 +344,7 @@ export function ScheduleList(props: {
               <span className="mw-ctx-strong">{r.title}</span>
               {r.cadence === undefined ? '' : ` · ${cadenceWords(r.cadence, t)}`}
               {agent === undefined ? '' : ` · @${agent.handle}`}
+              {props.where === undefined || r.destination === undefined ? '' : ` · ${t('scheduleWhere')} ${props.where(r.destination)}`}
               <span className="mw-chip" data-testid="schedule-state">{t(r.state === 'active' ? 'scheduleActive' : 'schedulePaused')}</span>
               {r.running ? <span className="mw-chip mw-chip-strong" data-testid="schedule-running">{t('scheduleRunning')}</span> : undefined}
             </p>

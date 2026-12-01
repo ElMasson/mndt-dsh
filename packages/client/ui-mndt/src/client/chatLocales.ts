@@ -568,6 +568,7 @@ export const chatEn = {
   scheduleNoAgent: 'Its agent is no longer there.',
   scheduleNoRequester: 'Whoever asked for it no longer has access.',
   scheduleLaunchedBy: 'run by {name}',
+  scheduleMyLane: 'my lane',
 } as const
 
 /** One copy key. */
@@ -1136,6 +1137,7 @@ export const chatFr: Record<ChatKey, string> = {
   scheduleNoAgent: 'Son agent n\'est plus là.',
   scheduleNoRequester: 'Son demandeur n\'y a plus accès.',
   scheduleLaunchedBy: 'lancée par {name}',
+  scheduleMyLane: 'ma lane',
 }
 
 /** The same slot, mirrored: the registry requires zh. */

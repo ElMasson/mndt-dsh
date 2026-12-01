@@ -377,6 +377,7 @@ export function createMockChat(
       return settle(() => [...schedules.values()].filter((s) => {
         const d = s.destination as { kind?: string; channelId?: string; member?: string } | undefined
         if ('agentId' in query) return s.agentId === query.agentId
+        if (!('channelId' in query)) return true
         const lane = channels.get(query.channelId)
         return d?.kind === 'channel' ? d.channelId === query.channelId : lane?.kind === 'solo' && lane.members[0] === d?.member
       }))

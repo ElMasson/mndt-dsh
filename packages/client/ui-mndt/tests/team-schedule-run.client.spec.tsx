@@ -100,7 +100,8 @@ describe('Tâches planifiées, the briefing migrated', () => {
     const face = faceOf(...tasks)
     render((
       <ScheduledScreen
-        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} tasks={{ face, channelId: 'chn_1', agents: [] }}
+        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations
+        tasks={{ face, agents: [], where: () => 'ma lane' }}
       />
     ))
     await screen.findAllByTestId('scheduled-row')
@@ -131,5 +132,31 @@ describe('who ran it', () => {
     }
     expect(said({ launchedBy: you })).toBe('lancée par Stéphane')
     for (const odd of [undefined, 7, '', 'the model says so', {}]) expect(said({ launchedBy: odd })).toBeUndefined()
+  })
+})
+
+describe('Tâches planifiées, every task the reader may read', () => {
+  it('read without a filter, each with where it publishes; a member reads no automation', async () => {
+    const schedules = vi.fn(async () => [task(), task({ id: 'sch_2', title: 'Relance', destination: { kind: 'channel', channelId: 'chn_x' } })])
+    const automations = vi.fn(async () => ({ items: [] }))
+    render((
+      <ScheduledScreen
+        api={{ automations } as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations={false}
+        missions={[{ id: 'm' } as never]}
+        tasks={{ face: { schedules }, agents: [], where: d => (d.kind === 'lane' ? 'ma lane' : 'un canal que vous ne lisez pas') }}
+      />
+    ))
+    const lines = await screen.findAllByTestId('schedule-row')
+    expect(schedules).toHaveBeenCalledWith({})
+    expect(lines.map(l => l.textContent)).toEqual([
+      expect.stringContaining('Résultat dans ma lane'), expect.stringContaining('Résultat dans un canal que vous ne lisez pas'),
+    ])
+    expect(automations).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('Derniers passages')).toBeNull()
+  })
+  it('the double serves them all without a filter', async () => {
+    const chat = createMockChat({ you, agents: [], channels: [], schedules: [task(), task({ id: 'sch_2', agentId: 'agt_2' })] }, () => Date.parse(at))
+    expect(await chat.schedules({})).toHaveLength(2)
   })
 })
