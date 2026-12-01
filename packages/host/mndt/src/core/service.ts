@@ -1923,9 +1923,20 @@ export class WorkbenchService {
       if (agent.retiredAt !== undefined) throw new Refusal(`the agent @${agent.handle} is already retired`)
       const at = this.#at()
       const next: Agent = { ...agent, retiredAt: at, retiredBy: actor }
+      // Its tasks paused in the same write: shown so at once, never waiting for their next slot.
+      // A run reserved and not started is not cut (it never began); one going on ends by itself.
+      const paused: string[] = []
+      const schedules = (state.schedules ?? []).map((schedule) => {
+        if (schedule.agentId !== id || schedule.deletedAt !== undefined || schedule.state !== 'active') return schedule
+        paused.push(schedule.id)
+        return { ...schedule, state: 'paused' as const, pausedBecause: 'agent-retired' as const }
+      })
       return {
-        state: { ...state, agents: (state.agents ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
-        event: { at, actor, action: 'agent.retired', subject: id, detail: agent.handle },
+        state: { ...state, agents: (state.agents ?? []).map(candidate => (candidate.id === id ? next : candidate)), schedules },
+        event: [
+          { at, actor, action: 'agent.retired', subject: id, detail: agent.handle },
+          ...paused.map(scheduleId => ({ at, actor: 'mndt', action: 'schedule.paused', subject: scheduleId, detail: 'agent-retired' })),
+        ],
         value: next,
       }
     })

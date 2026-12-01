@@ -259,6 +259,26 @@ describe('what it reads, and how it is played', () => {
     await expect(b.service.changeSchedule(task?.id ?? '', 'delete', owner)).rejects.toThrow('se suspend')
   })
 
+  it('retiring @briefing pauses its tasks in the same write, every one of them, not waiting for a slot', async () => {
+    const b = await bench()
+    await b.migrate()
+    const [briefing] = await b.briefing()
+    const agentId = briefing?.agentId ?? ''
+    const channel = await b.service.createChannel({ title: 'C', members: [], agents: [agentId] }, owner)
+    const card = await b.service.requestApproval({
+      kind: 'propose_schedule', title: 't', requestedBy: owner, channelId: channel.id, requestedByAgent: { id: agentId, handle: 'briefing' },
+      scheduleProposal: { title: 'Autre', instructions: 'i', cadence: { every: 'day', at: '09:00' }, agentId, destination: { kind: 'channel', channelId: channel.id }, eurPerRun: 0.4 },
+    })
+    const other = (await b.service.approveScheduleProposal(card.id, owner)).schedule
+    await b.service.changeSchedule(briefing?.id ?? '', 'resume', owner)
+    await b.service.retireAgent(agentId, owner)
+    const after = (await b.service.snapshot()).schedules ?? []
+    expect([briefing?.id, other.id].map(id => after.find(task => task.id === id))).toMatchObject([
+      { state: 'paused', pausedBecause: 'agent-retired' }, { state: 'paused', pausedBecause: 'agent-retired' },
+    ])
+    expect((await b.service.snapshot()).events.filter(event => event.action === 'schedule.paused' && event.detail === 'agent-retired')).toHaveLength(2)
+  })
+
   it('a card never makes a briefing: kind is the host\'s', async () => {
     const b = await bench()
     const agent = await b.service.createAgent({ handle: 'x', name: 'X', provider: 'p', model: 'm' }, owner).catch(() => undefined)
