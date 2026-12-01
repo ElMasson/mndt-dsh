@@ -14,6 +14,8 @@ CREATE ROLE mndt_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOR
 CREATE ROLE mndt_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION NOINHERIT PASSWORD :'app_password';
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA memory AUTHORIZATION mndt_owner;
+-- pgvector needs its creator to be the superuser: made here, used by the owner's tables (embeddings, phase 2).
+CREATE EXTENSION IF NOT EXISTS vector SCHEMA memory;
 GRANT USAGE ON SCHEMA memory TO mndt_app;
 GRANT CONNECT ON DATABASE mndt TO mndt_owner, mndt_app;
 ALTER ROLE mndt_owner SET search_path = memory;
