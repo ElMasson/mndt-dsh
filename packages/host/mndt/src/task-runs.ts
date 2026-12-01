@@ -22,12 +22,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
-import type { Agent, Channel, Message, PriceGrid, Schedule, WorkbenchService, WorkbenchState } from './core/index.ts'
+import type { Agent, Channel, Message, ModelPrice, PriceGrid, Schedule, WorkbenchService, WorkbenchState } from './core/index.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
 import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
 import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
-import type { ModelRolesRead } from './model-roles.ts'
+import { NO_FACTS_NOTE } from './prompt-notes.ts'
+import type { ModelRolesRead, Played } from './model-roles.ts'
 import { settleMachineActivity } from './machine-activity.ts'
 import { channelFolder, RouteUnreachable } from './turns.ts'
 import type { TurnEngine } from './turns.ts'
@@ -88,6 +89,8 @@ export interface TaskSchedulerOptions {
   readonly now?: () => Date
   /** The space's models by role (model-roles.ts): a run takes the « scheduled » role's. Absent: its agent's model. */
   readonly modelRoles?: () => Promise<ModelRolesRead>
+  /** By server, the reading tools of the mounted connectors (briefing-task.ts): all a briefing may call. */
+  readonly readingTools?: () => ReadonlyMap<string, readonly string[]>
 }
 
 /**
@@ -131,6 +134,10 @@ function destinationOf(schedule: Schedule, state: WorkbenchState): Channel | und
     ? (state.channels ?? []).find(candidate => candidate.id === destination.channelId)
     : (state.channels ?? []).find(candidate => isLaneOf(candidate, destination.member))
 }
+
+/** Why a task was not launched by hand, as a code. */
+export type LaunchRefusal = 'gone' | 'schedule-running' | 'agent-busy' | 'agent-retired' | 'agent-left' | 'requester-left' | 'ceiling-reached'
+  | 'grants-unreadable' | 'route-unreachable' | 'policy-unreadable'
 
 /**
  * The tasks' scheduler: call `tick()` every 30 s. One pass at a time; the
@@ -216,6 +223,79 @@ export class TaskScheduler {
     }
   }
 
+  /**
+   * Run a task now, by hand, as a scheduled run would: as its requester, within
+   * the same bounds. Its slot is neither consumed nor moved; a paused task stays
+   * paused. Who may is the caller's to check.
+   * @param id - the task. @param by - who launches it.
+   * @returns the run started, or why none was.
+   */
+  async launch(id: string, by: string): Promise<{ readonly runId: string } | { readonly refused: LaunchRefusal }> {
+    const { service } = this.#options
+    const state = await service.snapshot()
+    const table = await this.#options.grants.grants()
+    const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
+    if (schedule === undefined) return { refused: 'gone' }
+    if (!table.ok) return { refused: 'grants-unreadable' }
+    const gone = agentGone(schedule, state)
+    if ('reason' in gone) return { refused: gone.reason }
+    if (requesterGone(schedule, state, table) !== undefined) return { refused: 'requester-left' }
+    const played = await this.#played(schedule, gone.agent).catch((error: unknown) => {
+      if (!(error instanceof Refusal)) throw error
+      return error.message === ROUTE_UNREACHABLE ? 'route-unreachable' as const : 'policy-unreadable' as const
+    })
+    if (typeof played === 'string') return { refused: played }
+    if (played.over || played.price === undefined) return { refused: 'ceiling-reached' }
+    // From here to the mark, nothing is awaited: two launches, or a launch and a
+    // pass, meet on this map, then on the write.
+    if (this.#running.has(id)) return { refused: 'schedule-running' }
+    if (this.#busyAgents.has(gone.agent.id) || this.#running.size >= MAX_PARALLEL_RUNS) return { refused: 'agent-busy' }
+    const agentId = gone.agent.id
+    const runId = newRunId()
+    let started: (value: boolean) => void = () => undefined
+    const mark = new Promise<boolean>((resolve) => { started = resolve })
+    this.#busyAgents.add(agentId)
+    const work: Promise<void> = (async () => {
+      const marked = await service.startScheduleByHand(id, by).catch(() => undefined)
+      started(marked !== undefined)
+      if (marked !== undefined) await this.#run(id, { runId, by })
+    })()
+      .catch((error: unknown) => { this.#options.warn(`mndt: task ${id} could not be recorded: ${error instanceof Error ? error.name : 'error'}`) })
+      .finally(() => {
+        if (this.#running.get(id) === work) this.#running.delete(id)
+        this.#busyAgents.delete(agentId)
+      })
+    this.#running.set(id, work)
+    if (await mark) return { runId }
+    const now = (await service.snapshot()).schedules?.find(candidate => candidate.id === id && candidate.deletedAt === undefined)
+    return { refused: now === undefined ? 'gone' : 'schedule-running' }
+  }
+
+  /**
+   * @param schedule - a task. @param agent - its agent.
+   * @returns where its run is played, at what price, and whether its agent's
+   * ceiling leaves room for it: what was spent, plus what its turns and runs in
+   * flight reserved, plus this run's bound. A model without a price never runs.
+   * @throws when the policy does not read, or the route has no way round.
+   */
+  async #played(
+    schedule: Schedule, agent: Agent,
+  ): Promise<{ readonly player: Agent; readonly chosen: Played; readonly price: ModelPrice | undefined; readonly over: boolean }> {
+    const { service, prices } = this.#options
+    const state = await service.snapshot()
+    const spent = spentThisMonth(state.messages ?? [], agent.id, this.#now().toISOString()) + reservedFor(agent.id)
+    // The model the task's role takes (roles.json): a policy that does not read refuses the run, said.
+    const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
+    if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
+    const marks = await service.unreachableRoutes()
+    const chosen = playedOn(roles?.policy ?? NO_MODEL_ROLES, schedule.kind === 'briefing' ? 'briefing' : 'scheduled', agent, candidate => marks.has(routeKey(candidate)))
+    if (chosen.unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
+    const player: Agent = { ...agent, provider: chosen.provider, model: chosen.model }
+    // The ceiling is its agent's, the price its played model's (C on #178).
+    const over = ceilingRefusal(player, prices, spent) !== undefined || spent + schedule.eurPerRun > agent.eurPerMonth
+    return { player, chosen, price: priceOf(prices, player), over }
+  }
+
   /** @returns once every run started has settled (tests, shutdown). */
   async settled(): Promise<void> {
     while (this.#running.size > 0) await Promise.all([...this.#running.values()])
@@ -249,11 +329,13 @@ export class TaskScheduler {
    * One run of a task, as its requester, published in its destination. Every
    * step is under one try: whatever fails, the run is published as a failure
    * (counted), and its mark of a run never outlives it.
-   * @param id - the task, its slot reserved.
+   * @param id - the task, its slot reserved (or marked running, by hand).
+   * @param byHand - for a run launched by hand: its id, and who launched it.
    */
-  async #run(id: string): Promise<void> {
-    const { service, engine, prices, dataDir, timeZone, warn } = this.#options
-    const runId = newRunId()
+  async #run(id: string, byHand?: { readonly runId: string; readonly by: string }): Promise<void> {
+    const { service, engine, dataDir, timeZone, warn } = this.#options
+    const runId = byHand?.runId ?? newRunId()
+    const launched = byHand === undefined ? {} : { launchedBy: byHand.by, counts: false }
     const started = this.#now()
     const startedAt = started.toISOString()
     let release = (): void => undefined
@@ -267,7 +349,7 @@ export class TaskScheduler {
     }
     try {
       // Read again under a write: still active, not deleted. Otherwise nothing runs.
-      const schedule = await service.confirmScheduleRun(id)
+      const schedule = await service.confirmScheduleRun(id, byHand !== undefined)
       if (schedule === undefined) return
       // Checked again just before it starts: its agent and its requester, now.
       const state = await service.snapshot()
@@ -276,32 +358,22 @@ export class TaskScheduler {
       const left = requesterGone(schedule, state, table)
       if ('reason' in gone || left !== undefined) {
         await service.pauseScheduleBecause(id, 'reason' in gone ? gone.reason : 'requester-left')
+        // Already paused, by hand: nothing to pause, its mark goes.
+        await service.clearScheduleRun(id)
         warn(`mndt: task ${id} paused just before its run: ${'reason' in gone ? gone.reason : `its requester is ${left ?? ''}`}`)
         return
       }
       const agent = gone.agent
       const channel = destinationOf(schedule, state)
       if (channel === undefined) throw new Error('its destination is gone')
-      // Its agent's monthly ceiling: what was spent, plus what its turns and runs
-      // in flight reserved, plus this run's bound. A model without a price never
-      // runs. A refusal is not a failure: the task runs again by itself next month.
-      const spent = spentThisMonth(state.messages ?? [], agent.id, startedAt) + reservedFor(agent.id)
-      // The model the « scheduled » role takes (roles.json), priced as it: a policy that does not read refuses the run, said.
-      const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
-      if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
-      const marks = await service.unreachableRoutes()
-      const chosen = playedOn(roles?.policy ?? NO_MODEL_ROLES, 'scheduled', agent, route => marks.has(routeKey(route)))
-      if (chosen.unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
-      const player: Agent = { ...agent, provider: chosen.provider, model: chosen.model }
+      // Its agent's ceiling, and its played model's price. A refusal is not a failure:
+      // the task runs again by itself next month.
+      const { player, chosen, price, over } = await this.#played(schedule, agent)
       route = routeKey(player)
       if (chosen.fallbackFrom !== undefined) {
         this.#sayDaily(started, `fallback-${chosen.fallbackFrom}`, `mndt: the route « ${chosen.fallbackFrom} » is unreachable: task ${id} is played on ${route}, at its price`)
       }
-      const price = priceOf(prices, player)
-      // The ceiling is its agent's, the price its played model's (C on #178): an
-      // agent without a price of its own runs on a priced route.
-      const refused = ceilingRefusal(player, prices, spent) ?? (spent + schedule.eurPerRun > agent.eurPerMonth ? 'over the ceiling with this run' : undefined)
-      if (refused !== undefined || price === undefined) {
+      if (over || price === undefined) {
         await service.recordScheduleRefusal(id, startedAt)
         this.#sayDaily(started, `refused-${id}`, `mndt: task ${id} not run: its agent's ceiling is reached, or its model has no price`)
         return
@@ -318,7 +390,14 @@ export class TaskScheduler {
       const skills = skillsOf(agent, state.skills ?? []).kept
       // The space's preamble first, the channel's stable mark, the date at the end (the prefix cache).
       const mark = await service.promptMarkOf(channel.id)
-      const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}\n\n${dateLine(started, timeZone)}`
+      // The briefing reads its agent's connectors that are mounted, and the facts when
+      // the space has them, by their reading tools only.
+      const mounted = schedule.kind === 'briefing' ? (this.#options.readingTools?.() ?? new Map<string, readonly string[]>()) : undefined
+      const read = mounted === undefined
+        ? undefined
+        : new Map([...mounted].filter(([server]) => server === 'workbench_facts' || agent.connectors.includes(server)))
+      const note = read === undefined || read.has('workbench_facts') ? '' : `\n\n${NO_FACTS_NOTE}`
+      const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}${note}\n\n${dateLine(started, timeZone)}`
       // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
       release = reserveSpend(agent.id, schedule.eurPerRun)
       ran = { actor: schedule.requestedBy, channelId: channel.id }
@@ -335,7 +414,8 @@ export class TaskScheduler {
         // In a channel, the agent's that the channel allows; in its requester's
         // lane (private to them), the agent's own. The requester's personal
         // connections narrow this with connectors, phase 1.
-        servers: schedule.destination.kind === 'lane' ? [...agent.connectors].sort() : turnServers(agent, channel),
+        ...(read === undefined ? {} : { read }),
+        servers: read !== undefined ? [...read.keys()].sort() : schedule.destination.kind === 'lane' ? [...agent.connectors].sort() : turnServers(agent, channel),
         budget: { eur: schedule.eurPerRun, price },
         signal: new AbortController().signal,
       })
@@ -346,6 +426,7 @@ export class TaskScheduler {
       await keepMachine()
       await service.publishScheduleRun(id, {
         runId,
+        ...launched,
         text: text === '' ? NO_RUN_TEXT : text,
         status: text === '' ? 'failed' : 'done',
         startedAt,
@@ -353,7 +434,9 @@ export class TaskScheduler {
         ...(text === '' ? { reasonKind: 'no-answer' as const } : {}),
         model: route,
         ...(chosen.fallbackFrom === undefined ? {} : { fallbackFrom: chosen.fallbackFrom }),
-        ...(output.toolsUnavailable === undefined ? {} : { toolsUnavailable: output.toolsUnavailable }),
+        ...((output.toolsUnavailable ?? []).length === 0 && note === ''
+          ? {}
+          : { toolsUnavailable: [...(output.toolsUnavailable ?? []), ...(note === '' ? [] : ['workbench_facts'])] }),
       })
     } catch (error) {
       // The route it played on could not be reached: marked, as after a turn.
@@ -361,7 +444,7 @@ export class TaskScheduler {
       // The engine's or a provider's words go to the operator's log; the destination reads the host's sentence.
       const failed = turnFailure(error, warn, `task ${id} (run ${runId})`)
       await keepMachine()
-      await service.publishScheduleRun(id, { runId, text: failed.reason, status: 'failed', startedAt, reasonKind: failed.kind })
+      await service.publishScheduleRun(id, { runId, ...launched, text: failed.reason, status: 'failed', startedAt, reasonKind: failed.kind })
     } finally {
       release()
     }

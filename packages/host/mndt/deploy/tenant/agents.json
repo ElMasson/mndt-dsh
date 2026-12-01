@@ -18,6 +18,12 @@
       "provider": "vllm-qwen", "model": "${VLLM_QWEN_MODEL}",
       "connectors": [],
       "eurPerMonth": 5
+    },
+    {
+      "handle": "briefing", "name": "Briefing",
+      "provider": "scaleway-genapi", "model": "glm-5.3",
+      "connectors": ["dolibarr", "office365", "qonto", "swing"],
+      "eurPerMonth": 5
     }
   ]
 }

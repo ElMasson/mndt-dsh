@@ -701,6 +701,8 @@ export interface MessageMission {
   /** The model that played it (`provider/model`), and the unreachable route it was the fallback of. */
   readonly model?: string
   readonly fallbackFrom?: string
+  /** On a task's run launched by hand: who launched it (it still acts for the task's requester). */
+  readonly launchedBy?: string
   /** As served with machineActivity, and only then: whose computer it was, the task's requester. */
   readonly actor?: string
   /** As served (servedMessage): what a task's run did on its requester's computer. */
