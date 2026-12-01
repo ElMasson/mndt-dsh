@@ -353,16 +353,6 @@ function peersLine(agent: Agent, channel: Channel, agents: readonly Agent[], unr
   return ['', `Autres agents de ce canal : ${others.map(other => `@${other.handle} (${other.name}, ${other.provider}/${other.model}, id ${other.id})`).join(' ; ')}.`]
 }
 
-/**
- * The prompt of one turn: the agent's framing, this channel's last messages,
- * and the message that mentions it. Nothing from any other channel.
- * @param agent - the agent.
- * @param channel - the channel.
- * @param history - the messages of this channel, oldest first.
- * @param asked - the message that mentions the agent.
- * @param agents - every agent, to name the authors.
- * @returns the prompt.
- */
 /** How every agent writes, its missions included (Stéphane's rules). */
 export const COMMON_RULES = [
   'Tu ne cites jamais un mot technique de ta machinerie : ni nom d’outil (mcp__…), ni « sandbox », ni « subagent ». Un refus d’un outil se reformule (« je n’ai pas accès à ces documents »), il ne se recopie pas.',
@@ -381,6 +371,16 @@ export const SPACE_PREAMBLE = [
   COMMON_RULES,
 ].join('\n')
 
+/**
+ * The prompt of one turn: the agent's framing, this channel's last messages,
+ * and the message that mentions it. Nothing from any other channel.
+ * @param agent - the agent.
+ * @param channel - the channel.
+ * @param history - the messages of this channel, oldest first.
+ * @param asked - the message that mentions the agent.
+ * @param agents - every agent, to name the authors.
+ * @returns the prompt.
+ */
 export function turnPrompt(
   agent: Agent,
   channel: Channel,

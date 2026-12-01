@@ -13,7 +13,7 @@ import { BRIEFING_CONNECTORS, cadenceOf, handledSlot, migrateBriefing, readingTo
 import { MemoryStore, SPACE_PREAMBLE, WorkbenchService } from '../src/core/index.ts'
 import type { PriceGrid, Schedule } from '../src/core/index.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
-import { readingPolicy, toolRefusal } from '../src/tool-policy.ts'
+import { hideOutsidePolicy, readingPolicy, toolRefusal } from '../src/tool-policy.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
@@ -202,6 +202,19 @@ describe('what it reads, and how it is played', () => {
     const open = (name: string) => toolRefusal(name, policy) === undefined
     expect(['mcp__crm__list_deals', 'mcp__crm__get_contact', 'mcp__approvals__request_approval'].every(open)).toBe(true)
     expect(['mcp__crm__get_contact_and_delete', 'mcp__crm__update_contact', 'mcp__crm__delete_deal', 'mcp__mail__list_all', 'mcp__machine__machine_terminal_run', 'bash'].filter(open)).toEqual([])
+  })
+
+  it('the model never sees a tool that writes: the list sent to the engine is cut by the same rule as the call', () => {
+    const schemas = ['mcp__crm__list_deals', 'mcp__crm__update_contact', 'mcp__crm__delete_deal', 'mcp__mail__send_mail', 'mcp__approvals__request_approval',
+      'mcp__workbench_facts__get_facts', 'mcp__machine__machine_terminal_run', 'bash', 'read_file'].map(name => ({ name }))
+    let allowed: readonly string[] | undefined
+    const tools = {
+      schemas: () => schemas,
+      restrict: (filter: { allow?: readonly string[] }) => { allowed = filter.allow; return () => undefined },
+      guard: () => () => undefined,
+    }
+    hideOutsidePolicy(tools, readingPolicy(new Map([['crm', ['list_*']], ['workbench_facts', ['*']]])), {})
+    expect(allowed).toEqual(['mcp__crm__list_deals', 'mcp__approvals__request_approval', 'mcp__workbench_facts__get_facts'])
   })
 
   it('the descriptors\' reading lists: the catalog\'s alone, never the machine; a broken or absent one brings nothing', () => {
