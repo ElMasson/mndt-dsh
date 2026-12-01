@@ -7,6 +7,7 @@ agent-turn
 automations-date-header
 briefing-in-lane
 briefing-private
+briefing-task
 channel
 connector-no-secrets
 context-injected

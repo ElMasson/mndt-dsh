@@ -168,6 +168,8 @@ export interface TurnInput {
    * (a worker of « en parallèle puis synthèse »).
    */
   readonly tools?: 'none' | 'no-cards'
+  /** The briefing's: by server, the only tools it may call (briefing-task.ts). */
+  readonly read?: ReadonlyMap<string, readonly string[]>
   /**
    * The most this step may cost, in euros, priced at `price`: the engine stops
    * before a model message that would not fit (RESERVED_OUTPUT_TOKENS) and

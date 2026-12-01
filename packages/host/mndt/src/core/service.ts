@@ -9,7 +9,7 @@
  */
 import { Refusal } from './refusal.ts'
 import { ScheduleRefusal } from './schedule.ts'
-import type { Schedule, ScheduleProposal } from './schedule.ts'
+import type { Schedule, ScheduleCadence, ScheduleProposal } from './schedule.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { coordinationAgents, emptyState, isMissionKind, needsApproval } from './types.ts'
 import type {
@@ -1114,8 +1114,10 @@ export class WorkbenchService {
       const agent = (state.agents ?? []).find(candidate => candidate.id === proposal.agentId)
       if (agent === undefined || agent.retiredAt !== undefined) throw new Refusal(`no agent ${proposal.agentId}`)
       const at = this.#at()
+      // The proposal's own fields, one by one: a card never sets what is the host's (kind, the bounds of its slot).
+      const { title, instructions, cadence, agentId, destination, eurPerRun } = proposal
       const schedule: Schedule = {
-        ...proposal,
+        title, instructions, cadence, agentId, destination, eurPerRun,
         id: this.#id('sch'),
         state: 'active',
         requestedBy: approval.requestedBy,
@@ -1294,7 +1296,7 @@ export class WorkbenchService {
   ): Promise<Schedule | undefined> {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
-      if (schedule === undefined || schedule.state !== 'active' || schedule.lastSlotAt !== seen) return { state, event: [], value: undefined }
+      if (schedule === undefined || schedule.state !== 'active' || schedule.lastSlotAt !== seen || schedule.runningSince !== undefined) return { state, event: [], value: undefined }
       const next: Schedule = {
         ...schedule,
         lastSlotAt,
@@ -1333,16 +1335,106 @@ export class WorkbenchService {
   }
 
   /**
+   * Make the space's briefing task, once (Schedule.kind « briefing »): its agent
+   * when the handle is free, in its owner's lane, active or paused as asked.
+   * @param draft - its agent, its task, the last slot already handled.
+   * @returns the task; « already » when one was ever made (deleted included);
+   * « handle-retired » when the agent's handle belongs to a retired one.
+   */
+  createBriefingTask(draft: {
+    readonly owner: string
+    readonly active: boolean
+    readonly agent: AgentDraft
+    readonly title: string
+    readonly instructions: string
+    readonly cadence: ScheduleCadence
+    readonly eurPerRun: number
+    readonly lastSlotAt: string
+  }): Promise<Schedule | 'already' | 'handle-retired'> {
+    return this.#write<Schedule | 'already' | 'handle-retired'>((state) => {
+      if ((state.schedules ?? []).some(candidate => candidate.kind === 'briefing')) return { state, event: [], value: 'already' }
+      const at = this.#at()
+      const events: WorkbenchEvent[] = []
+      let agent = (state.agents ?? []).find(candidate => candidate.handle === draft.agent.handle)
+      if (agent?.retiredAt !== undefined) return { state, event: [], value: 'handle-retired' }
+      let agents = state.agents ?? []
+      if (agent === undefined) {
+        agent = this.#newAgent(draft.agent, draft.owner, at)
+        agents = [...agents, agent]
+        events.push({ at, actor: 'mndt', action: 'agent.created', subject: agent.id, detail: agent.handle })
+      }
+      const agentId = agent.id
+      let channels = state.channels ?? []
+      const lane = channels.find(channel => isLaneOf(channel, draft.owner))
+      if (lane === undefined) {
+        const made: Channel = {
+          id: this.#id('chn'), name: `solo-${this.#id('l').slice(-8)}`, title: `Ma lane (${draft.owner})`, kind: 'solo',
+          members: [draft.owner], agents: [agentId], connectors: [], createdBy: draft.owner, createdAt: at,
+        }
+        channels = [...channels, made]
+        events.push({ at, actor: draft.owner, action: 'channel.lane', subject: made.id })
+      } else if (!lane.agents.includes(agentId)) {
+        channels = channels.map(channel => (channel.id === lane.id ? { ...channel, agents: [...channel.agents, agentId] } : channel))
+      }
+      const schedule: Schedule = {
+        title: draft.title, instructions: draft.instructions, cadence: draft.cadence, agentId, eurPerRun: draft.eurPerRun,
+        destination: { kind: 'lane', member: draft.owner },
+        id: this.#id('sch'),
+        kind: 'briefing',
+        ...(draft.active ? { state: 'active' as const } : { state: 'paused' as const, pausedBecause: 'owner' as const }),
+        requestedBy: draft.owner, approvedBy: draft.owner, approvedAt: at, approvalId: 'host',
+        lastSlotAt: draft.lastSlotAt,
+      }
+      events.push({ at, actor: 'mndt', action: 'schedule.created', subject: schedule.id, detail: `${schedule.title}, from auto_briefing` })
+      return { state: { ...state, agents, channels, schedules: [...(state.schedules ?? []), schedule] }, event: events, value: schedule }
+    })
+  }
+
+  /**
+   * Mark a task running for a run launched by hand, in one write: never while
+   * one is going on. Its slot is untouched (lastSlotAt), and so is a pause.
+   * @param id - the task. @param by - who launches it.
+   * @returns the task, or undefined when it is gone or already running.
+   */
+  startScheduleByHand(id: string, by: string): Promise<Schedule | undefined> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
+      if (schedule === undefined || schedule.runningSince !== undefined) return { state, event: [], value: undefined }
+      const at = this.#at()
+      const next: Schedule = { ...schedule, runningSince: at }
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at, actor: by, action: 'schedule.run.by-hand', subject: id },
+        value: next,
+      }
+    })
+  }
+
+  /** A run launched by hand that did not start: its mark never outlives it. @param id - the task. */
+  clearScheduleRun(id: string): Promise<void> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
+      if (schedule?.runningSince === undefined) return { state, event: [], value: undefined }
+      const { runningSince: _never, ...rest } = schedule
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? rest : candidate)) },
+        event: [],
+        value: undefined,
+      }
+    })
+  }
+
+  /**
    * Just before a reserved run starts: the task must still be active and not
    * deleted (read again in one write). Otherwise its mark of a run is taken off.
    * @param id - the task.
    * @returns the task to run, or undefined when it must not run.
    */
-  confirmScheduleRun(id: string): Promise<Schedule | undefined> {
+  confirmScheduleRun(id: string, byHand = false): Promise<Schedule | undefined> {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
       if (schedule === undefined) return { state, event: [], value: undefined }
-      if (schedule.state === 'active' && schedule.deletedAt === undefined) return { state, event: [], value: schedule }
+      if ((schedule.state === 'active' || byHand) && schedule.deletedAt === undefined) return { state, event: [], value: schedule }
       const { runningSince: _never, ...rest } = schedule
       const at = this.#at()
       return {
@@ -1392,7 +1484,9 @@ export class WorkbenchService {
     readonly toolsUnavailable?: readonly string[]
     readonly model?: string
     readonly fallbackFrom?: string
-    /** False for a run cut by a restart: not the task's failure. */
+    /** Who launched it by hand. */
+    readonly launchedBy?: string
+    /** False for a run cut by a restart, or launched by hand: not the task's failure. */
     readonly counts?: boolean
   }): Promise<{ message: Message; schedule: Schedule } | undefined> {
     return this.#write((state) => {
@@ -1445,12 +1539,13 @@ export class WorkbenchService {
           ...((run.toolsUnavailable ?? []).length === 0 ? {} : { toolsUnavailable: [...(run.toolsUnavailable ?? [])] }),
           ...(run.model === undefined ? {} : { model: run.model }),
           ...(run.fallbackFrom === undefined ? {} : { fallbackFrom: run.fallbackFrom }),
+          ...(run.launchedBy === undefined ? {} : { launchedBy: run.launchedBy }),
         },
         createdAt: at,
         updatedAt: at,
       }
       events.push({ at, actor: 'mndt', action: 'message.posted', subject: message.id, detail: channelId })
-      const failures = run.status === 'done' ? 0 : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
+      const failures = run.status === 'done' ? (run.counts === false ? (schedule.failures ?? 0) : 0) : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
       const { lastReasonKind: _was, runningSince: _running, ...rest } = schedule
       const next: Schedule = {
         ...rest,

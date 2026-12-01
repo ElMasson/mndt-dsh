@@ -304,7 +304,7 @@ cp -a "$app" "$root/backup/compose" && cp -a "$root/etc/mndt/datanalysis" "$root
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
 own
 roles_before=absent; [ -f "$data/roles.json" ] && roles_before=$(sha256sum < "$data/roles.json")
-briefings_done() { docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); console.log(s.missions.filter(m => m.kind === "briefing" && m.status === "done").length)' 2>/dev/null || echo '?'; }
+briefings_done() { docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); const t = (s.schedules ?? []).find(x => x.kind === "briefing"); console.log(t === undefined ? 0 : (s.messages ?? []).filter(m => m.mission?.scheduleId === t.id && m.mission.status === "done").length)' 2>/dev/null || echo '?'; }
 briefings_before=$(briefings_done)
 tenant "$deploy" || die tenant "create-tenant.sh of this version failed"
 MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/model.env" || die routes "the LLM routes of this version were not written"

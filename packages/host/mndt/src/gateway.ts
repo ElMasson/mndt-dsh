@@ -32,6 +32,7 @@ import { TEAM_MISSION_POLICY } from './tool-policy.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
+import { migrateBriefing, readingTools } from './briefing-task.ts'
 import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
 import { readModelRoles } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
@@ -305,6 +306,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       prices,
       modelRoles,
       captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
+      readingTools: () => readingTools(join(dirname(this.statePath), 'connectors')),
       grants: this.grants,
       dataDir: dirname(this.statePath),
       timeZone: this.timeZoneFor(ctx),
@@ -357,6 +359,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         connectors: () => Promise.resolve(this.connectorRows()),
         models: () => Promise.resolve(modelChoices(prices, process.env.VLLM_QWEN_MODEL)),
         turns,
+        tasks,
         ...(process.env.DSH_MNDT_ORG_SLUG === undefined || process.env.DSH_MNDT_ORG_SLUG === ''
           ? {}
           : {
@@ -443,6 +446,14 @@ export class WorkbenchGateway extends TypertRemoteService {
             // Without a readable owner nothing runs, and nothing is switched off either.
             warnOperatorDaily(ctx, 'automations-owner', `mndt: automations skipped (${day}): the role table names no owner, or cannot be read`, day)
             return
+          }
+          if (team && !Number.isFinite(every)) {
+            // The briefing is a task of @briefing since the ninth jump: passed once, before anything of this pass runs.
+            const passed = await migrateBriefing(this.service, this.automationsPath, legacyAt, { owners, timeZone, now })
+            if (passed !== undefined) {
+              warnOperatorOnce(ctx, 'briefing-migration', passed)
+              items = await readAutomations(this.automationsPath, legacyAt)
+            }
           }
           if (team) {
             // On a team instance an automation runs once an owner enabled it. One

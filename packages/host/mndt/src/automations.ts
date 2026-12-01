@@ -69,7 +69,8 @@ export function defaultAutomations(): readonly Automation[] {
   return [
     {
       id: 'auto_briefing', name: 'Briefing du matin', kind: 'briefing', prompt: BRIEFING_PROMPT,
-      at: '07:30', enabled: true, createdBy: 'scheduler',
+      // A new installation's: Monday to Friday. An existing registry keeps its own.
+      at: '07:30', days: [1, 2, 3, 4, 5], enabled: true, createdBy: 'scheduler',
     },
     {
       id: 'auto_approvals', name: 'Relance des approbations', kind: 'custom',
@@ -196,6 +197,21 @@ export function updateAutomations(
     await writeAutomations(path, next)
     return next
   })
+}
+
+/**
+ * A read-modify-write of the registry that waits for something else in between,
+ * as one step among its writers.
+ * @param path - the registry file. @param legacyAt - the older briefing hour.
+ * @param work - given the items and how to store others; it must not wait for this line.
+ * @returns its result.
+ */
+export function inAutomations<T>(
+  path: string,
+  legacyAt: string | undefined,
+  work: (items: readonly Automation[], write: (items: readonly Automation[]) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return inLine(path, async () => work(await readInLine(path, legacyAt), items => writeAutomations(path, items)))
 }
 
 /**
