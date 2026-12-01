@@ -480,7 +480,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       can: {
         // By hand: its requester or a decider; a paused task, a decider alone.
         run: options.tasks !== undefined && runningSince === undefined && (schedule.state === 'paused' ? reader.decider : mine),
-        pause: schedule.state === 'active' && mine, resume: schedule.state === 'paused' && reader.decider, delete: mine,
+        pause: schedule.state === 'active' && mine, resume: schedule.state === 'paused' && reader.decider,
+        // The space's briefing is paused, never deleted (briefing-task.ts).
+        delete: mine && schedule.kind !== 'briefing',
       },
     }
   }
@@ -1156,7 +1158,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (!allowed) {
           return respond(403, { error: change === 'resume' ? 'only an owner or an admin resumes a task' : 'only the one who asked a task, or an owner or an admin, does this', code: 'not-allowed' })
         }
-        const changed = await service.changeSchedule(id, change, identity)
+        const changed = await service.changeSchedule(id, change, identity).catch((error: unknown) => {
+          if (error instanceof ScheduleRefusal && error.code === 'briefing-is-kept') return error
+          throw error
+        })
+        if (changed instanceof ScheduleRefusal) return respond(409, { error: changed.message, code: changed.code })
         return change === 'delete'
           ? respond(200, { deleted: changed.id })
           : respond(200, { schedule: servedSchedule(changed, reader, await service.snapshot()) })

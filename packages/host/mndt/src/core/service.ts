@@ -1254,6 +1254,8 @@ export class WorkbenchService {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
       if (schedule === undefined) throw new Refusal(`no task ${id}`)
       const at = this.#at()
+      // The space's briefing is never made again once deleted (briefing-task.ts): it is paused, never deleted.
+      if (change === 'delete' && schedule.kind === 'briefing') throw new ScheduleRefusal('briefing-is-kept', 'le briefing de l’espace se suspend, il ne se supprime pas')
       if (change === 'delete') {
         // Kept, never served: its journal lines keep their readers.
         const gone: Schedule = { ...schedule, state: 'paused', deletedAt: at, deletedBy: actor.trim() }
