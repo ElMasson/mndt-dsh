@@ -75,6 +75,7 @@ scaleway-reasoning-none
 qwen-template-off
 no-thought-served
 role-routes
+memory-isolation
 scan-witness
 scheduler-fires
 scheduler-first-pass

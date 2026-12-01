@@ -425,6 +425,18 @@ else
   echo "KO  role-routes  off its route:${role_bad:- none}; never seen:${role_absent:- none}; seen:$role_seen"
 fi
 
+# The memory base holds the scopes itself (memory phase 1): run in the workbench,
+# as the application's role, against the tenant's base (memory-isolation.mjs).
+# The role cannot bypass row security nor switch it off; each scope and each
+# audience reads, or is refused, as expected; its probe notes are erased after.
+mem_out=$(docker exec $project-workbench node /app/packages/host/mndt/deploy/rehearsal/memory-isolation.mjs 2>&1); mem_code=$?
+mem_ok=$(printf '%s\n' "$mem_out" | grep -c '^ok ' || true); mem_ko=$(printf '%s\n' "$mem_out" | grep -c '^KO ' || true)
+if [ "$mem_code" = 0 ] && [ "$mem_ok" = 15 ] && [ "$mem_ko" = 0 ]; then
+  echo "OK  memory-isolation  $mem_ok proof(s): NOBYPASSRLS, row_security off refused, no escape, 7 readers by scope and audience, 4 writes beyond rights refused, probe erased"
+else
+  echo "KO  memory-isolation  code $mem_code, $mem_ok ok, $mem_ko KO: $(printf '%s\n' "$mem_out" | grep -v '^ok ' | head -4 | tr '\n' ';')"
+fi
+
 step "6. the sandbox of the running workbench, canaries where its secrets live"
 # The model.env canary is in the workbench's environment (env_file): the probe
 # must not reach it. The others where the instance keeps its secrets (the tools

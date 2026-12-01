@@ -4,6 +4,10 @@
  * can neither switch row security off nor take another role; nothing reads
  * without settings. Against the production image (tests/support/memory-db.ts).
  */
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { MemoryBase } from '../src/memory/base.ts'
 import { migrateNotes } from '../src/memory/migrate-notes.ts'
@@ -164,5 +168,50 @@ describe.skipIf(unavailable !== undefined)('the notes of state.json, copied once
   it('a note the base does not account for stops the memory, said with its count', async () => {
     const broken: MemoryNote = { id: 'mem broken', scope: 'user', kind: 'fact', text: 'x', createdBy: A, createdAt: at }
     await expect(migrateNotes(base, [...NOTES, broken], 'datanalysis')).rejects.toThrow()
+  })
+})
+
+describe.skipIf(unavailable !== undefined)('the rehearsal\'s memory-isolation check, against a base', { timeout: 120_000 }, () => {
+  let db: TestMemoryBase
+  let base: MemoryBase
+  beforeAll(async () => {
+    db = await startMemoryBase()
+    base = new MemoryBase({ host: db.host, ownerPassword: db.ownerPassword, appPassword: db.appPassword })
+    await base.migrate()
+  }, 120_000)
+  afterAll(async () => {
+    await base?.close()
+    db?.stop()
+  })
+  const run = (appPassword: string) => {
+    const secrets = mkdtempSync(join(tmpdir(), 'mndt-memiso-'))
+    writeFileSync(join(secrets, 'app'), appPassword)
+    const script = join(import.meta.dirname, '..', 'deploy', 'rehearsal', 'memory-isolation.mjs')
+    return spawnSync(process.execPath, [script], {
+      encoding: 'utf8',
+      env: { ...process.env, MNDT_MEMORY_HOST: db.host, MNDT_MEMORY_APP_FILE: join(secrets, 'app'), MNDT_PG_FROM: join(import.meta.dirname, '..', 'package.json') },
+    })
+  }
+
+  it('passes on the schema as it is: 15 proofs, none KO, its probe notes erased', async () => {
+    const out = run(db.appPassword)
+    const lines = out.stdout.trim().split('\n')
+    expect([out.status, lines.filter(line => line.startsWith('ok ')).length, lines.filter(line => line.startsWith('KO '))]).toEqual([0, 15, []])
+    // Nothing of the probe stays, read as its own author would.
+    expect((await base.notes({ actor: 'rehearsal-a@datanalysis.re', role: 'owner', groups: ['chn_rehearsal_mem'], agent: 'agt_rehearsal_mem', domains: ['finance'] }))).toEqual([])
+  })
+
+  it('fails, said, when the base leaks: an application role allowed to bypass row security', async () => {
+    const admin = await db.connect('postgres')
+    try {
+      await admin.query('ALTER ROLE mndt_app BYPASSRLS')
+      const out = run(db.appPassword)
+      expect(out.status).toBe(1)
+      expect(out.stdout).toMatch(/^KO nobypassrls/m)
+      expect(out.stdout).toMatch(/^KO scope another person, viewer/m)
+    } finally {
+      await admin.query('ALTER ROLE mndt_app NOBYPASSRLS')
+      await admin.end()
+    }
   })
 })
