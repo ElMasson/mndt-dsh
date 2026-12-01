@@ -115,6 +115,10 @@ services:
       DSH_MNDT_PROXY_USER_HEADER: x-forwarded-email
       # The tenant's role table, read on every request (create-tenant.sh writes it with the owner).
       DSH_MNDT_GRANTS_FILE: /state/grants.json
+      # The memory base (memory/base.ts): its host on the memory network, and its two passwords' files.
+      MNDT_MEMORY_HOST: memory-db
+      MNDT_MEMORY_OWNER_FILE: /run/secrets/mndt-memory-owner
+      MNDT_MEMORY_APP_FILE: /run/secrets/mndt-memory-app
       # The space's models by role (create-tenant.sh writes the default policy), read at each turn.
       DSH_MNDT_MODEL_ROLES_FILE: /state/roles.json
       # A message never decides: the approvals connector never offers decide_approval.
@@ -135,6 +139,9 @@ services:
       # The machine service's token, outside /state (an agent's sandbox reads
       # neither /state nor /run): the API alone asks the sidecar for a computer.
       - __CONF__/machines_token:/run/secrets/mndt-machines:ro
+      # The memory base's two passwords: the API alone reads them (outside /state).
+      - __CONF__/memory_owner:/run/secrets/mndt-memory-owner:ro
+      - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
       - launch:/run/mndt-launch
     networks:
       # The shell binds its address on this network (WEB_HOST_ALIAS, resolved by
@@ -143,6 +150,26 @@ services:
       front:
         aliases: [workbench-front]
       machines: {}
+      memory: {}
+    restart: unless-stopped
+
+  # The memory (ninth jump, phase 1): PostgreSQL with pgvector, its data outside
+  # /state, on a network only the workbench joins. Its superuser's password is in
+  # this container alone; the API reads the owner's and the application's.
+  memory-db:
+    image: __MEMORY_IMAGE__
+    environment:
+      POSTGRES_DB: mndt
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/mndt-memory-super
+    volumes:
+      - __MEMORY_DATA__:/var/lib/postgresql/data
+      - __APP__/memory/initdb:/docker-entrypoint-initdb.d:ro
+      - __CONF__/memory_super:/run/secrets/mndt-memory-super:ro
+      - __CONF__/memory_owner:/run/secrets/mndt-memory-owner:ro
+      - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
+    networks:
+      memory: {}
     restart: unless-stopped
 
   # « Mon ordinateur »: the members' computers, one each, under gVisor. The
@@ -245,6 +272,9 @@ networks:
     name: __TRAEFIK_NETWORK__
   # The API and the sidecar: nothing else reaches the machine service.
   machines:
+    internal: true
+  # The workbench and its memory base only: no computer, no guard, no egress.
+  memory:
     internal: true
   # The machine service and its Docker guard only.
   docker-guard-net:

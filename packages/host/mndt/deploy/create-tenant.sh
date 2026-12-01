@@ -50,6 +50,8 @@ client_id=''; client_secret_file=/etc/oauth2-proxy/client_secret; client_conf=/e
 traefik_network=traefik; trusted_proxy=172.16.0.0/12; image=mndt-workbench:local; docker=1
 org_name=''; env_name=''
 machines_image=mndt-machines:local; pc_image=mndt-pc:local; egress_extra=''
+# The memory base's image: the production one, pinned by digest.
+memory_image=pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 while [ $# -gt 0 ]; do
   case $1 in
     --owner) owner=$2; shift 2 ;;
@@ -89,6 +91,8 @@ done
 root=${MNDT_ROOT:-}
 here=$(cd "$(dirname "$0")" && pwd)
 app="/opt/mndt/$slug"; conf="/etc/mndt/$slug"; data="/data/mndt/$slug/live"
+# The memory base's data: beside the state, never under it (the workbench mounts the state).
+memory_data="/data/mndt/$slug/memory-db"
 # Root, checked before anything is written: the secrets and the sign-in list
 # must belong to the proxy (65532), or it stops at its next start. Only a test
 # root (MNDT_ROOT) may be rendered unprivileged. A test switch left in a root
@@ -184,6 +188,16 @@ chmod 400 "$root$conf/gateway_secret"
 # /state; never in a computer (each draws its agents' own), kept across reruns.
 [ -f "$root$conf/machines_token" ] || ( umask 077 && openssl rand -hex 32 > "$root$conf/machines_token" )
 chmod 400 "$root$conf/machines_token"
+# The memory base's three passwords: its superuser's (the base alone), its owner's
+# and its application's (the API alone). Outside /state, kept across reruns: the
+# base takes them at its first start only.
+for secret in memory_super memory_owner memory_app; do
+  [ -f "$root$conf/$secret" ] || ( umask 077 && openssl rand -hex 32 > "$root$conf/$secret" )
+  chmod 400 "$root$conf/$secret"
+done
+# Read by the base's postgres (999) at its first start; root reads them in the workbench.
+if [ "$(id -u)" = 0 ]; then chown 999:999 "$root$conf/memory_super" "$root$conf/memory_owner" "$root$conf/memory_app"; fi
+mkdir -p "$root$memory_data"
 # The sign-on proxy's signing key: oauth2-proxy signs each request it relays
 # (GAP-Signature), and the gateway serves nothing else. One value, two files:
 # the gateway reads the key, the proxy its env file; neither is in the compose.
@@ -230,6 +244,7 @@ render() {
       -e "s|__CLIENT_ID__|$client_id|g" \
       -e "s|__ORG_NAME__|$org_name|g" -e "s|__ENV__|$env_name|g" -e "s|__GATEWAY_CODE__|$gateway_code|g" -e "s|__TOOLS_CODE__|$tools_code|g" \
       -e "s|__MACHINES_IMAGE__|$machines_image|g" -e "s|__PC_IMAGE__|$pc_image|g" \
+      -e "s|__MEMORY_IMAGE__|$memory_image|g" -e "s|__MEMORY_DATA__|$memory_data|g" \
       -e "s|__EGRESS_DENY__|$egress_deny|g" -e "s|__EGRESS_CODE__|$egress_code|g" -e "s|__DOCKER_GID__|$docker_gid|g" "$1"
 }
 # The tenant's role table: the owner first; the team is added by hand. A change
@@ -248,6 +263,10 @@ mkdir -p "$root$app/gateway"
 f="$here/shared/install-file.sh"; [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
 . "$f"
 install_file "$here/gateway/server.mjs" "$root$app/gateway/server.mjs" || exit 1
+# The memory base's role script, run at its first start only.
+mkdir -p "$root$app/memory/initdb"
+install_file "$here/memory/initdb/10-roles.sh" "$root$app/memory/initdb/10-roles.sh" || exit 1
+chmod 755 "$root$app/memory/initdb/10-roles.sh"
 # The connector machinery of the adapters lane, at this tenant's paths: the
 # renderer and the catalog beside the gateway, the tools the workbench runs in
 # its tools folder (code, refreshed on each run; no secret among them).
