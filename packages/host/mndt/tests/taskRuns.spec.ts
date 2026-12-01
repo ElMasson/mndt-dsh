@@ -427,8 +427,10 @@ describe('a run launched by hand', () => {
     for (const b of [poor, left, retired]) {
       expect(b.engine.runs).toHaveLength(0)
       expect((await b.schedule(b.task.id))?.runningSince).toBeUndefined()
-      expect(await b.schedule(b.task.id)).toMatchObject({ state: 'active' })
     }
+    // Refused by hand, nothing changes; a retired agent's task was paused by its retirement.
+    for (const b of [poor, left]) expect(await b.schedule(b.task.id)).toMatchObject({ state: 'active' })
+    expect(await retired.schedule(retired.task.id)).toMatchObject({ state: 'paused', pausedBecause: 'agent-retired' })
   })
 })
 

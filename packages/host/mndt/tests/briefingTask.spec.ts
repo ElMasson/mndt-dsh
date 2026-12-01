@@ -13,6 +13,7 @@ import { BRIEFING_CONNECTORS, cadenceOf, handledSlot, migrateBriefing, readingTo
 import { MemoryStore, SPACE_PREAMBLE, WorkbenchService } from '../src/core/index.ts'
 import type { PriceGrid, Schedule } from '../src/core/index.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
+import { createMndtApi } from '../src/api.ts'
 import { hideOutsidePolicy, readingPolicy, toolRefusal } from '../src/tool-policy.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
@@ -87,8 +88,10 @@ describe('from auto_briefing to a task of @briefing', () => {
     // A stop after the task and before the registry: finished, nothing doubled.
     await writeAutomations(b.path, [AUTOMATION, ...(await readAutomations(b.path))])
     expect(await b.migrate()).toContain('already made')
-    const [task] = await b.briefing()
-    await b.service.changeSchedule(task?.id ?? '', 'delete', owner)
+    // Deleted by the state itself (an earlier version, by hand): still never made again.
+    const state = await b.service.snapshot()
+    ;(state.schedules as Schedule[] | undefined)?.splice(0, 1,
+      { ...(state.schedules?.[0] as Schedule), deletedAt: new Date().toISOString() })
     await writeAutomations(b.path, [AUTOMATION])
     await b.migrate()
     expect(await b.briefing()).toHaveLength(1)
@@ -237,6 +240,43 @@ describe('what it reads, and how it is played', () => {
     const readers = Object.entries(catalog).filter(([, entry]) => Array.isArray(entry.read))
     expect(readers.map(([name]) => name).sort()).toEqual([...BRIEFING_CONNECTORS])
     for (const [, entry] of readers) for (const pattern of entry.read ?? []) expect(entry.allow).toContain(pattern)
+  })
+
+  it('the space\'s briefing is paused, never deleted: can.delete false, DELETE refused 409 briefing-is-kept; another task is deleted as before', async () => {
+    const b = await bench()
+    await b.migrate()
+    const [task] = await b.briefing()
+    const api = createMndtApi({
+      service: b.service, tasks: b.tasks, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
+      identity: { tokens: { owner: { user: owner } } }, grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }] }) },
+    })
+    const call = (method: string, path: string) => api({ method, path, authorization: 'Bearer owner', body: '{}' })
+    const listed = (await call('GET', '/schedules')).body as { schedules: { id: string; can: Record<string, boolean> }[] }
+    expect(listed.schedules.find(item => item.id === task?.id)?.can).toMatchObject({ delete: false, pause: true })
+    expect(await call('DELETE', `/schedules/${task?.id ?? ''}`)).toMatchObject({ status: 409, body: { code: 'briefing-is-kept' } })
+    expect((await b.briefing())[0]).not.toHaveProperty('deletedAt')
+    expect((await call('POST', `/schedules/${task?.id ?? ''}/pause`)).status).toBe(200)
+    await expect(b.service.changeSchedule(task?.id ?? '', 'delete', owner)).rejects.toThrow('se suspend')
+  })
+
+  it('retiring @briefing pauses its tasks in the same write, every one of them, not waiting for a slot', async () => {
+    const b = await bench()
+    await b.migrate()
+    const [briefing] = await b.briefing()
+    const agentId = briefing?.agentId ?? ''
+    const channel = await b.service.createChannel({ title: 'C', members: [], agents: [agentId] }, owner)
+    const card = await b.service.requestApproval({
+      kind: 'propose_schedule', title: 't', requestedBy: owner, channelId: channel.id, requestedByAgent: { id: agentId, handle: 'briefing' },
+      scheduleProposal: { title: 'Autre', instructions: 'i', cadence: { every: 'day', at: '09:00' }, agentId, destination: { kind: 'channel', channelId: channel.id }, eurPerRun: 0.4 },
+    })
+    const other = (await b.service.approveScheduleProposal(card.id, owner)).schedule
+    await b.service.changeSchedule(briefing?.id ?? '', 'resume', owner)
+    await b.service.retireAgent(agentId, owner)
+    const after = (await b.service.snapshot()).schedules ?? []
+    expect([briefing?.id, other.id].map(id => after.find(task => task.id === id))).toMatchObject([
+      { state: 'paused', pausedBecause: 'agent-retired' }, { state: 'paused', pausedBecause: 'agent-retired' },
+    ])
+    expect((await b.service.snapshot()).events.filter(event => event.action === 'schedule.paused' && event.detail === 'agent-retired')).toHaveLength(2)
   })
 
   it('a card never makes a briefing: kind is the host\'s', async () => {

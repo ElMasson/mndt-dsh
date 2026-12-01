@@ -73,7 +73,7 @@ export interface Schedule extends ScheduleProposal {
 }
 
 /** The codes of a refused proposal or gesture, the screen's to translate. */
-export type ScheduleRefusalCode = 'schedule-invalid' | 'cadence-too-frequent' | 'destination-not-yours' | 'not-allowed'
+export type ScheduleRefusalCode = 'schedule-invalid' | 'cadence-too-frequent' | 'destination-not-yours' | 'not-allowed' | 'briefing-is-kept'
 
 /** A refusal of a proposal or a gesture on a task: the host's words, with a code. */
 export class ScheduleRefusal extends Refusal {
