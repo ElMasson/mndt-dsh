@@ -31,7 +31,8 @@ const gatewayBefore = started('gateway')
 // nothing itself; step 8 (grants-checks) does, and runs after it.
 const workbenchBefore = started('workbench')
 const browser = await chromium.launch()
-const owner = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-email': OWNER }, locale: 'en-US' })
+// Reassigned once, for the route probe that runs after the browser is closed (its end).
+let owner = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-email': OWNER }, locale: 'en-US' })
 const page = await owner.newPage()
 const sockets = []
 page.on('websocket', (ws) => {
@@ -695,6 +696,11 @@ check('restart-closes-council', councilBefore === '1' && councilAfter === '0' &&
 // probe alone), which marks its route for ten minutes. A first parallel turn's two
 // workers fail on it and mark it; the second's play on the declared fallback at
 // once, said on each step and on the turn, and paid.
+// The browser closed with the restart checks, and the owner's context with it: the
+// probe asks the API in a context of its own (the ninth rehearsal stopped here, on
+// « Target page, context or browser has been closed »).
+const lateBrowser = await chromium.launch()
+owner = await lateBrowser.newContext({ extraHTTPHeaders: { 'x-forwarded-email': OWNER }, locale: 'en-US' })
 if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
   const down = (await api('POST', '/channels', { name: 'panne-route', agents: [assistant.id, analyste.id, qwen.id], members: [] })).body.channel
   await api('POST', `/channels/${down?.id}/coordination`, { mode: 'parallel-synthesis', workers: [assistant.id, qwen.id], synthesizer: analyste.id, maxEurPerTurn: 1 })
@@ -711,5 +717,6 @@ if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
   check('route-direct', direct?.status === 'failed' && direct?.reasonKind === 'route-unreachable' && direct?.fallbackFrom === undefined,
     `status ${direct?.status}, kind ${direct?.reasonKind ?? '-'}, « ${direct?.reason ?? '-'} »`)
 }
+await lateBrowser.close()
 console.log(`\nTOTAL ok=${results.filter(r => r.ok).length} ko=${results.filter(r => !r.ok).length}`)
 process.exit(results.some(r => !r.ok) ? 1 : 0)
