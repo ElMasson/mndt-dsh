@@ -43,6 +43,7 @@ import { defaultAutomations, dueAutomations, readAutomations, reserveRun, runRes
 import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
+import { TeamMemory } from './memory/team-memory.ts'
 
 /** How the deployment configures the product. */
 export interface MndtConfig {
@@ -273,6 +274,20 @@ export class WorkbenchGateway extends TypertRemoteService {
     // is never cancelled as if it were left over.
     const reconciled = reconcileInterrupted(this.service, this.#startedAt,
       (message) => { warnOperator(ctx, message) }, (message) => { warnOperator(ctx, message) })
+    // The space's memory base (memory phase 1), when it has one. Started in the
+    // background: until it is ready its routes say it is unavailable, never empty.
+    // Half-configured, the space keeps its notes in state.json, said in the log;
+    // they are copied into the base at its first good start.
+    let memory: TeamMemory | undefined
+    try {
+      memory = TeamMemory.fromEnv(process.env)
+    } catch (error) {
+      warnOperator(ctx, `mndt memory: the base is not configured, the notes stay in state.json: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (memory !== undefined) {
+      const started = memory
+      void reconciled.then(async () => started.start((await this.service.snapshot()).memories, (line) => { warnOperator(ctx, line) }))
+    }
 
     const port = config.port ?? (process.env.DSH_MNDT_PORT === undefined ? undefined : Number(process.env.DSH_MNDT_PORT))
     if (port === undefined || !Number.isFinite(port)) return
@@ -337,6 +352,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       startMndtApi({
         service: this.service,
         runner,
+        ...(memory === undefined ? {} : { memory }),
         identity: {
           tokens,
           ...(this.proxyUserHeader === undefined ? {} : { proxyUserHeader: this.proxyUserHeader }),

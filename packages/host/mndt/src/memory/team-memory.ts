@@ -85,11 +85,21 @@ export class TeamMemory {
   /**
    * Apply the migrations and copy the notes of state.json, once.
    * @param notes - state.json's. @param warn - the operator's log.
+   * @param attempts - how many times the base is tried. @param pauseMs - between two.
    * @returns where the memory stands after.
    */
-  async start(notes: readonly MemoryNote[], warn: (line: string) => void): Promise<MemoryStatus> {
+  async start(notes: readonly MemoryNote[], warn: (line: string) => void, attempts = 12, pauseMs = 5000): Promise<MemoryStatus> {
     try {
-      await this.base.migrate()
+      // The base may start after the workbench: tried for a while before saying it is down.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await this.base.migrate()
+          break
+        } catch (error) {
+          if (attempt >= attempts) throw error
+          await new Promise(resolve => setTimeout(resolve, pauseMs))
+        }
+      }
       const counted = await migrateNotes(this.base, notes, this.company)
       warn(`mndt memory: the base is ready; ${counted.copied} note(s) of state.json copied now, ${counted.kept} already there`)
       this.#status = { ok: true }
