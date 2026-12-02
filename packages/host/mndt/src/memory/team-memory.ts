@@ -200,7 +200,9 @@ export class TeamMemory {
   /**
    * What an agent's turn reads (memory phase 1, PR 2): as the reader its channel
    * gives it (agent-reader.ts: no one in a team channel, the person in a lane),
-   * the notes nearest to the message's words, else the latest.
+   * the notes nearest to the message's words, else the latest; in the order of their
+   * dates, never of their relevance. The reader is built at each turn, on the channel's
+   * members and the roles as they are then.
    * @param who - the agent. @param channel - where it runs. @param asked - the message.
    * @param roleOf - a person's role. @returns the notes, or that the memory is unavailable.
    */
@@ -211,7 +213,11 @@ export class TeamMemory {
     const words = turnQuery(asked.text)
     let rows = words === '' ? [] : await base.notes(reader, { q: words, limit: MEMORY_NOTES })
     if (rows.length === 0) rows = await base.notes(reader, { limit: 5 })
-    return { notes: rows.map(row => ({ kind: row.kind, scope: row.scope.kind, text: row.text })) }
+    // The relevance chooses which notes, never their order: by date, then id, so that a
+    // block that holds the same notes is the same text (the model servers' prefix cache).
+    const ordered = [...rows].sort((a, b) =>
+      (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    return { notes: ordered.map(row => ({ kind: row.kind, scope: row.scope.kind, text: row.text })) }
   }
 
   /**

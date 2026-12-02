@@ -151,6 +151,9 @@ describe.skipIf(unavailable !== undefined)('an agent\'s turn against the base: t
     await write({ actor: owner, role: 'owner' }, 'n_all', { kind: 'company', id: 'datanalysis' }, 'La facture part au mois.', { audience: { minRole: 'viewer', domains: [] } })
     await write({ actor: owner, role: 'owner' }, 'n_admin', { kind: 'company', id: 'datanalysis' }, 'Les marges de la facture.', { audience: { minRole: 'admin', domains: [] } })
   }, 120_000)
+  // The order the notes were written in (each a moment after the previous).
+  const ORDER = ['Le propriétaire divorce, facture à part.', 'La facture 42 est payée.', 'Facture 99 du canal B.',
+    'Compta répond en euros, facture comprise.', 'La facture part au mois.', 'Les marges de la facture.']
   afterAll(async () => {
     memory?.stop()
     await base?.close()
@@ -174,6 +177,35 @@ describe.skipIf(unavailable !== undefined)('an agent\'s turn against the base: t
 
   it('no word matching: the latest notes the reader may read, still under the rule', async () => {
     expect(await texts(team('chn_a', [owner, lea]), 'ok, et ça ?')).toEqual(['Compta répond en euros, facture comprise.', 'La facture 42 est payée.', 'La facture part au mois.'])
+  })
+
+  it('the notes in the order of their dates, never of their relevance', async () => {
+    const read = await memory.forTurn(agent, lane('chn_lane', owner), asked('@compta divorce facture', 'chn_lane'), roleOf)
+    const texts = 'notes' in read ? read.notes.map(note => note.text) : []
+    // The written order (every note here is written in that order): whatever matched best comes where its date puts it.
+    expect(texts).toEqual([...texts].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)))
+    expect(texts.length).toBeGreaterThan(1)
+  })
+
+  it('the channel\'s level is that of its members AT EACH TURN: a viewer joins, the admin note leaves the next turn', async () => {
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const engine: TurnEngine & { seen: TurnInput[] } = { seen: [], run: async function (input) { this.seen.push(input); return { text: 'ok', tokens: { input: 1, output: 1 } } } }
+    const turns = new TurnScheduler({
+      service, engine, prices: { 'route-a/*': { input: 1, output: 2 } }, dataDir: '/data/mndt',
+      memory: (who, channel, message) => memory.forTurn(who, channel, message, roleOf),
+    })
+    const made = await service.createAgent({ handle: 'compta', name: 'Compta', provider: 'route-a', model: 'm', eurPerMonth: 5 }, owner)
+    const channel = await service.createChannel({ title: 'Direction', members: [owner, 'admin@datanalysis.re'], agents: [made.id] }, owner)
+    const turn = async (text: string) => {
+      turns.launch(await service.postMessage(channel.id, owner, text))
+      await turns.settled()
+      return engine.seen.at(-1)?.prompt ?? ''
+    }
+    expect(await turn('@compta la facture ?')).toContain('Les marges de la facture.')
+    await service.updateChannel(channel.id, { addMembers: [lea] }, owner)
+    const after = await turn('@compta et la facture maintenant ?')
+    expect(after).not.toContain('Les marges de la facture.')
+    expect(after).toContain('La facture part au mois.')
   })
 
   it('a memory not ready: unavailable, never empty', async () => {
