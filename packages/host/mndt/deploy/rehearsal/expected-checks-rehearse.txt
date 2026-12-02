@@ -78,6 +78,7 @@ qwen-template-off
 no-thought-served
 role-routes
 memory-ready
+memory-backup
 memory-isolation
 scan-witness
 scheduler-fires

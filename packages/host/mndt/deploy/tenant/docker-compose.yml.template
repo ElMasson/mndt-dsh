@@ -176,6 +176,27 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # The memory's backups: a complete pg_dump at start then every 24 h, kept
+  # MNDT_MEMORY_BACKUP_DAYS days and no longer (an erased note goes from the backups
+  # with them). The base's superuser alone sees every row: its password, here too.
+  memory-backup:
+    image: __MEMORY_IMAGE__
+    entrypoint: ["sh", "/opt/memory/backup.sh"]
+    user: "999:999"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MNDT_MEMORY_HOST: memory-db
+      MNDT_MEMORY_BACKUP_DAYS: "__MEMORY_BACKUP_DAYS__"
+    volumes:
+      - __APP__/memory/backup.sh:/opt/memory/backup.sh:ro
+      - __CONF__/memory_super:/run/secrets/mndt-memory-super:ro
+      - __MEMORY_BACKUPS__:/backups
+    networks:
+      memory: {}
+    restart: unless-stopped
+
   # The memory's migrations, once per `up -d`: mndt_owner applies what is not yet
   # applied (deploy/memory/migrations) and exits. The only container that mounts the
   # owner's password; the workbench waits for the schema whatever the order.

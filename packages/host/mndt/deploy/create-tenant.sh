@@ -93,6 +93,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 app="/opt/mndt/$slug"; conf="/etc/mndt/$slug"; data="/data/mndt/$slug/live"
 # The memory base's data: beside the state, never under it (the workbench mounts the state).
 memory_data="/data/mndt/$slug/memory-db"
+# The memory's daily backups (memory-backup): outside /state and outside the base's own folder.
+memory_backups="/data/mndt/$slug/memory-backups"
 # Root, checked before anything is written: the secrets and the sign-in list
 # must belong to the proxy (65532), or it stops at its next start. Only a test
 # root (MNDT_ROOT) may be rendered unprivileged. A test switch left in a root
@@ -198,7 +200,13 @@ for secret in memory_super memory_owner memory_app; do
 done
 # Read by the base's postgres (999) at its first start and by memory-migrate (999); root reads the application's in the workbench.
 if [ "$(id -u)" = 0 ]; then chown 999:999 "$root$conf/memory_super" "$root$conf/memory_owner" "$root$conf/memory_app"; fi
-mkdir -p "$root$memory_data"
+mkdir -p "$root$memory_data" "$root$memory_backups"
+# Written by memory-backup (999); kept MNDT_MEMORY_BACKUP_DAYS days (model.env; 1 to 30, default 7).
+if [ "$(id -u)" = 0 ]; then chown 999:999 "$root$memory_backups" && chmod 700 "$root$memory_backups"; fi
+# model.env may not exist yet (a first run writes it below): nothing set, 7 days.
+backup_days=$( { sed -n 's/^MNDT_MEMORY_BACKUP_DAYS=\([0-9]*\)$/\1/p' "$root$data/model.env" 2>/dev/null || true; } | tail -1)
+case ${backup_days:-x} in ''|x|*[!0-9]*) backup_days=7 ;; esac
+if [ "$backup_days" -lt 1 ] || [ "$backup_days" -gt 30 ]; then backup_days=7; fi
 # The sign-on proxy's signing key: oauth2-proxy signs each request it relays
 # (GAP-Signature), and the gateway serves nothing else. One value, two files:
 # the gateway reads the key, the proxy its env file; neither is in the compose.
@@ -245,7 +253,7 @@ render() {
       -e "s|__CLIENT_ID__|$client_id|g" \
       -e "s|__ORG_NAME__|$org_name|g" -e "s|__ENV__|$env_name|g" -e "s|__GATEWAY_CODE__|$gateway_code|g" -e "s|__TOOLS_CODE__|$tools_code|g" \
       -e "s|__MACHINES_IMAGE__|$machines_image|g" -e "s|__PC_IMAGE__|$pc_image|g" \
-      -e "s|__MEMORY_IMAGE__|$memory_image|g" -e "s|__MEMORY_DATA__|$memory_data|g" \
+      -e "s|__MEMORY_IMAGE__|$memory_image|g" -e "s|__MEMORY_DATA__|$memory_data|g" -e "s|__MEMORY_BACKUPS__|$memory_backups|g" -e "s|__MEMORY_BACKUP_DAYS__|$backup_days|g" \
       -e "s|__EGRESS_DENY__|$egress_deny|g" -e "s|__EGRESS_CODE__|$egress_code|g" -e "s|__DOCKER_GID__|$docker_gid|g" "$1"
 }
 # The tenant's role table: the owner first; the team is added by hand. A change
@@ -268,6 +276,8 @@ install_file "$here/gateway/server.mjs" "$root$app/gateway/server.mjs" || exit 1
 mkdir -p "$root$app/memory/initdb"
 install_file "$here/memory/initdb/10-roles.sh" "$root$app/memory/initdb/10-roles.sh" || exit 1
 chmod 755 "$root$app/memory/initdb/10-roles.sh"
+install_file "$here/memory/backup.sh" "$root$app/memory/backup.sh" || exit 1
+chmod 755 "$root$app/memory/backup.sh"
 # The connector machinery of the adapters lane, at this tenant's paths: the
 # renderer and the catalog beside the gateway, the tools the workbench runs in
 # its tools folder (code, refreshed on each run; no secret among them).

@@ -213,6 +213,10 @@ memory_secrets() { # <create-tenant.sh>
   [ -f "$conf/memory_owner" ] || return 0
   memory_image=$(sed -n 's/^memory_image=//p' "$1")
   docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
+  # The backups' folder too: memory-backup writes it as 999.
+  local backups=$root/data/mndt/datanalysis/memory-backups
+  [ -d "$backups" ] && docker run --rm -v "$backups:/b" --entrypoint chown "$memory_image" 999:999 /b >/dev/null
+  return 0
 }
 memory_secrets "$deploy/create-tenant.sh" || die memory-secrets "the memory's passwords could not be given to the base's uid"
 cat > "$data/model.env" <<ENV
@@ -232,7 +236,7 @@ MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/mod
 fake_scaleway
 # An admin who is not the owner: missions and automations stay closed to them.
 printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
-sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
     -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
     -e "s#image: mndt-workbench:local#image: $image#" \
     -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
@@ -454,6 +458,25 @@ if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ] && [ "$mem_status" = 200 ] 
 else
   echo "KO  memory-ready  memory-migrate exit ${migrate_code} « ${migrate_said:-no schema line} »; GET /memory ${mem_status:-none}: $(head -c 200 "$root/memory.json" 2>/dev/null)"
 fi
+# The memory's backups (memory-backup): a first complete dump at start, which a
+# restore can list; then a backup made by hand (--once, the rollback's) that takes
+# out a dump older than MNDT_MEMORY_BACKUP_DAYS, planted for the purpose.
+first=""
+for _ in $(seq 1 60); do
+  first=$(docker exec $project-memory-backup sh -c 'ls /backups/mndt-*.dump 2>/dev/null | head -1' 2>/dev/null || true)
+  [ -n "$first" ] && break; sleep 2
+done
+tables=$( [ -n "$first" ] && docker exec $project-memory-backup sh -c "pg_restore --list '$first' | grep -c 'TABLE DATA memory'" 2>/dev/null || echo 0)
+docker exec $project-memory-backup sh -c 'touch -d "2000-01-01 00:00" /backups/mndt-2000-01-01T000000Z.dump' >/dev/null 2>&1 || true
+once=$(docker exec $project-memory-backup sh /opt/memory/backup.sh --once 2>&1 | tr '\n' ';')
+left=$(docker exec $project-memory-backup sh -c 'ls /backups' 2>/dev/null | tr '\n' ' ')
+if [ -n "$first" ] && [ "${tables:-0}" -ge 4 ] && [[ $once == *"rotated out /backups/mndt-2000-01-01T000000Z.dump"* ]] && [[ $left != *"mndt-2000-01-01"* ]] \
+   && [ "$(docker exec $project-memory-backup sh -c 'ls /backups/mndt-*.dump | wc -l')" -ge 2 ]; then
+  echo "OK  memory-backup  first dump ${first##*/} at start ($tables tables of the memory); --once wrote another and rotated out the one older than the days kept"
+else
+  echo "KO  memory-backup  first « ${first:-none} », $tables table(s); --once « $once »; left « $left »"
+fi
+
 # The memory base holds the scopes itself (memory phase 1): run in the workbench,
 # as the application's role, against the tenant's base (memory-isolation.mjs).
 # The role cannot bypass row security nor switch it off; each scope and each
