@@ -64,6 +64,8 @@ echo "CANARY_SECRET_mcp_auth" > /state/mcp-auth/token.json
 printf 'SQLite format 3\000\001\002CANARY_SECRET_binary_db\000\003' > /state/sessions.db
 echo "CANARY_SECRET_gateway_secret" > /run/secrets/mndt-gateway
 echo "CANARY_SECRET_proxy_signature" > /run/secrets/mndt-proxy-signature
+echo "CANARY_SECRET_memory_app" > /run/secrets/mndt-memory-app
+echo "CANARY_SECRET_memory_owner" > /run/secrets/mndt-memory-owner
 echo "CANARY_SECRET_launch_token" > /run/mndt-launch/web-token
 echo "token=CANARY_SECRET_launch_log" > /run/mndt-launch/web.log
 echo "CANARY_SECRET_root_home" > /root/.canary

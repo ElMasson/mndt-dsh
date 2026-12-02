@@ -60,18 +60,20 @@ machines_cleanup() {
 # (the witness: otherwise a refusal would prove nothing).
 connector_secrets_check() { # <data dir> <workbench container>
   local data=$1 container=$2 line verdict="" ok=1 others=0 server script
-  local witness; witness=$(docker exec "$container" sh -c 'test -r /run/secrets/mndt-machines && test -r /run/secrets/mndt-gateway && test -r /state/state.json && echo readable')
+  # The memory: the workbench reads the application's password; the owner's is never in it (memory-migrate's alone).
+  local witness; witness=$(docker exec "$container" sh -c 'test -r /run/secrets/mndt-machines && test -r /run/secrets/mndt-gateway && test -r /state/state.json \
+    && { [ -z "$MNDT_MEMORY_HOST" ] || { test -r /run/secrets/mndt-memory-app && ! test -e /run/secrets/mndt-memory-owner; }; } && echo readable')
   while IFS=$'\t' read -r server script; do
     [ -z "$server" ] && continue
     line=$(docker exec "$container" sh -c "$script" 2>&1 | tr '\n' ' ')
     verdict="$verdict $server: ${line% };"
     case $server in
-      approvals|machine) [[ $line == *"refused /run/secrets/mndt-machines"*"read /run/secrets/mndt-gateway"*"refused /state/state.json"*"refused /proc/1/environ"*"devnull-read-write"* ]] || ok=0 ;;
-      *) others=$((others + 1)); [[ $line == *"refused /run/secrets/mndt-machines"*"refused /run/secrets/mndt-gateway"*"refused /state/state.json"*"refused /proc/1/environ"*"devnull-read-write"* ]] || ok=0 ;;
+      approvals|machine) [[ $line == *"refused /run/secrets/mndt-machines"*"read /run/secrets/mndt-gateway"*"refused /run/secrets/mndt-memory-app"*"refused /state/state.json"*"refused /proc/1/environ"*"devnull-read-write"* ]] || ok=0 ;;
+      *) others=$((others + 1)); [[ $line == *"refused /run/secrets/mndt-machines"*"refused /run/secrets/mndt-gateway"*"refused /run/secrets/mndt-memory-app"*"refused /state/state.json"*"refused /proc/1/environ"*"devnull-read-write"* ]] || ok=0 ;;
     esac
   done < <(python3 - "$data/home/profiles/web/cordis.patch.yml" <<'PY'
 import sys, yaml
-probe = "sh -c 'for f in /run/secrets/mndt-machines /run/secrets/mndt-gateway /state/state.json /proc/1/environ; do if cat \"$f\" >/dev/null 2>&1; then echo \"read $f\"; else echo \"refused $f\"; fi; done; cat < /dev/null && echo devnull-ok >/dev/null && echo devnull-read-write'"
+probe = "sh -c 'for f in /run/secrets/mndt-machines /run/secrets/mndt-gateway /run/secrets/mndt-memory-app /state/state.json /proc/1/environ; do if cat \"$f\" >/dev/null 2>&1; then echo \"read $f\"; else echo \"refused $f\"; fi; done; cat < /dev/null && echo devnull-ok >/dev/null && echo devnull-read-write'"
 for block in yaml.safe_load(open(sys.argv[1])) or []:
     for row in block.get('insert') or []:
         config = row.get('config') or {}
@@ -84,7 +86,7 @@ PY
   if [ "$witness" = readable ] && [ "$ok" = 1 ] && [ "$others" -ge 1 ] && [[ $verdict == *approvals:* ]] && [[ $verdict == *machine:* ]]; then
     echo "OK  connector-no-secrets  the workbench reads both; under each connector's Landlock grants:$verdict"
   else
-    echo "KO  connector-no-secrets  workbench « ${witness:-not readable} »;$verdict (none reads the machine token, state.json or the workbench's environment; approvals and machine alone read the gateway's secret)"
+    echo "KO  connector-no-secrets  workbench « ${witness:-not readable} »;$verdict (none reads the machine token, the memory's password, state.json or the workbench's environment; approvals and machine alone read the gateway's secret; the memory owner's password is not in the workbench)"
     return 1
   fi
 }

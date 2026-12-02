@@ -213,8 +213,12 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     expect(rendered.services.proxy?.env_file).toEqual(['/etc/mndt/datanalysis/proxy_signature.env'])
     expect(Object.keys(rendered.services.gateway?.networks as object).sort()).toEqual(['front', 'ingress'])
     expect(rendered.services.gateway?.environment?.LISTEN_ALIAS).toBe('gateway-ingress')
-    // The workbench joins the machines network too (the API asks the sidecar), never the ingress.
-    expect(Object.keys(rendered.services.workbench?.networks as object).sort()).toEqual(['front', 'machines'])
+    // The workbench joins the machines network too (the API asks the sidecar), and the memory one (its base), never the ingress.
+    expect(Object.keys(rendered.services.workbench?.networks as object).sort()).toEqual(['front', 'machines', 'memory'])
+    // The memory base: alone with the workbench on an internal network, nothing published.
+    expect(rendered.networks.memory?.internal).toBe(true)
+    expect(Object.keys(rendered.services['memory-db']?.networks as object)).toEqual(['memory'])
+    expect((rendered.services['memory-db'] as { ports?: unknown } | undefined)?.ports).toBeUndefined()
     // The shell binds the address of its name on the gateway's network only.
     expect((rendered.services.workbench?.networks as Record<string, { aliases?: string[] }>).front?.aliases).toEqual(['workbench-front'])
     expect(rendered.services.workbench?.environment?.WEB_HOST_ALIAS).toBe('workbench-front')
