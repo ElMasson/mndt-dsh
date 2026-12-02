@@ -182,7 +182,11 @@ export function createHttpFace(): MndtFace {
       await call('/members/revoke', { method: 'POST', body: JSON.stringify({ subject }) })
       return { subject, role: 'none' }
     }),
-    search: async query => (await bodyOf<{ hits: readonly SearchRow[] }>(await call('/search?q=' + encodeURIComponent(query)))).hits,
+    search: async (query) => {
+      const body = await bodyOf<{ hits?: unknown; memoryUnavailable?: unknown }>(await call('/search?q=' + encodeURIComponent(query)))
+      if (!Array.isArray(body.hits)) throw new Error('unreadable search')
+      return { hits: body.hits as readonly SearchRow[], memoryUnavailable: body.memoryUnavailable === true }
+    },
     cancelMission: missionId => outcomeOf(async () => {
       const body = await bodyOf<MissionRow>(await call(`/missions/${encodeURIComponent(missionId)}/cancel`, {
         method: 'POST',

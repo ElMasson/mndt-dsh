@@ -7,7 +7,7 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
-import { MemoryScreen } from './memory.tsx'
+import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
@@ -213,18 +213,29 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [search, setSearch] = useState<string | undefined>(undefined)
   const [searchIndex, setSearchIndex] = useState(0)
   const [serverHits, setServerHits] = useState<readonly SearchRow[]>([])
+  // The core searched without the memory: its notes are missing from the hits, and that is said.
+  const [searchMemoryOff, setSearchMemoryOff] = useState(false)
 
   useEffect(() => {
     const needle = (search ?? '').trim()
     if (needle.length < 2) {
       setServerHits([])
+      setSearchMemoryOff(false)
       return
     }
     let cancelled = false
     const timer = window.setTimeout(() => {
       api.search(needle)
-        .then((hits) => { if (!cancelled) setServerHits(hits) })
-        .catch(() => { if (!cancelled) setServerHits([]) })
+        .then((answer) => {
+          if (cancelled) return
+          setServerHits(answer.hits)
+          setSearchMemoryOff(answer.memoryUnavailable)
+        })
+        .catch(() => {
+          if (cancelled) return
+          setServerHits([])
+          setSearchMemoryOff(false)
+        })
     }, 200)
     return () => {
       cancelled = true
@@ -1854,26 +1865,29 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 <section className="mw-screen" data-testid="team-memory">
                   <h1 className="mw-title">{t('shell.memory')}</h1>
                   <p className="mw-intro">{t('shell.memory-intro')}</p>
-                  <div className="mw-memory-columns">
-                    {MEMORY_COLUMNS.map((column) => {
-                      const notes = state.memories.filter(memory => memory.scope === column.scope)
-                      return (
-                        <section key={column.scope} className="mw-memory-column" aria-label={t(column.title)}>
-                          <h2 className="mw-memory-title"><Icon name={column.icon} />{t(column.title)}</h2>
-                          <p className="mw-memory-help">{t(column.help)}</p>
-                          {notes.length === 0 ? <p className="mw-memory-none">{t('shell.memory-none')}</p> : notes.map(memory => (
-                            <article key={memory.id} className="mw-memory-card" data-testid="team-memory-card">
-                              <p className="mw-memory-text">{memory.text}</p>
-                              <p className="mw-memory-meta">
-                                <span className="mw-chip">{t(kindOf(memory.kind))}</span>
-                                {t('shell.memory-kept-by', { name: shownName(memory.createdBy, team.names) })}
-                              </p>
-                            </article>
-                          ))}
-                        </section>
-                      )
-                    })}
-                  </div>
+                  {/* The base did not answer: no column, never an empty memory (« Rien de retenu ») where it is unread. */}
+                  {state.memoryUnavailable === true ? <p className="mw-empty" role="alert" data-testid="memory-unavailable">{t('shell.memory-unavailable')}</p> : (
+                    <div className="mw-memory-columns">
+                      {MEMORY_COLUMNS.map((column) => {
+                        const notes = state.memories.filter(memory => memory.scope === column.scope)
+                        return (
+                          <section key={column.scope} className="mw-memory-column" aria-label={t(column.title)}>
+                            <h2 className="mw-memory-title"><Icon name={column.icon} />{t(column.title)}</h2>
+                            <p className="mw-memory-help">{t(column.help)}</p>
+                            {notes.length === 0 ? <p className="mw-memory-none">{t('shell.memory-none')}</p> : notes.map(memory => (
+                              <article key={memory.id} className="mw-memory-card" data-testid="team-memory-card">
+                                <p className="mw-memory-text">{memory.text.slice(0, NOTE_TEXT_MAX)}</p>
+                                <p className="mw-memory-meta">
+                                  <span className="mw-chip">{t(kindOf(memory.kind))}</span>
+                                  {t('shell.memory-kept-by', { name: shownName(memory.createdBy, team.names) })}
+                                </p>
+                              </article>
+                            ))}
+                          </section>
+                        )
+                      })}
+                    </div>
+                  )}
                 </section>
               )}
             />
@@ -2108,6 +2122,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               }}
             />
             <div className="mndt-search-results">
+              {searchMemoryOff && search.trim() !== ''
+                ? <p className="mndt-empty" role="status" data-testid="search-memory-unavailable">{t('shell.search-memory-unavailable')}</p>
+                : undefined}
               {searchHits.length === 0 ? <p className="mndt-empty">{search.trim() === '' ? t('ui.tapez-un-mot-pour-chercher') : t('ui.aucun-resultat')}</p> : undefined}
               {searchHits.map((hit, index) => (
                 <button

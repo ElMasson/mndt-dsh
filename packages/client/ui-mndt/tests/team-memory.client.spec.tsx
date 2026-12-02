@@ -85,6 +85,8 @@ describe('what is served is not trusted blindly', () => {
     await waitFor(() => { expect(texts()).toEqual(['Je préfère le matin']) })
     expect(noteOf(note('n', 'person', you, '  '))).toBeUndefined()
     expect(noteOf({ ...note('n', 'person', you, 'x'), createdAt: 'hier' })).toBeUndefined()
+    // The core's bound: a longer text served is cut, never laid out whole.
+    expect(noteOf(note('n', 'person', you, 'y'.repeat(5000)))?.text.length).toBe(4000)
     for (const bad of [undefined, {}, { minRole: 'admin' }, { minRole: 'admin', domains: ['Finance !'] }, { minRole: 'constructor', domains: [] }]) {
       expect(audienceOf(bad)).toBeUndefined()
     }

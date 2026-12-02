@@ -154,7 +154,7 @@ describe('client plugin wiring', () => {
     expect((await api.state()).you).toBe('remote')
     expect(await api.runMission('custom', 'x')).toBeTruthy()
     expect(await api.cancelMission('mis_1')).toBeTruthy()
-    expect(await api.search('revue')).toHaveLength(1)
+    expect((await api.search('revue')).hits).toHaveLength(1)
     expect(await api.retryMission('mis_1')).toBeTruthy()
     expect(await api.decide('apr_1', 'approved')).toBeTruthy()
     expect(await api.approveBrief('brf_1')).toBeTruthy()

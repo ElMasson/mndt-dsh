@@ -99,7 +99,11 @@ function remoteFace(ctx: ClientContext): MndtFace | undefined {
     },
     runMission: async (kind, prompt) => (await raw(() => mounted.runMission(kind, prompt))) as never,
     cancelMission: async id => (await raw(() => mounted.cancelMission(id))) as never,
-    search: async query => ((await raw(() => mounted.search(query))) as { hits: never }).hits,
+    search: async (query) => {
+      const body = (await raw(() => mounted.search(query))) as { hits?: unknown; memoryUnavailable?: unknown }
+      if (!Array.isArray(body.hits)) throw new Error('unreadable search')
+      return { hits: body.hits as never, memoryUnavailable: body.memoryUnavailable === true }
+    },
     retryMission: async id => (await raw(() => mounted.retryMission(id))) as never,
     decide: async (id, decision, reason) => (await raw(() => mounted.decide(id, decision, reason))) as never,
     approveBrief: async id => (await raw(() => mounted.approveBrief(id))) as never,

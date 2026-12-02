@@ -58,6 +58,9 @@ export function audienceOf(raw: unknown): Audience | undefined {
   return read.length === domains.length ? { minRole, domains: read } : undefined
 }
 
+/** The longest note shown: the core's own bound (POST /memory refuses beyond it). A longer text served is cut, never laid out whole. */
+export const NOTE_TEXT_MAX = 4000
+
 /** @param raw - a scope as served. @returns it, or undefined. */
 export function scopeOf(raw: unknown): MemoryNote['scope'] | undefined {
   const s = recordOf(raw)
@@ -71,7 +74,7 @@ export function noteOf(raw: unknown): MemoryNote | undefined {
   const n = recordOf(raw)
   const id = textOf(n?.id)
   const scope = scopeOf(n?.scope)
-  const text = textOf(n?.text)
+  const text = textOf(n?.text)?.slice(0, NOTE_TEXT_MAX)
   const createdBy = textOf(n?.createdBy)
   const createdAt = textOf(n?.createdAt)
   if (n === undefined || id === undefined || scope === undefined || text === undefined || createdBy === undefined
@@ -156,7 +159,7 @@ export function memoryProposalOf(card: { readonly kind: string }): MemoryProposa
   if (card.kind !== 'propose_memory') return undefined
   const p = recordOf((card as { readonly memoryProposal?: unknown }).memoryProposal)
   const kind = KINDS.find(k => k === p?.kind)
-  const text = textOf(p?.text)
+  const text = textOf(p?.text)?.slice(0, NOTE_TEXT_MAX)
   const scope = scopeOf(p?.scope)
   if (p === undefined || kind === undefined || text === undefined || text.length > MAX_NOTE || scope === undefined) return undefined
   const audience = p.audience === undefined ? undefined : audienceOf(p.audience)

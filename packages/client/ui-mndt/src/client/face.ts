@@ -15,6 +15,12 @@ export interface SearchRow {
   readonly detail: string
 }
 
+/** What a search returns: its hits, and whether the memory could not be searched (its notes are then missing, said). */
+export interface SearchAnswer {
+  readonly hits: readonly SearchRow[]
+  readonly memoryUnavailable: boolean
+}
+
 export interface MissionRow {
   readonly id: string
   readonly kind: string
@@ -116,6 +122,8 @@ export interface PageStateRow {
   readonly briefs: readonly BriefRow[]
   readonly approvals: readonly ApprovalRow[]
   readonly memories: readonly MemoryRow[]
+  /** `true`: the memory base did not answer, `memories` is not the memory (never an empty one). */
+  readonly memoryUnavailable?: unknown
   readonly mandates?: readonly MandateRow[]
 }
 
@@ -205,7 +213,7 @@ export interface MndtFace {
   state(): Promise<PageStateRow>
   runMission(kind: string, prompt: string): Promise<OutcomeRow<{ readonly mission: MissionRow; readonly brief?: BriefRow }>>
   cancelMission(id: string): Promise<OutcomeRow<MissionRow>>
-  search(query: string): Promise<readonly SearchRow[]>
+  search(query: string): Promise<SearchAnswer>
   retryMission(id: string): Promise<OutcomeRow<MissionRow>>
   /**
    * Decide a card. `showsProposal`: the screen shows the whole agent a propose_agent card would
