@@ -406,13 +406,14 @@ else
 fi
 # The space's default roles.json (deploy/llm/roles.json): each kind of call is
 # played on its role's route, whatever agent plays it — the « jugement » route
-# (GLM) for the verifier, the synthesis, the council's framing and synthesis and
-# the briefing; the « volume » route (Qwen) for the workers, the peers' advice
+# (GLM) for the verifier, the synthesis, the council's framing and the briefing; the « volume » route (Qwen) for the workers, the peers' advice
 # and the missions. Each kind is seen at least once: a kind no call reached
 # proves nothing. The author, a council member and the reading of advice keep
-# their agent's model: listed, not checked.
+# their agent's model: listed, not checked. The council's synthesis shares the
+# council's role with its framing (model-roles.ts stepRole: cf and cs): the framing
+# proves that route, and no council of the drive decides by synthesis (by vote).
 role_bad=""; role_absent=""; role_seen=""
-for pair in verifier:glm-5.3 synthesis:glm-5.3 council-framing:glm-5.3 council-synthesis:glm-5.3 briefing:glm-5.3 worker:fake-qwen help-peer:fake-qwen mission:fake-qwen; do
+for pair in verifier:glm-5.3 synthesis:glm-5.3 council-framing:glm-5.3 briefing:glm-5.3 worker:fake-qwen help-peer:fake-qwen mission:fake-qwen; do
   kind=${pair%%:*}; want=${pair#*:}
   models=$(printf '%s\n' "$all_efforts" | awk -v k="$kind" 'NF && $5 == k { print $4 }' | sort | uniq -c | awk '{ printf "%s×%s ", $2, $1 }')
   if [ -z "$models" ]; then role_absent="$role_absent $kind"; continue; fi

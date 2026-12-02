@@ -73,6 +73,7 @@ export interface MockChat extends ChatFace {
   pauseSchedule: NonNullable<ChatFace['pauseSchedule']>
   resumeSchedule: NonNullable<ChatFace['resumeSchedule']>
   deleteSchedule: NonNullable<ChatFace['deleteSchedule']>
+  runSchedule: NonNullable<ChatFace['runSchedule']>
 }
 
 /**
@@ -376,6 +377,7 @@ export function createMockChat(
       return settle(() => [...schedules.values()].filter((s) => {
         const d = s.destination as { kind?: string; channelId?: string; member?: string } | undefined
         if ('agentId' in query) return s.agentId === query.agentId
+        if (!('channelId' in query)) return true
         const lane = channels.get(query.channelId)
         return d?.kind === 'channel' ? d.channelId === query.channelId : lane?.kind === 'solo' && lane.members[0] === d?.member
       }))
@@ -393,6 +395,14 @@ export function createMockChat(
         if ((row.can as { resume?: boolean } | undefined)?.resume !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
         const { pausedBecause: _was, ...rest } = row
         schedules.set(id, { ...rest, state: 'active' })
+      })
+    },
+    runSchedule(id) {
+      return settle(() => {
+        const row = scheduleOfId(id)
+        if ((row.can as { run?: boolean } | undefined)?.run !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
+        if (row.running === true) throw new ChatRefusal('running', 409, 'schedule-running')
+        schedules.set(id, { ...row, running: true })
       })
     },
     deleteSchedule(id) {

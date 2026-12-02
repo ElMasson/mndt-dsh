@@ -143,13 +143,14 @@ export function createHttpChat(
     stopMachine: async () => (await post<{ machine?: unknown }>('/me/machine/stop', {})).machine,
     machineMembers: async () => get<unknown>('/machines/members'),
     schedules: async (query) => {
-      const at = 'channelId' in query ? `channelId=${id(query.channelId)}` : `agentId=${id(query.agentId)}`
-      const body = await get<{ schedules?: unknown }>(`/schedules?${at}`)
+      const at = 'channelId' in query ? `?channelId=${id(query.channelId)}` : 'agentId' in query ? `?agentId=${id(query.agentId)}` : ''
+      const body = await get<{ schedules?: unknown }>(`/schedules${at}`)
       const rows: unknown = body.schedules
       return Array.isArray(rows) ? rows.map((row: unknown) => row) : []
     },
     pauseSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/pause`, {}) },
     resumeSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/resume`, {}) },
+    runSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/run`, {}) },
     deleteSchedule: async (scheduleId) => { await remove<Record<string, unknown>>(`/schedules/${id(scheduleId)}`) },
     deleteSkill: async (slug) => { await post<Record<string, unknown>>(`/skills/${id(slug)}/delete`, {}) },
     mounted: async () => {

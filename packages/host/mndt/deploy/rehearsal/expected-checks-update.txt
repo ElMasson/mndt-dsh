@@ -48,6 +48,7 @@ probe-turn
 prompt-cache-prefix
 route-fallback
 route-direct
+route-lifted
 restart-closes
 restart-closes-council
 routes-real-scaleway

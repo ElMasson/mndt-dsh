@@ -4,10 +4,10 @@
  * cadence is a structure, said in words here (a technical format, not a judgement); its next runs
  * are the host's, shown in the instance's time zone so « à 08:00 » and the runs agree.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
-import type { ChatAgent, ChatFace } from './chat.ts'
+import type { ChatAgent, ChatFace, ScheduleQuery } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { euros, pageLanguage } from './format.ts'
 import { renderBrief } from './markdown.tsx'
@@ -189,7 +189,11 @@ export interface ScheduleRow {
   readonly eurThisMonth?: number
   readonly eurPerMonthMax?: number
   readonly missed: number
-  readonly can: { readonly pause: boolean; readonly resume: boolean; readonly delete: boolean }
+  readonly can: { readonly pause: boolean; readonly resume: boolean; readonly delete: boolean; readonly run: boolean }
+  /** Where its result is published. */
+  readonly destination?: Destination
+  /** The migrated morning briefing (PR 3). */
+  readonly briefing: boolean
 }
 
 const PAUSED = ['failures', 'agent-retired', 'agent-left', 'requester-left', 'owner'] as const
@@ -229,9 +233,22 @@ export function scheduleRowOf(raw: unknown): ScheduleRow | undefined {
     ...(eurPerMonthMax === undefined ? {} : { eurPerMonthMax }),
     missed: Number.isInteger(r.missed) && (r.missed as number) > 0 ? r.missed as number : 0,
     running: r.running === true,
-    can: { pause: can.pause === true, resume: can.resume === true, delete: can.delete === true },
+    can: { pause: can.pause === true, resume: can.resume === true, delete: can.delete === true, run: can.run === true },
+    briefing: r.kind === 'briefing',
+    ...(destinationOf(r.destination) === undefined ? {} : { destination: destinationOf(r.destination) as Destination }),
   }
 }
+
+type RefusalKey = 'scheduleNotAllowed' | 'scheduleAlreadyRunning' | 'scheduleCeiling' | 'scheduleNoAgent' | 'scheduleNoRequester'
+  | 'scheduleAgentBusy' | 'endRoute' | 'scheduleBriefingKept'
+const REFUSALS: ReadonlyMap<string, RefusalKey> = new Map<string, RefusalKey>([
+  ['not-allowed', 'scheduleNotAllowed'], ['schedule-running', 'scheduleAlreadyRunning'], ['ceiling-reached', 'scheduleCeiling'],
+  ['agent-retired', 'scheduleNoAgent'], ['agent-left', 'scheduleNoAgent'], ['requester-left', 'scheduleNoRequester'],
+  ['agent-busy', 'scheduleAgentBusy'], ['route-unreachable', 'endRoute'], ['briefing-is-kept', 'scheduleBriefingKept'],
+])
+
+/** How often the tasks are read again while one runs, in milliseconds. */
+const RUNNING_MS = 5000
 
 /**
  * @param failure - a refused gesture or a failed read. @param t - the copy.
@@ -240,13 +257,14 @@ export function scheduleRowOf(raw: unknown): ScheduleRow | undefined {
  */
 function scheduleRefusal(failure: unknown, t: ChatTranslate): string {
   if (failure instanceof ChatRefusal) {
-    if (failure.code === 'not-allowed') return t('scheduleNotAllowed')
+    const key = failure.code === undefined ? undefined : REFUSALS.get(failure.code)
+    if (key !== undefined) return t(key)
     if (failure.status === 404) return t('scheduleGone')
   }
   return t('scheduleUnavailable')
 }
 
-export type ScheduleFace = Pick<ChatFace, 'schedules' | 'pauseSchedule' | 'resumeSchedule' | 'deleteSchedule'>
+export type ScheduleFace = Pick<ChatFace, 'schedules' | 'pauseSchedule' | 'resumeSchedule' | 'deleteSchedule' | 'runSchedule'>
 
 /**
  * The tasks a channel receives, or an agent runs: one line each, its state, its next run, its cost,
@@ -254,21 +272,30 @@ export type ScheduleFace = Pick<ChatFace, 'schedules' | 'pauseSchedule' | 'resum
  */
 export function ScheduleList(props: {
   readonly face: ScheduleFace
-  readonly query: { readonly channelId: string } | { readonly agentId: string }
+  readonly query: ScheduleQuery
+  /** Where a task publishes, in words: shown when the list holds tasks of several places. */
+  readonly where?: ((destination: Destination) => string) | undefined
   readonly agents: readonly ChatAgent[]
+  /** The tasks read, for a screen that shows something else beside them. */
+  readonly onRows?: ((rows: readonly ScheduleRow[]) => void) | undefined
   readonly t: ChatTranslate
 }): ReactNode {
-  const { face, t } = props
+  const { face, t, onRows } = props
+  const [started, setStarted] = useState<string | undefined>(undefined)
+  // One gesture at a time: a run costs, a second click before the first answer starts nothing.
+  const inFlight = useRef(false)
   const [rows, setRows] = useState<readonly ScheduleRow[] | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [confirming, setConfirming] = useState<string | undefined>(undefined)
-  const key = 'channelId' in props.query ? `c:${props.query.channelId}` : `a:${props.query.agentId}`
+  const key = 'channelId' in props.query ? `c:${props.query.channelId}` : 'agentId' in props.query ? `a:${props.query.agentId}` : 'all'
   const load = useCallback(async (): Promise<void> => {
     if (face.schedules === undefined) return
     try {
       const served = await face.schedules(props.query)
-      setRows(served.map(scheduleRowOf).filter((r): r is ScheduleRow => r !== undefined))
+      const read = served.map(scheduleRowOf).filter((r): r is ScheduleRow => r !== undefined)
+      setRows(read)
+      onRows?.(read)
       setError(undefined)
     } catch (failure) {
       // A core without the route (before #161) serves no list: nothing to show, not an error.
@@ -278,19 +305,31 @@ export function ScheduleList(props: {
       }
       setError(scheduleRefusal(failure, t))
     }
-  }, [face, key, t])
+  }, [face, key, t, onRows])
   useEffect(() => { void load() }, [load])
+  // « en cours » goes away by itself; nothing is read again while nothing runs.
+  useEffect(() => {
+    if (rows?.some(r => r.running) !== true) return
+    const timer = setTimeout(() => { void load() }, RUNNING_MS)
+    return () => { clearTimeout(timer) }
+  }, [rows, load])
   const act = async (id: string, gesture: (() => Promise<void>) | undefined): Promise<void> => {
-    if (gesture === undefined) return
+    if (gesture === undefined || inFlight.current) return
+    inFlight.current = true
     setBusy(id)
     setError(undefined)
+    setStarted(undefined)
+    let refused: string | undefined
     try {
       await gesture()
     } catch (failure) {
-      setError(scheduleRefusal(failure, t))
+      refused = scheduleRefusal(failure, t)
     }
     setConfirming(undefined)
     await load()
+    // After the list is read again (which clears the former error): the refusal stays said.
+    if (refused !== undefined) setError(refused)
+    inFlight.current = false
     setBusy(undefined)
   }
   if (rows === undefined && error === undefined) return undefined
@@ -307,6 +346,7 @@ export function ScheduleList(props: {
               <span className="mw-ctx-strong">{r.title}</span>
               {r.cadence === undefined ? '' : ` · ${cadenceWords(r.cadence, t)}`}
               {agent === undefined ? '' : ` · @${agent.handle}`}
+              {props.where === undefined || r.destination === undefined ? '' : ` · ${t('scheduleWhere')} ${props.where(r.destination)}`}
               <span className="mw-chip" data-testid="schedule-state">{t(r.state === 'active' ? 'scheduleActive' : 'schedulePaused')}</span>
               {r.running ? <span className="mw-chip mw-chip-strong" data-testid="schedule-running">{t('scheduleRunning')}</span> : undefined}
             </p>
@@ -330,7 +370,26 @@ export function ScheduleList(props: {
             {r.missed === 0 ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="schedule-missed">{t(r.missed === 1 ? 'scheduleMissedOne' : 'scheduleMissedMany', { n: r.missed })}</p>
             )}
+            {started === r.id && error === undefined ? (
+              <p className="mw-ctx-small" role="status" data-testid="schedule-started">{t('scheduleStarted')}</p>
+            ) : undefined}
             <div className="mw-ctx-actions">
+              {/* The host says who may (« can.run »); a paused task run by a decider stays paused. */}
+              {r.can.run && !r.running && face.runSchedule !== undefined ? (
+                <button
+                  type="button"
+                  className="mw-secondary"
+                  disabled={busy !== undefined}
+                  onClick={() => {
+                    void act(r.id, async () => {
+                      await face.runSchedule?.(r.id)
+                      setStarted(r.id)
+                    })
+                  }}
+                >
+                  {t('scheduledRunNow')}
+                </button>
+              ) : undefined}
               {r.state === 'active' && r.can.pause ? (
                 <button type="button" className="mw-secondary" disabled={busy === r.id} onClick={() => { void act(r.id, face.pauseSchedule === undefined ? undefined : () => face.pauseSchedule?.(r.id) ?? Promise.resolve()) }}>{t('schedulePause')}</button>
               ) : undefined}
