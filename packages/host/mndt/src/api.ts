@@ -308,7 +308,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
   }
   /** @param error - what the base answered. @returns its refusal as the host's, or rethrows any other fault. */
   const memoryRefusal = (error: unknown): MndtApiResponse => {
-    if (error instanceof MemoryRefusal) return respond(error.code === 'invalid' ? 400 : 403, { error: error.message, code: error.code })
+    // The host's sentence by code, never an error's own text (publicFailure.spec.ts).
+    if (error instanceof MemoryRefusal) {
+      return error.code === 'invalid'
+        ? respond(400, { error: 'cette note n’est pas valide', code: 'invalid' })
+        : respond(error.code === 'not-found' ? 404 : 403, { error: error.code === 'not-found' ? 'note introuvable' : 'cette note sort de vos droits', code: error.code })
+    }
     throw error
   }
 
