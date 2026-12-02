@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatAgent, ChatChannel } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import type { ThreadCard } from '../src/client/ChannelView.tsx'
-import { memoryProposalOf } from '../src/client/memory.tsx'
+import { memoryProposalOf, memoryScopeProposalOf } from '../src/client/memory.tsx'
 import { WebCard } from '../src/client/TeamFeed.tsx'
 
 afterEach(cleanup)
@@ -94,5 +94,62 @@ describe('a fact an agent proposes to remember', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'illisible' } })
     fireEvent.click(screen.getByRole('button', { name: 'Refuser' }))
     await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_1', 'rejected', 'illisible') })
+  })
+})
+
+describe('the core\'s reasons, each in a fixed sentence', () => {
+  it('a known code says why; never the core\'s own words', () => {
+    const said: Record<string, string> = {
+      'person-only': 'Une note personnelle se valide par la personne elle-même.',
+      'member-only': 'Une note de canal se valide par un membre de ce canal.',
+      'owner-or-admin': 'La mémoire d\'un agent ou une note d\'entreprise se valide par un owner ou un admin.',
+      'role-too-low': 'L\'audience demandée est au-dessus de votre rôle.',
+      'author-only': 'Le déplacement d\'une note se valide par son auteur seul.',
+      'note-gone': 'La note à déplacer n\'existe plus, ou vous ne pouvez pas la lire.',
+      'memory-unavailable': 'La mémoire ne répond pas pour l\'instant : réessayez dans un moment.',
+      'toString': 'Vous ne pouvez pas valider cette proposition.',
+    }
+    for (const [code, sentence] of Object.entries(said)) {
+      draw(cardOf(company, { canApprove: false, refusedBecause: code, error: 'texte du cœur' }))
+      expect(validate()?.disabled).toBe(true)
+      expect(screen.getByTestId('memory-refused').textContent).toBe(sentence)
+    }
+    // A domain missing, the audience's domains unknown: the bare sentence.
+    draw(cardOf({ kind: 'fact', text: 'x', scope: { kind: 'person', id: you } }, { canApprove: false, refusedBecause: 'domain-missing' }))
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Il vous manque un des domaines de son audience.')
+  })
+})
+
+describe('a note an agent proposes to move', () => {
+  const moveOf = (memoryScopeProposal: unknown, over: Record<string, unknown> = {}): ThreadCard => ({
+    id: 'apr_2', kind: 'propose_memory_scope', title: 'Déplacer une note', requestedBy: you, requestedAt: at, state: 'pending',
+    memoryScopeProposal, ...over,
+  }) as unknown as ThreadCard
+  const toCompany = { noteId: 'mem_1', scope: { kind: 'company', id: 'space' }, audience: { minRole: 'viewer', domains: [] } }
+
+  it('where it goes, under a fixed heading, validated in one click as read', async () => {
+    const onDecide = draw(moveOf(toCompany))
+    expect(screen.getByTestId('chat-card').textContent).toContain('Un agent propose de déplacer une note')
+    const sheet = screen.getByTestId('memory-scope-proposal').textContent ?? ''
+    expect(sheet).toContain('Vers : Entreprise')
+    expect(sheet).toContain('lisible par')
+    const button = validate()
+    if (button !== null) fireEvent.click(button)
+    await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_2', 'approved', undefined, { showsProposal: true }) })
+  })
+
+  it('only its author validates it; one it cannot read is refused only', () => {
+    draw(moveOf(toCompany, { canApprove: false, refusedBecause: 'author-only' }))
+    expect(validate()?.disabled).toBe(true)
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Le déplacement d\'une note se valide par son auteur seul.')
+    for (const bad of [
+      undefined, {}, { ...toCompany, noteId: ' ' }, { noteId: 'mem_1', scope: { kind: 'company', id: 'space' } },
+      { ...toCompany, scope: { kind: 'group', id: 'chn_1' } }, { ...toCompany, scope: { kind: 'everyone', id: 'x' } },
+    ]) {
+      expect(memoryScopeProposalOf(moveOf(bad))).toBeUndefined()
+    }
+    draw(moveOf({ noteId: 'mem_1' }))
+    expect(screen.getByTestId('memory-unreadable')).toBeTruthy()
+    expect(validate()).toBeNull()
   })
 })

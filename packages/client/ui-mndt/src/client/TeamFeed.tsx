@@ -7,7 +7,8 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
-import { MemoryProposalSheet, memoryProposalOf, memoryRefusedWords } from './memory.tsx'
+import { MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf } from './memory.tsx'
+import type { MemoryNote } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
@@ -220,10 +221,13 @@ export function WebCard(props: {
   // A fact to remember (tenth jump): the whole proposal; unreadable, « Refuser » only.
   const memory = memoryProposalOf(card)
   const memoryUnreadable = card.kind === 'propose_memory' && memory === undefined
-  const memoryRefused = memory === undefined ? undefined : memoryRefusedWords(card, memory, t)
-  const memoryWhere = (): string => {
-    if (memory === undefined) return ''
-    const { kind, id } = memory.scope
+  // A note to move (tenth jump): where it goes; unreadable, « Refuser » only.
+  const move = memoryScopeProposalOf(card)
+  const moveUnreadable = card.kind === 'propose_memory_scope' && move === undefined
+  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t)
+    : move !== undefined ? memoryRefusedWords(card, move.audience, t) : undefined
+  const memoryWhere = (scope: MemoryNote['scope']): string => {
+    const { kind, id } = scope
     if (kind === 'company') return t('memoryTab_company')
     if (kind === 'person') return shownName(id, props.names)
     if (kind === 'agent') {
@@ -233,7 +237,7 @@ export function WebCard(props: {
     return props.channel?.id === id ? `# ${props.channel.title || props.channel.name}` : t('memoryPlaceUnknown')
   }
   const refuseOnly = unreadable || modelGone || unmountedNow.length > 0 || contextUnreadable || contextStale
-    || scheduleUnreadable || memoryUnreadable
+    || scheduleUnreadable || memoryUnreadable || moveUnreadable
   // The turn's agent asked, on behalf of the person who mentioned it and holds the rights; a field
   // the screen cannot read falls back to the person's line.
   const handle = agentHandleOf(card)
@@ -253,7 +257,9 @@ export function WebCard(props: {
     setBusy(true)
     // The sheet above is the whole proposal: only then does the page say it shows it.
     const why = decision === 'rejected' ? reason.trim() : undefined
-    setError(await (proposal === undefined && contextProposal === undefined && schedule === undefined && memory === undefined
+    const plain = proposal === undefined && contextProposal === undefined && schedule === undefined && memory === undefined
+      && move === undefined
+    setError(await (plain
       ? props.onDecide(card.id, decision, why)
       : props.onDecide(card.id, decision, why, { showsProposal: true })))
     setBusy(false)
@@ -265,7 +271,8 @@ export function WebCard(props: {
           {proposal !== undefined ? t('proposeAgentTitle', { name: proposal.name })
             // The task's title is the model's: a fixed heading here, its title inside the sheet.
             : card.kind === 'propose_schedule' ? t('proposeScheduleTitle')
-              : card.kind === 'propose_memory' ? t('proposeMemoryTitle') : card.title}
+              : card.kind === 'propose_memory' ? t('proposeMemoryTitle')
+                : card.kind === 'propose_memory_scope' ? t('proposeMemoryScopeTitle') : card.title}
         </p>
         <StatusBadge state={card.state} t={t} />
       </div>
@@ -286,8 +293,10 @@ export function WebCard(props: {
           t={t}
         />
       )}
-      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere()} t={t} />}
-      {memoryUnreadable ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
+      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere(memory.scope)} t={t} />}
+      {move === undefined ? undefined : <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} t={t} />}
+      {memoryUnreadable || moveUnreadable
+        ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
       {scheduleUnreadable ? <p className="mw-decide-error" data-testid="schedule-unreadable">{t('proposeScheduleUnreadable')}</p> : undefined}
       {contextProposal === undefined ? undefined : (
         <div className="mw-context" data-testid="context-proposal">

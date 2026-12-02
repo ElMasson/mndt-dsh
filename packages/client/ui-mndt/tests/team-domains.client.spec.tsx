@@ -11,7 +11,10 @@ afterEach(cleanup)
 
 const at = '2026-11-30T08:00:00.000Z'
 const faceOf = (over: Partial<DomainsFace> = {}): DomainsFace => ({
-  domains: async () => ({ domains: [{ id: 'finance', members: 1 }, { id: 'rh', members: 0 }], suggestions: ['direction', 'finance', 'Pas Bon'] }),
+  domains: async () => ({
+    domains: [{ id: 'finance', label: 'Finance', members: ['sophie@datanalysis.re'] }, { id: 'rh', members: [] }],
+    suggestions: [{ id: 'direction', label: 'Direction' }, { id: 'finance', label: 'Finance' }, { id: 'Pas Bon' }, 'legacy'],
+  }),
   memberDomains: async () => [
     { subject: 'sophie@datanalysis.re', role: 'operator', domains: ['finance'], domainsVersion: 3 },
     { subject: 'paul@datanalysis.re', role: 'viewer', domains: [] },
@@ -35,7 +38,7 @@ describe('the space\'s domains', () => {
   it('a member\'s domain changes in one click, with the version read', async () => {
     const face = faceOf()
     await draw(face)
-    expect(pill('Sophie', 'finance').getAttribute('aria-pressed')).toBe('true')
+    expect(pill('Sophie', 'Finance').getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(pill('Sophie', 'rh'))
     await waitFor(() => {
       expect(face.setMemberDomains).toHaveBeenCalledWith('sophie@datanalysis.re', { domains: ['finance', 'rh'], version: 3 })
@@ -78,8 +81,8 @@ describe('the space\'s domains', () => {
   it('a suggestion in one click, those taken or unreadable left out; a bad name is not sent', async () => {
     const face = faceOf()
     await draw(face)
-    expect(within(screen.getByRole('group', { name: 'Suggestions' })).getAllByRole('button').map(b => b.textContent)).toEqual(['+ direction'])
-    click('+ direction')
+    expect(within(screen.getByRole('group', { name: 'Suggestions' })).getAllByRole('button').map(b => b.textContent)).toEqual(['+ Direction'])
+    click('+ Direction')
     await waitFor(() => { expect(face.addDomain).toHaveBeenCalledWith('direction') })
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Pas Bon' } })
     click('Ajouter')
@@ -95,6 +98,9 @@ describe('the space\'s domains', () => {
       expect(screen.queryByText('Aucun domaine pour l\'instant.')).toBeNull()
     }
     expect(catalogueOf(null)).toBeUndefined()
+    // Served as A1 serves it: the label shown, members counted from their subjects, unreadable members not said.
+    expect(catalogueOf({ domains: [{ id: 'finance', label: ' Finance ', members: ['a', 'b'] }, { id: 'rh', members: [1] }], suggestions: [] }))
+      .toEqual({ domains: [{ id: 'finance', label: 'Finance', members: 2 }, { id: 'rh', label: undefined, members: undefined }], suggestions: [] })
   })
 })
 

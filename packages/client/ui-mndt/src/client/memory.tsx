@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
 import type { ChatAgent, ChatChannel, ChatFace, MemoryScope } from './chat.ts'
-import type { ChatTranslate } from './chatLocales.ts'
+import type { ChatKey, ChatTranslate } from './chatLocales.ts'
 import { when } from './format.ts'
 import { Icon } from './Icons.tsx'
 import type { IconName } from './Icons.tsx'
@@ -178,17 +178,70 @@ export function memoryProposalOf(card: { readonly kind: string }): MemoryProposa
   }
 }
 
+/** The core's stable reasons (`refusedBecause`), each said in a fixed sentence; any other, the generic one. */
+const REFUSALS: Readonly<Record<string, ChatKey>> = {
+  'person-only': 'memoryRefused_personOnly',
+  'member-only': 'memoryRefused_memberOnly',
+  'owner-or-admin': 'memoryRefused_ownerOrAdmin',
+  'role-too-low': 'memoryRefused_roleTooLow',
+  'domain-missing': 'memoryRefused_domainMissing',
+  'author-only': 'memoryRefused_authorOnly',
+  'note-gone': 'memoryRefused_noteGone',
+  'memory-unavailable': 'memoryUnreadable',
+}
+
 /**
- * @param card - a propose_memory card. @param proposal - what it proposes. @param t - the copy.
+ * @param card - a propose_memory or propose_memory_scope card. @param audience - the audience it asks for.
+ * @param t - the copy.
  * @returns why this reader may not validate it, as the core says; undefined when they may.
  */
-export function memoryRefusedWords(card: object, proposal: MemoryProposal, t: ChatTranslate): string | undefined {
+export function memoryRefusedWords(card: object, audience: Audience | undefined, t: ChatTranslate): string | undefined {
   const { canApprove, refusedBecause } = card as { readonly canApprove?: unknown; readonly refusedBecause?: unknown }
-  if (refusedBecause === 'domain-missing' && proposal.audience !== undefined && proposal.audience.domains.length > 0) {
-    return t('memoryDomainMissing', { domains: proposal.audience.domains.join(', ') })
+  if (refusedBecause === undefined && (canApprove === undefined || canApprove === true)) return undefined
+  if (refusedBecause === 'domain-missing' && audience !== undefined && audience.domains.length > 0) {
+    return t('memoryDomainMissing', { domains: audience.domains.join(', ') })
   }
-  // Any other reason, a future one included, blocks the same way.
-  return refusedBecause !== undefined || (canApprove !== undefined && canApprove !== true) ? t('memoryNotYours') : undefined
+  // A reason the screen does not know, a future one included, blocks the same way, in the generic sentence.
+  const key = typeof refusedBecause === 'string' && Object.hasOwn(REFUSALS, refusedBecause) ? REFUSALS[refusedBecause] : undefined
+  return t(key ?? 'memoryNotYours')
+}
+
+/** A note an agent proposes to move to another scope (`propose_memory_scope`), as the page reads it. */
+export interface MemoryScopeProposal {
+  readonly noteId: string
+  readonly scope: MemoryNote['scope']
+  readonly audience?: Audience
+}
+
+/**
+ * @param card - a card. @returns the move it proposes, or undefined: a field that is present is read
+ * whole or the proposal is unreadable; an audience belongs to a company's note, and only to it.
+ */
+export function memoryScopeProposalOf(card: object): MemoryScopeProposal | undefined {
+  const p = recordOf((card as { readonly memoryScopeProposal?: unknown }).memoryScopeProposal)
+  const noteId = textOf(p?.noteId)
+  const scope = scopeOf(p?.scope)
+  if (p === undefined || noteId === undefined || scope === undefined) return undefined
+  const audience = p.audience === undefined ? undefined : audienceOf(p.audience)
+  if ((scope.kind === 'company') !== (audience !== undefined) || (p.audience !== undefined && audience === undefined)) return undefined
+  return { noteId, scope, ...(audience === undefined ? {} : { audience }) }
+}
+
+/** The whole move, read-only: where the note goes, and who reads it there. */
+export function MemoryScopeSheet(props: {
+  readonly proposal: MemoryScopeProposal
+  readonly where: string
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { proposal, t } = props
+  return (
+    <div className="mw-context" data-testid="memory-scope-proposal">
+      <p className="mw-memory-meta">
+        <span>{t('memoryMoveTo', { where: props.where })}</span>
+        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t) })}</span>}
+      </p>
+    </div>
+  )
 }
 
 /** The whole proposal, read-only, so one click validates what was read. */
