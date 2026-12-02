@@ -41,6 +41,14 @@ describe('the reader of an agent\'s turn', () => {
     expect(agentReader(agent, lane('chn_lea', 'Lea@datanalysis.re'), roleOf)).toEqual({ actor: lea, agent: 'agt_compta', groups: [], domains: [], role: 'viewer' })
   })
 
+  it('domains: a lane\'s are its person\'s; a team channel\'s, those every member holds', () => {
+    const held: Record<string, string[]> = { [owner]: ['finance', 'rh'], 'admin@datanalysis.re': ['finance'], [lea]: [] }
+    const domainsOf = (person: string) => held[person] ?? []
+    expect(agentReader(agent, team('chn_a', [owner, 'admin@datanalysis.re']), roleOf, domainsOf).domains).toEqual(['finance'])
+    expect(agentReader(agent, team('chn_a', [owner, 'admin@datanalysis.re', lea]), roleOf, domainsOf).domains).toEqual([])
+    expect(agentReader(agent, lane('chn_o', owner), roleOf, domainsOf).domains).toEqual(['finance', 'rh'])
+  })
+
   it('an id the settings could not carry reads nothing of it', () => {
     expect(agentReader({ id: 'agt,x' }, team('chn,a', [owner]), roleOf)).toEqual({ actor: '', agent: '', groups: [], domains: [], role: 'owner' })
   })

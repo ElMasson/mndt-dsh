@@ -34,6 +34,8 @@ import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
+import { addDomain, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
+import type { MemberDomains } from './memory/domains.ts'
 import type { MemoryScopeKind } from './memory/base.ts'
 import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
@@ -152,6 +154,12 @@ export interface MndtApiOptions {
    * reader as eraseRetentionDays.
    */
   readonly memoryBackupDays?: number
+  /**
+   * The domains' files (memory PR 3): the catalog (domains.json) and the role file
+   * that carries each member's (grants.json). Absent (a remote authority, or no
+   * role file): the domains are not this deployment's to keep, said (no-domains).
+   */
+  readonly domainsFiles?: { readonly catalog: string; readonly grants: string }
   readonly identity: IdentityOptions
   readonly grants: GrantSource
   /** Mounted connectors, when the host can enumerate them. */
@@ -303,9 +311,22 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * The memory base's reader for a person: their role, the channels they are a
    * member of. @param memory - the base. @param identity - the person.
    */
+  /** @param person - someone of the team. @returns their domains (grants.json), none when the space keeps none. */
+  const domainsOfMembers = async (): Promise<(person: string) => readonly string[]> => {
+    if (options.domainsFiles === undefined) return () => []
+    const held = await membersDomains(options.domainsFiles.grants).catch(() => new Map<string, MemberDomains>())
+    return person => held.get(person.trim().toLowerCase())?.domains ?? []
+  }
   const memoryReaderOf = async (memory: TeamMemory, identity: string) => {
     const table = await grants.grants()
-    return memory.readerFor(identity, table.ok ? roleOf(table.grants, identity) : undefined, (await service.snapshot()).channels ?? [])
+    return memory.readerFor(identity, table.ok ? roleOf(table.grants, identity) : undefined, (await service.snapshot()).channels ?? [],
+      (await domainsOfMembers())(identity))
+  }
+  /** @param error - what a change of domains answered. @returns its status and the host's sentence. */
+  const domainsRefusal = (error: unknown): MndtApiResponse => {
+    if (!(error instanceof DomainsRefusal)) throw error
+    const status = error.code === 'domains-changed' ? 409 : error.code === 'unknown-member' ? 404 : error.code === 'unreadable' ? 503 : 400
+    return respond(status, { error: error.message, code: error.code })
   }
   /** @param memory - the space's memory. @returns its base when ready, else the refusal: said, never an empty memory. */
   const memoryBase = (memory: TeamMemory): { base: NonNullable<ReturnType<TeamMemory['ready']>> } | { refused: MndtApiResponse } => {
@@ -2091,7 +2112,65 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const table = await grants.grants()
         if (!table.ok) return unreadableGrants(table.reason)
         const canAdmin = can(table.grants, identity, 'rights.write').allowed
-        return respond(200, { members: table.grants, canAdmin })
+        if (options.domainsFiles === undefined) return respond(200, { members: table.grants, canAdmin })
+        // Each line with its domains and the version a change must name (memory PR 3).
+        const held = await membersDomains(options.domainsFiles.grants).catch(() => new Map<string, MemberDomains>())
+        return respond(200, {
+          members: table.grants.map((grant) => {
+            const mine = held.get(grant.subject.trim().toLowerCase())
+            return { ...grant, domains: mine?.domains ?? [], domainsVersion: mine?.version ?? 0 }
+          }),
+          canAdmin,
+        })
+      }
+
+      // The domains (memory PR 3): the catalog, who holds each, and a member's own.
+      if (path === '/domains' || path.startsWith('/domains/') || /^\/members\/[^/]+\/domains$/.test(path)) {
+        const reading = request.method === 'GET' && path === '/domains'
+        const denied = await authorise(identity, reading ? 'rights.read' : 'rights.write')
+        if (denied !== undefined) return denied
+        const files = options.domainsFiles
+        if (files === undefined) return respond(503, { error: 'les domaines ne sont pas tenus par cet espace (rôles hors fichier)', code: 'no-domains' })
+        try {
+          if (reading) {
+            const catalog = await readCatalog(files.catalog)
+            const held = await membersDomains(files.grants)
+            return respond(200, {
+              domains: catalog.map(domain => ({
+                ...domain, members: [...held].filter(([, mine]) => mine.domains.includes(domain.id)).map(([subject]) => subject).sort(),
+              })),
+              suggestions: SUGGESTED_DOMAINS.filter(suggested => !catalog.some(domain => domain.id === suggested.id)),
+            })
+          }
+          if (request.method === 'POST' && path === '/domains') {
+            const input = parseBody(request.body)
+            return respond(201, { domains: await addDomain(files.catalog, { id: input.id, label: input.label }) })
+          }
+          const impact = /^\/domains\/([^/]+)\/impact$/.exec(path)
+          if (request.method === 'GET' && impact !== null) {
+            // How many company notes this domain gates (an owner's reading, by the domain alone).
+            const id = impact[1] ?? ''
+            const base = options.memory?.ready()
+            if (base === undefined) return respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' })
+            const notes = await base.notes({ actor: identity, role: 'owner', domains: [id] }, { scope: 'company', limit: 500 })
+            return respond(200, { notes: notes.filter(note => note.audience?.domains.includes(id)).length })
+          }
+          const removed = /^\/domains\/([^/]+)$/.exec(path)
+          if (request.method === 'DELETE' && removed !== null) {
+            return (await removeDomain(files.catalog, files.grants, removed[1] ?? ''))
+              ? respond(200, { removed: removed[1] })
+              : respond(404, { error: `no domain ${removed[1] ?? ''}`, code: 'not-found' })
+          }
+          const member = /^\/members\/([^/]+)\/domains$/.exec(path)
+          if (request.method === 'POST' && member !== null) {
+            const input = parseBody(request.body)
+            const set = await setMemberDomains(files.grants, files.catalog, decodeURIComponent(member[1] ?? ''), input.domains, input.version)
+            return respond(200, { domains: set.domains, domainsVersion: set.version })
+          }
+          return respond(404, { error: `no route ${request.method} ${path}` })
+        } catch (error) {
+          return error instanceof DomainsRefusal ? domainsRefusal(error) : memoryRefusal(error, 'the domains')
+        }
       }
 
       if (request.method === 'POST' && (path === '/members/grant' || path === '/members/revoke')) {

@@ -182,9 +182,10 @@ export class TeamMemory {
 
   /**
    * @param identity - the person. @param role - their role, if any. @param channels - the space's channels.
-   * @returns them as the base reads them: their channels are those they are a member of; no domain yet (memory PR 3).
+   * @param domains - their domains (grants.json).
+   * @returns them as the base reads them: their channels are those they are a member of, their domains.
    */
-  readerFor(identity: string, role: Role | undefined, channels: readonly Channel[]): MemoryReader {
+  readerFor(identity: string, role: Role | undefined, channels: readonly Channel[], domains: readonly string[] = []): MemoryReader {
     const actor = identity.trim().toLowerCase()
     return {
       actor,
@@ -194,7 +195,7 @@ export class TeamMemory {
       groups: channels
         .filter(channel => ITEM.test(channel.id) && channel.members.some(member => member.trim().toLowerCase() === actor))
         .map(channel => channel.id),
-      domains: [],
+      domains: domains.filter(domain => ITEM.test(domain)),
     }
   }
 
@@ -221,10 +222,13 @@ export class TeamMemory {
    * @param who - the agent. @param channel - where it runs. @param asked - the message.
    * @param roleOf - a person's role. @returns the notes, or that the memory is unavailable.
    */
-  async forTurn(who: Agent, channel: Channel, asked: Message, roleOf: (person: string) => Role | undefined): Promise<TurnMemory> {
+  async forTurn(
+    who: Agent, channel: Channel, asked: Message, roleOf: (person: string) => Role | undefined,
+    domainsOf: (person: string) => readonly string[] = () => [],
+  ): Promise<TurnMemory> {
     const base = this.ready()
     if (base === undefined) return { unavailable: true }
-    const reader = agentReader(who, channel, roleOf)
+    const reader = agentReader(who, channel, roleOf, domainsOf)
     const words = turnQuery(asked.text)
     let rows = words === '' ? [] : await base.notes(reader, { q: words, limit: MEMORY_NOTES })
     if (rows.length === 0) rows = await base.notes(reader, { limit: 5 })

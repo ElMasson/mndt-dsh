@@ -44,6 +44,8 @@ import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
 import { memoryBackupDays, TeamMemory } from './memory/team-memory.ts'
+import { membersDomains } from './memory/domains.ts'
+import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
 export interface MndtConfig {
@@ -305,7 +307,12 @@ export class WorkbenchGateway extends TypertRemoteService {
     // The team's memory, read by each turn and each task's run as the reader its channel gives it (memory PR 2).
     const turnMemory = memory === undefined ? undefined : async (who: Agent, channel: Channel, asked: Message): Promise<TurnMemory> => {
       const table = await this.grants.grants()
-      return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined))
+      // The members' domains as they are now, from the role file (none when the roles are not a file).
+      const held = this.rolesFrom === 'file' && grantsFile !== undefined && grantsFile !== ''
+        ? await membersDomains(grantsFile).catch(() => new Map<string, MemberDomains>())
+        : new Map<string, MemberDomains>()
+      return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined),
+        person => held.get(person.trim().toLowerCase())?.domains ?? [])
     }
     const turns = new TurnScheduler({
       service: this.service,
@@ -358,6 +365,10 @@ export class WorkbenchGateway extends TypertRemoteService {
         service: this.service,
         runner,
         ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
+        // The domains are kept beside the roles when the roles are the tenant's own file (memory PR 3).
+        ...(this.rolesFrom === 'file' && grantsFile !== undefined && grantsFile !== ''
+          ? { domainsFiles: { grants: grantsFile, catalog: join(dirname(this.statePath), 'domains.json') } }
+          : {}),
         identity: {
           tokens,
           ...(this.proxyUserHeader === undefined ? {} : { proxyUserHeader: this.proxyUserHeader }),

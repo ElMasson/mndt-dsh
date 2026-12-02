@@ -16,12 +16,29 @@ const deploy = join(import.meta.dirname, '..', '..', 'deploy')
 /** The image create-tenant.sh renders, read from it: one digest, never two. */
 export const MEMORY_IMAGE = (/^memory_image=(\S+)$/m.exec(readFileSync(join(deploy, 'create-tenant.sh'), 'utf8')) ?? [])[1] ?? ''
 
-/** @returns why the tests needing a base cannot run here, or undefined when they can. */
+/**
+ * @returns why the tests needing a base cannot run here, or undefined when they can.
+ * Skipped only where there is no Docker at all (the CI): said, never counted as
+ * passed. A Docker that is there but slow to answer (a build loading the daemon) is
+ * waited for, then the tests run, and fail loudly if it still does not answer: a
+ * skip under load would read as green (02/12, the full suite under a rehearsal).
+ */
 export function memoryBaseUnavailable(): string | undefined {
-  if (spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8' }).status !== 0) {
+  const probe = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', timeout: 10_000 })
+  if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
     return 'no Docker on this machine: the memory base\'s tests are SKIPPED, not passed (run them locally, or in the rehearsal: memory-isolation)'
   }
-  if (spawnSync('docker', ['image', 'inspect', MEMORY_IMAGE], { stdio: 'ignore' }).status !== 0) {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const answer = attempt === 0 ? probe : spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', timeout: 10_000 })
+    if (answer.status === 0) break
+    spawnSync('sleep', ['1'])
+  }
+  // Absent for good, not for a moment: asked three times.
+  const present = [0, 1, 2].some((attempt) => {
+    if (attempt > 0) spawnSync('sleep', ['2'])
+    return spawnSync('docker', ['image', 'inspect', MEMORY_IMAGE], { stdio: 'ignore', timeout: 30_000 }).status === 0
+  })
+  if (!present) {
     return `the image ${MEMORY_IMAGE} is not on this machine (docker pull it): the memory base's tests are SKIPPED, not passed`
   }
   return undefined
