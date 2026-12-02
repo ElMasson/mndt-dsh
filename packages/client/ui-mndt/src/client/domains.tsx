@@ -14,7 +14,14 @@ import { shownName } from './TeamFeed.tsx'
 
 export type DomainsFace = Pick<ChatFace, 'domains' | 'addDomain' | 'domainImpact' | 'removeDomain' | 'memberDomains' | 'setMemberDomains'>
 
-interface Domain { readonly id: string; readonly members: number | undefined }
+interface Domain {
+  readonly id: string
+  /** The core's label, plain text; absent, the id is the name. */
+  readonly label: string | undefined
+  /** How many members hold it (`members` is served as their subjects); unreadable, not said. */
+  readonly members: number | undefined
+}
+interface Suggestion { readonly id: string; readonly label: string | undefined }
 interface MemberDomains {
   readonly subject: string
   readonly role: (typeof ROLES)[number] | undefined
@@ -38,16 +45,34 @@ function isDomain(value: unknown): value is string {
   return typeof value === 'string' && DOMAIN.test(value)
 }
 
+/** @param raw - a label as served. @returns it trimmed and bounded, or undefined. */
+function labelOf(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const label = raw.trim().slice(0, 60)
+  return label === '' ? undefined : label
+}
+
+/** @param raw - a member list as served. @returns how many, when it reads as subjects. */
+function membersOf(raw: unknown): number | undefined {
+  return Array.isArray(raw) && raw.every(s => typeof s === 'string') ? raw.length : undefined
+}
+
+interface Catalogue { readonly domains: readonly Domain[]; readonly suggestions: readonly Suggestion[] }
+
 /** @param raw - `GET /domains`. @returns the catalogue and suggestions, or undefined when unreadable. */
-export function catalogueOf(raw: unknown): { readonly domains: readonly Domain[]; readonly suggestions: readonly string[] } | undefined {
+export function catalogueOf(raw: unknown): Catalogue | undefined {
   const { domains, suggestions } = recordOf(raw)
   if (!Array.isArray(domains)) return undefined
   const read = domains.flatMap((row: unknown): Domain[] => {
-    const { id, members } = recordOf(row)
-    return isDomain(id) ? [{ id, members: countOf(members) }] : []
+    const { id, label, members } = recordOf(row)
+    return isDomain(id) ? [{ id, label: labelOf(label), members: membersOf(members) }] : []
   })
   const taken = new Set(read.map(d => d.id))
-  return { domains: read, suggestions: Array.isArray(suggestions) ? suggestions.filter(isDomain).filter(s => !taken.has(s)) : [] }
+  const offered = Array.isArray(suggestions) ? suggestions.flatMap((row: unknown): Suggestion[] => {
+    const { id, label } = recordOf(row)
+    return isDomain(id) && !taken.has(id) ? [{ id, label: labelOf(label) }] : []
+  }) : []
+  return { domains: read, suggestions: offered }
 }
 
 /** @param raw - the rows of `GET /members`. @returns the readable ones. */
@@ -150,7 +175,7 @@ export function DomainsScreen(props: {
             {catalogue.domains.length === 0 ? <p className="mw-memory-none">{t('domainsNone')}</p> : catalogue.domains.map(d => (
               <div key={d.id} className="mw-ctx-row" data-testid="domain-row">
                 <p className="mw-ctx-small">
-                  <span className="mw-ctx-strong">{d.id}</span>
+                  <span className="mw-ctx-strong">{d.label ?? d.id}</span>
                   {d.members === undefined ? '' : ` · ${t(d.members === 1 ? 'domainMember' : 'domainMembers', { n: d.members })}`}
                 </p>
                 {removing?.id === d.id ? (
@@ -192,8 +217,8 @@ export function DomainsScreen(props: {
             </form>
             {catalogue.suggestions.length === 0 ? undefined : (
               <div className="mw-pills" role="group" aria-label={t('domainSuggestions')}>
-                {catalogue.suggestions.map(id => (
-                  <button key={id} type="button" className="mw-pill" disabled={busy} onClick={() => { add(id) }}>{`+ ${id}`}</button>
+                {catalogue.suggestions.map(s => (
+                  <button key={s.id} type="button" className="mw-pill" disabled={busy} onClick={() => { add(s.id) }}>{`+ ${s.label ?? s.id}`}</button>
                 ))}
               </div>
             )}
@@ -216,7 +241,7 @@ export function DomainsScreen(props: {
                       disabled={busy || m.version === undefined}
                       onClick={() => { toggle(m, d.id) }}
                     >
-                      {d.id}
+                      {d.label ?? d.id}
                     </button>
                   ))}
                 </div>
