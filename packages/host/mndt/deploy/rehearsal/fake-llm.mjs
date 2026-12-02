@@ -211,7 +211,7 @@ createServer((req, res) => {
       previousFirst.set(key, first)
       const preamble = createHash('sha256').update(first.slice(0, 300)).digest('hex').slice(0, 12)
       // The stable block ends at the channel's history; the team's memory (memory PR 2)
-      // comes after the history, so it never cuts the prefix the history shares.
+      // comes last, after the message, so it never cuts the prefix the history shares.
       const staticEnd = first.indexOf('Messages récents du canal #')
       // Whether the static block is the same as that agent's previous one (a
       // context or a skill changed between two turns changes it, rightly).

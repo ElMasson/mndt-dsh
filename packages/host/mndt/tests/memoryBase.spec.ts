@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MemoryBase } from '../src/memory/base.ts'
 import { TeamMemory } from '../src/memory/team-memory.ts'
 import type {
@@ -28,6 +28,9 @@ import {
 import type { MemoryNote } from '../src/core/index.ts'
 import { memoryBaseUnavailable, startMemoryBase } from './support/memory-db.ts'
 import type { TestMemoryBase } from './support/memory-db.ts'
+
+// A base starts and stops through Docker: under the full suite's load, its hooks and tests get their time.
+vi.setConfig({ hookTimeout: 120_000, testTimeout: 120_000 })
 
 const unavailable = memoryBaseUnavailable()
 // Said in every run that skips them: a skipped isolation test is not a passed one.

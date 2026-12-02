@@ -7,8 +7,11 @@
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DockerUnanswered, memoryBaseUnavailable } from './support/memory-db.ts'
+
+// Each case spawns a fake docker several times: under the full suite's load, it gets its time.
+vi.setConfig({ hookTimeout: 30_000, testTimeout: 30_000 })
 
 /** @param script - the fake docker's body (sh), or undefined for no docker at all. @returns an environment with it alone on the PATH. */
 function withDocker(script: string | undefined): NodeJS.ProcessEnv {

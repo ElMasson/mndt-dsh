@@ -437,15 +437,16 @@ export function turnPrompt(
     '',
     `Messages récents du canal #${channel.name} :`,
     ...(earlier.length === 0 ? ['(aucun)'] : earlier),
-    // The team's memory this turn may read (the base chose them, under its rules).
-    // It depends on this message's words: after the history, so that the stable
-    // block and the history stay the cached prefix and it alone varies (C on #191).
-    // Bounded by the channel's secret mark (128 bits, promptMarks): a note cannot
-    // close it, whatever it says.
-    ...memoryLines(memory, roleMark),
     '',
     `Message qui te mentionne, de ${speaker(asked, agents)} :`,
     asked.text,
+    // The team's memory this turn may read (the base chose them, under its rules).
+    // It depends on this message's words: last, after the message (the date line
+    // comes after it, added by the caller), so that the stable block, the history and
+    // the message's heading stay the cached prefix and it alone varies (C on #191).
+    // Bounded by the channel's secret mark (128 bits, promptMarks): a note cannot
+    // close it, whatever it says.
+    ...memoryLines(memory, roleMark),
   ].join('\n')
 }
 

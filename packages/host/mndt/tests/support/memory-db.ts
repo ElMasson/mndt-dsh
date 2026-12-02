@@ -103,7 +103,8 @@ export async function startMemoryBase(): Promise<TestMemoryBase> {
         await (await connect('mndt_app')).end()
         break
       } catch (error) {
-        if (attempt >= 60) throw error
+        // Up to 100 s: several bases starting at once under the full suite's load (the hooks get 120 s).
+        if (attempt >= 200) throw error
         await new Promise(resolve => setTimeout(resolve, 500))
       }
     }
