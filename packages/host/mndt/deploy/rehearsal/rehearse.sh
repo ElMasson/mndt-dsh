@@ -222,13 +222,16 @@ MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/mod
 fake_scaleway
 # An admin who is not the owner: missions and automations stay closed to them.
 printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
-sed -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
     -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
     -e "s#image: mndt-workbench:local#image: $image#" \
     -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
     -e "s#TRUSTED_HOST: equipe.datanalysis.re#TRUSTED_HOST: 127.0.0.1:18080#" \
     "$app/docker-compose.yml" > "$root/compose.yml"
 machines_rehearsal_compose "$root/compose.yml"
+# Nothing of the rehearsal on the host's own /data: every mount of the space is under the rehearsal's root.
+leak=$(grep -nE '^\s*- /data/' "$root/compose.yml" | head -3)
+[ -z "$leak" ] || die host-data "the rehearsal's compose mounts the host's /data: $leak"
 machines_images_present || die machines-images "the computers' images are missing: build them first (build-machines.sh)"
 signed_override
 # Readable by the containers, but never under home/: the workbench refuses a

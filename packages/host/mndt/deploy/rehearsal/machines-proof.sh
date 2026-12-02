@@ -59,7 +59,7 @@ MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.r
   --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret \
   --traefik-network mndt-proof-edge --machines-image "$machines_image" --pc-image "$pc_image" --no-docker >/dev/null \
   || { fail render "create-tenant.sh failed"; exit 1; }
-sed -e "s#/data/mndt/datanalysis/live#$root/data/mndt/datanalysis/live#g" -e "s#/opt/mndt/datanalysis#$root/opt/mndt/datanalysis#g" \
+sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/live#$root/data/mndt/datanalysis/live#g" -e "s#/opt/mndt/datanalysis#$root/opt/mndt/datanalysis#g" \
     -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
     "$root/opt/mndt/datanalysis/docker-compose.yml" > "$root/compose.yml"
 machines_rehearsal_compose "$root/compose.yml"
