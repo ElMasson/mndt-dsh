@@ -35,7 +35,7 @@ import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
 import type { MemoryScopeKind } from './memory/base.ts'
-import { legacy, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
+import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
 import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent } from './visibility.ts'
 import type { Reader } from './visibility.ts'
@@ -146,6 +146,12 @@ export interface MndtApiOptions {
    * no longer served. Absent, the notes stay in state.json, as before.
    */
   readonly memory?: TeamMemory
+  /**
+   * How many days the memory's backups are kept (MNDT_MEMORY_BACKUP_DAYS, 1 to 30;
+   * default 7): an erased note may live on in a backup until then, said to the
+   * reader as eraseRetentionDays.
+   */
+  readonly memoryBackupDays?: number
   readonly identity: IdentityOptions
   readonly grants: GrantSource
   /** Mounted connectors, when the host can enumerate them. */
@@ -1589,7 +1595,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         const rows = read.filter(row => (channelId === undefined || (row.scope.kind === 'group' && row.scope.id === channelId))
           && (agentId === undefined || (row.scope.kind === 'agent' && row.scope.id === agentId)))
-        return respond(200, { notes: rows.map(servedNote), memories: legacy(rows) })
+        // Who may erase a note: an owner, any note (the DELETE's own guard, B's canErase).
+        const table = await grants.grants()
+        const canErase = table.ok && roleOf(table.grants, identity) === 'owner'
+        return respond(200, {
+          notes: rows.map(row => ({ ...servedNote(row), canErase })),
+          memories: legacy(rows),
+          eraseRetentionDays: options.memoryBackupDays ?? MEMORY_BACKUP_DAYS_DEFAULT,
+        })
       }
 
       if (request.method === 'GET' && path === '/memory') {

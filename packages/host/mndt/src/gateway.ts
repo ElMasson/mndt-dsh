@@ -43,7 +43,7 @@ import { defaultAutomations, dueAutomations, readAutomations, reserveRun, runRes
 import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
-import { TeamMemory } from './memory/team-memory.ts'
+import { memoryBackupDays, TeamMemory } from './memory/team-memory.ts'
 
 /** How the deployment configures the product. */
 export interface MndtConfig {
@@ -357,7 +357,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       startMndtApi({
         service: this.service,
         runner,
-        ...(memory === undefined ? {} : { memory }),
+        ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
         identity: {
           tokens,
           ...(this.proxyUserHeader === undefined ? {} : { proxyUserHeader: this.proxyUserHeader }),

@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
-import { TeamMemory } from '../src/memory/team-memory.ts'
+import { memoryBackupDays, TeamMemory } from '../src/memory/team-memory.ts'
 import { memoryBaseUnavailable, startMemoryBase } from './support/memory-db.ts'
 import type { TestMemoryBase } from './support/memory-db.ts'
 
@@ -35,6 +35,17 @@ function apiOn(service: WorkbenchService, memory: TeamMemory) {
     grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }] }) },
   })
 }
+
+describe('the backups\' days (MNDT_MEMORY_BACKUP_DAYS): how long an erased note may live on in a backup', () => {
+  it('1 to 30; empty: 7; anything else: 7, said', () => {
+    const said: string[] = []
+    const days = (value: string | undefined) => memoryBackupDays(value, (line) => { said.push(line) })
+    expect([days(undefined), days(''), days('1'), days('30'), days('14')]).toEqual([7, 7, 1, 30, 14])
+    expect(said).toEqual([])
+    expect([days('0'), days('31'), days('7.5'), days('sept')]).toEqual([7, 7, 7, 7])
+    expect(said).toHaveLength(4)
+  })
+})
 
 describe('a base configured but not usable is unavailable, said, never a fallback to state.json', () => {
   it('a password file that cannot be read', async () => {
@@ -123,6 +134,15 @@ describe.skipIf(unavailable !== undefined)('the memory routes on a base', { time
     const written = await post('owner', { scope: 'team', kind: 'fact', text: 'daté par l’hôte', id: 'mem_mine', createdAt: '2001-01-01T00:00:00.000Z' })
     const note = (written.body as { note: Note & { createdAt: string } }).note
     expect([written.status, note.id === 'mem_mine', note.createdAt.startsWith('2001')]).toEqual([201, false, false])
+  })
+
+  // B's names on each note: canErase, an owner's alone (the DELETE's guard); eraseRetentionDays, the backups' days.
+  it('serves canErase and eraseRetentionDays', async () => {
+    const owners = (await get('owner')).body as { notes: (Note & { canErase: boolean })[]; eraseRetentionDays: number }
+    const viewers = (await get('viewer')).body as { notes: (Note & { canErase: boolean })[]; eraseRetentionDays: number }
+    expect(owners.notes.length).toBeGreaterThan(0)
+    expect([owners.notes.every(note => note.canErase), viewers.notes.some(note => note.canErase)]).toEqual([true, false])
+    expect([owners.eraseRetentionDays, viewers.eraseRetentionDays]).toEqual([7, 7])
   })
 
   it('a note moves by a card only: with a base, the route that moved one is gone', async () => {

@@ -46,6 +46,21 @@ export interface LegacyNote {
   readonly createdAt: string
 }
 
+/** How many days the memory's backups are kept when the space says nothing (MNDT_MEMORY_BACKUP_DAYS). */
+export const MEMORY_BACKUP_DAYS_DEFAULT = 7
+
+/**
+ * @param value - MNDT_MEMORY_BACKUP_DAYS. @param warn - the operator's log.
+ * @returns the days, 1 to 30; empty: 7; anything else: 7, said.
+ */
+export function memoryBackupDays(value: string | undefined, warn: (line: string) => void): number {
+  if (value === undefined || value.trim() === '') return MEMORY_BACKUP_DAYS_DEFAULT
+  const days = Number(value)
+  if (Number.isInteger(days) && days >= 1 && days <= 30) return days
+  warn(`mndt memory: MNDT_MEMORY_BACKUP_DAYS « ${value} » is not 1 to 30 days; the backups are kept ${MEMORY_BACKUP_DAYS_DEFAULT} days`)
+  return MEMORY_BACKUP_DAYS_DEFAULT
+}
+
 /** What the screen says when the memory cannot be read (never the base's own words). */
 export const MEMORY_UNAVAILABLE = 'la mémoire est indisponible'
 
