@@ -198,6 +198,36 @@ const tools = [
     },
   },
   {
+    name: 'propose_memory',
+    description: 'Propose a note for the team\'s memory, as a card a person approves. Writes nothing: approval keeps exactly this note, for that scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['fact', 'decision', 'preference'] },
+        text: { type: 'string', description: 'The note, ≤ 4 000 chars, one fact or decision' },
+        scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'], description: 'person: the one who asked you; group: this channel; agent: you; company: everyone, by role' },
+        minRole: { type: 'string', enum: ['viewer', 'operator', 'admin', 'owner'], description: 'company only: who may read it (required for company)' },
+        domains: { type: 'array', items: { type: 'string' }, description: 'company only: domains one of which a reader must hold' },
+        source: { type: 'string', enum: ['message', 'mail', 'call', 'mission'], description: 'Where it comes from' },
+      },
+      required: ['kind', 'text', 'scope'],
+    },
+  },
+  {
+    name: 'propose_memory_scope',
+    description: 'Propose to move a note of the memory to another scope, as a card its author approves. Moves nothing yet.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        noteId: { type: 'string' },
+        scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] },
+        minRole: { type: 'string', enum: ['viewer', 'operator', 'admin', 'owner'], description: 'company only (required for company)' },
+        domains: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['noteId', 'scope'],
+    },
+  },
+  {
     name: 'ask_peers',
     description: 'Ask one or two agents of this channel for advice when blocked. Then end your turn in one sentence: you are run again with their advices.',
     inputSchema: {
@@ -282,6 +312,14 @@ async function run(name, args) {
       body: JSON.stringify({ kind: 'propose_schedule', payload: {}, schedule }),
     })
     return `pending approval ${body.approval.id} (propose_schedule): ${body.approval.title}. An owner or an admin must approve it; nothing is scheduled yet.`
+  }
+  if (name === 'propose_memory' || name === 'propose_memory_scope') {
+    const memory = {}
+    for (const key of ['kind', 'text', 'scope', 'minRole', 'domains', 'source', 'noteId']) {
+      if (args[key] !== undefined) memory[key] = args[key]
+    }
+    const body = await call('/approvals', { method: 'POST', body: JSON.stringify({ kind: name, payload: {}, memory }) })
+    return `pending approval ${body.approval.id} (${name}): ${body.approval.title}. A person must approve it; the memory did not change.`
   }
   if (name === 'ask_peers') {
     const body = await call('/help', {

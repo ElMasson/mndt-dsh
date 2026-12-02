@@ -43,7 +43,7 @@ import type {
   WorkbenchState,
 } from './types.ts'
 import type { WorkbenchStore } from './store.ts'
-import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
+import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
@@ -117,6 +117,9 @@ export interface ApprovalRequest {
   readonly requestedByAgent?: { readonly id: string; readonly handle: string }
   /** A propose_schedule card's task, checked by checkedScheduleProposal (its agent and destination the host's). */
   readonly scheduleProposal?: ScheduleProposal
+  /** A memory card's proposal (memory PR 3): checked by the API, which resolves its scope from the turn. */
+  readonly memoryProposal?: MemoryProposal
+  readonly memoryScopeProposal?: MemoryScopeProposal
 }
 
 /** What creating an agent needs. */
@@ -981,6 +984,8 @@ export class WorkbenchService {
         ? {}
         : { requestedByAgent: { id: request.requestedByAgent.id, handle: request.requestedByAgent.handle } }),
       ...(request.scheduleProposal === undefined || request.kind !== 'propose_schedule' ? {} : { scheduleProposal: request.scheduleProposal }),
+      ...(request.memoryProposal === undefined || request.kind !== 'propose_memory' ? {} : { memoryProposal: request.memoryProposal }),
+      ...(request.memoryScopeProposal === undefined || request.kind !== 'propose_memory_scope' ? {} : { memoryScopeProposal: request.memoryScopeProposal }),
     }
     return this.#write((state) => {
       if (approval.kind === 'propose_schedule' && approval.scheduleProposal !== undefined) {

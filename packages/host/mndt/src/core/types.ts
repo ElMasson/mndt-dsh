@@ -100,6 +100,34 @@ export type MemoryScope = 'team' | 'user' | 'mission'
 /** What kind of thing a memory note records. */
 export type MemoryKind = 'fact' | 'decision' | 'preference'
 
+/** Where a note of the memory base belongs (memory/base.ts). */
+export interface MemoryScopeRef {
+  readonly kind: 'person' | 'group' | 'company' | 'agent'
+  readonly id: string
+}
+
+/** Who may read a company note: a minimal role and, if any, the domains one of which they must hold. */
+export interface MemoryAudience {
+  readonly minRole: 'viewer' | 'operator' | 'admin' | 'owner'
+  readonly domains: readonly string[]
+}
+
+/** What a propose_memory card proposes to keep. */
+export interface MemoryProposal {
+  readonly kind: 'fact' | 'decision' | 'preference'
+  readonly text: string
+  readonly scope: MemoryScopeRef
+  readonly audience?: MemoryAudience
+  readonly source?: { readonly kind: 'message' | 'mail' | 'call' | 'mission'; readonly ref?: string; readonly at?: string }
+}
+
+/** What a propose_memory_scope card proposes: a note, elsewhere. */
+export interface MemoryScopeProposal {
+  readonly noteId: string
+  readonly scope: MemoryScopeRef
+  readonly audience?: MemoryAudience
+}
+
 /** One durable note the team wants to carry forward. */
 export interface MemoryNote {
   readonly id: string
@@ -113,6 +141,7 @@ export interface MemoryNote {
 
 /** An action that touches the outside world, so a person must decide it. */
 export type ApprovalAction = 'send-email' | 'publish' | 'spend' | 'delete' | 'propose_agent' | 'propose_context' | 'propose_schedule'
+  | 'propose_memory' | 'propose_memory_scope'
 
 /** Where an approval stands. */
 export type ApprovalState = 'pending' | 'approved' | 'rejected'
@@ -167,6 +196,17 @@ export interface Approval {
    * requester's lane), never what the request said.
    */
   readonly scheduleProposal?: ScheduleProposal
+  /**
+   * A propose_memory card (memory PR 3, B's names): the note to keep. Its scope is
+   * the host's, from the running turn (the person who asked, the channel, the
+   * agent, the company); it is written, when approved, by whoever approves it, in
+   * their own name and within what the base lets them write.
+   */
+  readonly memoryProposal?: MemoryProposal
+  /** A propose_memory_scope card: a note to move, by its author alone (the base invalidates a note for its author). */
+  readonly memoryScopeProposal?: MemoryScopeProposal
+  /** The note the approval wrote. */
+  readonly noteId?: string
   /** The task the approval created. */
   readonly scheduleId?: string
   /** The agent the approval created. */
@@ -798,5 +838,5 @@ export function isMissionStatus(value: unknown): value is MissionStatus {
 /** @param value - the candidate action. @returns true when it leaves the building. */
 export function needsApproval(value: string): value is ApprovalAction {
   return value === 'send-email' || value === 'publish' || value === 'spend' || value === 'delete' || value === 'propose_agent' || value === 'propose_context'
-    || value === 'propose_schedule'
+    || value === 'propose_schedule' || value === 'propose_memory' || value === 'propose_memory_scope'
 }
