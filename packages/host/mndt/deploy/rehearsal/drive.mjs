@@ -529,6 +529,31 @@ if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
 } else {
   check('coord-author-verifier', false, 'the seeded agents @assistant, @analyste and @qwen are not all there')
 }
+// The agents read the team's memory (memory PR 2), as the reader their channel
+// gives them, the rule held by the base: in a team channel the owner mentions,
+// a turn reads the channel's and the company's notes, never the owner's own;
+// in the owner's lane, the owner's own too. Proven twice: by the counts the turn
+// keeps, and by the markers the fake model finds in each prompt.
+if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
+  const room = (await api('POST', '/channels', { name: 'memoire', agents: [assistant.id], members: [OWNER] })).body.channel
+  const wrote = [
+    await api('POST', '/memory', { scope: 'user', kind: 'fact', text: 'MEMPROBE_PERSONAL le propriétaire facture à part' }),
+    await api('POST', '/memory', { scope: 'group', channelId: room?.id, kind: 'fact', text: 'MEMPROBE_CHANNEL la facture du canal' }),
+    await api('POST', '/memory', { scope: 'team', kind: 'fact', text: 'MEMPROBE_COMPANY la facture au mois' }),
+  ].map(answer => answer.status)
+  const inRoom = await turnIn(room?.id, '@assistant memprobe la facture')
+  const lane = ((await api('GET', '/channels')).body.channels ?? []).find(candidate => candidate.kind === 'solo' && candidate.members?.includes(OWNER))
+  const inLane = await turnIn(lane?.id, '@assistant memprobe la facture')
+  const seen = (where) => (logs('fakellm').match(new RegExp(`^fake-llm memprobe @assistant #${where}: (.*)$`, 'gm')) ?? []).map(line => line.split(': ')[1]).at(-1) ?? ''
+  const roomSeen = seen(room?.name)
+  const laneSeen = seen(lane?.name)
+  check('memory-agent-rule', wrote.every(status => status === 201) && inRoom?.status === 'done' && inLane?.status === 'done'
+    && inRoom.memoryRead?.byScope?.person === undefined && (inRoom.memoryRead?.byScope?.group ?? 0) >= 1 && (inRoom.memoryRead?.byScope?.company ?? 0) >= 1
+    && (inLane.memoryRead?.byScope?.person ?? 0) >= 1
+    && !roomSeen.includes('MEMPROBE_PERSONAL') && roomSeen.includes('MEMPROBE_CHANNEL') && laneSeen.includes('MEMPROBE_PERSONAL'),
+  `notes written ${wrote.join(' ')}; team channel #${room?.name}: read ${JSON.stringify(inRoom?.memoryRead)}, prompt carries « ${roomSeen} »; `
+    + `the owner's lane #${lane?.name}: read ${JSON.stringify(inLane?.memoryRead)}, prompt carries « ${laneSeen} »`)
+}
 await browser.close()
 await sleep(2000)
 

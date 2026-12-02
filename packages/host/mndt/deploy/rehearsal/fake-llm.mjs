@@ -210,7 +210,10 @@ createServer((req, res) => {
       if (before !== undefined) while (common < before.length && common < first.length && before[common] === first[common]) common += 1
       previousFirst.set(key, first)
       const preamble = createHash('sha256').update(first.slice(0, 300)).digest('hex').slice(0, 12)
-      const staticEnd = first.indexOf('Messages récents du canal #')
+      // The stable block ends where what changes with each message starts: the team's
+      // memory (memory PR 2) when the turn read some, else the channel's history.
+      const memoryAt = first.indexOf('\nMémoire de l’équipe')
+      const staticEnd = memoryAt >= 0 ? memoryAt : first.indexOf('Messages récents du canal #')
       // Whether the static block is the same as that agent's previous one (a
       // context or a skill changed between two turns changes it, rightly).
       const staticPrint = staticEnd < 0 ? undefined : createHmac('sha256', STATIC_KEY).update(first.slice(0, staticEnd)).digest('hex')
@@ -221,6 +224,9 @@ createServer((req, res) => {
       const toolNames = (request.tools ?? []).map(tool => tool.function?.name ?? tool.name)
       const toolsSorted = toolNames.every((name, i) => i === 0 || toolOrder(toolNames[i - 1], name) <= 0)
       console.log(`fake-llm prompt-prefix @${who} #${where}: length=${first.length} common=${before === undefined ? '-' : common} static=${staticEnd < 0 ? '-' : staticEnd} staticSame=${staticSame} tools=${toolNames.length} toolsSorted=${toolsSorted} preamble=${preamble} dateFirst=${first.startsWith('Nous sommes le')}`)
+      // The memory's probes the prompt carries (rehearsal memory-agent-rule): their markers alone, never a text.
+      const probes = [...new Set(first.match(/MEMPROBE_[A-Z]+/g) ?? [])].sort()
+      if (probes.length > 0) console.log(`fake-llm memprobe @${who} #${where}: ${probes.join(',')}`)
     }
     console.log(`fake-llm call ${calls}: ${req.method} ${req.url} model=${request.model} stream=${request.stream}`)
     // The tools this call offered the model, sorted: the rehearsal compares them
