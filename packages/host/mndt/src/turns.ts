@@ -62,7 +62,7 @@ import {
   ROUTE_UNREACHABLE,
   routeKey,
 } from './core/index.ts'
-import type { MessageNotice, TurnFailureKind } from './core/index.ts'
+import type { MessageNotice, TurnFailureKind, TurnMemory } from './core/index.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
 
 /**
@@ -229,6 +229,12 @@ export interface TurnSchedulerOptions {
    * each turn. Absent: every step keeps its agent's model.
    */
   readonly modelRoles?: () => Promise<ModelRolesRead>
+  /**
+   * The team's memory an agent's turn reads (memory phase 1, PR 2): the notes the
+   * base lets its reader read, the reader built by the host (memory/agent-reader.ts).
+   * Absent: the space has no memory base, and the prompts carry none.
+   */
+  readonly memory?: (who: Agent, channel: Channel, asked: Message) => Promise<TurnMemory>
 }
 
 /** @param dataDir - the data root. @param channelId - the channel. @returns its folder. */
@@ -246,11 +252,31 @@ interface Running {
   readonly controller: AbortController
 }
 
+/** @param read - what a turn read of the memory. @returns what its turn keeps of it: counts, never texts. */
+export function memoryFields(read: TurnMemory | undefined): Partial<Pick<Turn, 'memoryRead' | 'memoryUnavailable'>> {
+  if (read === undefined) return {}
+  if ('unavailable' in read) return { memoryUnavailable: true }
+  const byScope: Partial<Record<'person' | 'group' | 'company' | 'agent', number>> = {}
+  for (const note of read.notes) byScope[note.scope] = (byScope[note.scope] ?? 0) + 1
+  return { memoryRead: { count: read.notes.length, byScope } }
+}
+
 /** Runs the turns of mentions, one at a time, in the order asked. */
 export class TurnScheduler {
   readonly #options: TurnSchedulerOptions
   /** The operator's log: where the engine's or a provider's own words go, never served. */
   readonly #log = (line: string): void => { this.#options.warn?.(line) }
+
+  /** @returns what this agent's turn reads of the memory; a failure is « unavailable », said, never « nothing ». */
+  async #memoryFor(who: Agent, channel: Channel, asked: Message): Promise<TurnMemory | undefined> {
+    if (this.#options.memory === undefined) return undefined
+    try {
+      return await this.#options.memory(who, channel, asked)
+    } catch (error) {
+      this.#log(`mndt memory: a turn of @${who.handle} could not read the memory (${error instanceof Error ? error.name : 'error'})`)
+      return { unavailable: true }
+    }
+  }
 
   /** The mark (its first moment) whose fallback was last said to the operator, by route: once per mark. */
   readonly #saidFallback = new Map<string, string>()
@@ -417,7 +443,10 @@ export class TurnScheduler {
       const worker = agents.find(candidate =>
         candidate.id === workerId && candidate.retiredAt === undefined && channel.agents.includes(candidate.id))
       const name = worker === undefined ? workerId : `@${worker.handle}`
-      const prompt = worker === undefined ? '' : `${turnPrompt(worker, channel, history, message, agents, await service.promptMarkOf(channel.id), await this.#skillsFor(worker), await this.unreachablePeers())}\n\n${WORKER_FRAME}`
+      // Each worker reads the memory as itself (its own agent's notes, the channel's, the company's).
+      const workerMemory = worker === undefined ? undefined : await this.#memoryFor(worker, channel, message)
+      const prompt = worker === undefined ? '' : `${turnPrompt(worker, channel, history, message, agents, await service.promptMarkOf(channel.id),
+        await this.#skillsFor(worker), await this.unreachablePeers(), workerMemory)}\n\n${WORKER_FRAME}`
       const why = worker === undefined
         ? 'n’est plus un agent actif de ce canal'
         : ceilingRefusal(call.played(worker, `w${index + 1}`), prices, spentThisMonth((await service.snapshot()).messages ?? [], worker.id, new Date().toISOString()))
@@ -990,6 +1019,8 @@ export class TurnScheduler {
     // The routes a step found unreachable and left for their fallback.
     const fell = new Set<string>()
     const fellSoFar = (): Partial<Pick<Turn, 'fallbackFrom'>> => (fell.size === 0 ? {} : { fallbackFrom: [...fell] })
+    // What its agent read of the memory, once read (counts, never texts).
+    let remembered: TurnMemory | undefined
     /** @returns the tools refused during the turn (taken once: the turn settles once). */
     const refusedSoFar = (): Partial<Pick<Turn, 'toolRefusals'>> => {
       const refused = takeToolRefusals(turn.id)
@@ -1017,6 +1048,7 @@ export class TurnScheduler {
         ...spentSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
+        ...memoryFields(remembered),
       })
     }
     const before = await this.#stale(messageId, turn.agentId)
@@ -1081,7 +1113,8 @@ export class TurnScheduler {
       // The channel's stable mark (never served): the turns keep one prefix, the blocks stay closed.
       const channelMark = await service.promptMarkOf(channel.id)
       const cut = await this.unreachablePeers()
-      const prompt = turnPrompt(agent, channel, history, message, agents, channelMark, await this.#skillsFor(agent), cut)
+      remembered = await this.#memoryFor(agent, channel, message)
+      const prompt = turnPrompt(agent, channel, history, message, agents, channelMark, await this.#skillsFor(agent), cut, remembered)
       // The space's models by role, read now: a policy that does not read refuses the turn, said.
       const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
       if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
@@ -1341,6 +1374,7 @@ export class TurnScheduler {
         ...(first.output.toolsUnavailable === undefined ? {} : { toolsUnavailable: first.output.toolsUnavailable }),
         ...refusedSoFar(),
         ...fellSoFar(),
+        ...memoryFields(remembered),
       })
     } catch (error) {
       const after = await this.#stale(messageId, turn.agentId)
@@ -1360,6 +1394,7 @@ export class TurnScheduler {
         ...spentSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
+        ...memoryFields(remembered),
       })
     } finally {
       release()

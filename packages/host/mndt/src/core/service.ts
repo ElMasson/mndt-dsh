@@ -1486,6 +1486,8 @@ export class WorkbenchService {
     readonly toolsUnavailable?: readonly string[]
     readonly model?: string
     readonly fallbackFrom?: string
+    readonly memoryRead?: Turn['memoryRead']
+    readonly memoryUnavailable?: true
     /** Who launched it by hand. */
     readonly launchedBy?: string
     /** False for a run cut by a restart, or launched by hand: not the task's failure. */
@@ -1542,6 +1544,8 @@ export class WorkbenchService {
           ...(run.model === undefined ? {} : { model: run.model }),
           ...(run.fallbackFrom === undefined ? {} : { fallbackFrom: run.fallbackFrom }),
           ...(run.launchedBy === undefined ? {} : { launchedBy: run.launchedBy }),
+          ...(run.memoryRead === undefined ? {} : { memoryRead: run.memoryRead }),
+          ...(run.memoryUnavailable === true ? { memoryUnavailable: true as const } : {}),
         },
         createdAt: at,
         updatedAt: at,
