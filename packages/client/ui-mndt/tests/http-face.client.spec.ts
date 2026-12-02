@@ -40,7 +40,7 @@ describe('HTTP face', () => {
     expect(await face.connectors()).toHaveLength(1)
     expect((await face.usage()).canAdmin).toBe(false)
     expect(await face.schedule()).toEqual({ at: '07:30' })
-    expect(await face.search('revue')).toHaveLength(1)
+    expect((await face.search('revue')).hits).toHaveLength(1)
     expect((await face.journal('csv')).format).toBe('csv')
     expect((await face.automations()).canAdmin).toBe(true)
   })

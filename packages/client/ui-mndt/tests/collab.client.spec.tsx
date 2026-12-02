@@ -69,7 +69,7 @@ function fakeFace(overrides: Partial<MndtFace> = {}): MndtFace & { toggleAutomat
       ],
     }) as never,
     runMission: refusal, cancelMission: refusal, retryMission: refusal, decide: refusal, approveBrief: refusal, remember: refusal,
-    search: async () => [],
+    search: async () => ({ hits: [], memoryUnavailable: false }),
     shareMission: refusal, shareMemory: refusal, members: async () => [{ subject: 'duke@datanalysis.re', role: 'owner' }],
     grantMember: refusal, revokeMember: refusal,
     usage: async () => ({ mine: { user: 'duke@datanalysis.re', missions: 2, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, team: [], canAdmin: true }),
@@ -121,10 +121,13 @@ describe('collaboration page', () => {
   })
 
   it('adds the Host search results to the command palette', async () => {
-    const search = vi.fn(async () => [
-      { id: 'mis_9', kind: 'mission', label: 'trouvaille distante', detail: 'custom, done' },
-      { id: 'mem_9', kind: 'memory', label: 'note gardee', detail: 'team' },
-    ])
+    const search = vi.fn(async () => ({
+      hits: [
+        { id: 'mis_9', kind: 'mission', label: 'trouvaille distante', detail: 'custom, done' },
+        { id: 'mem_9', kind: 'memory', label: 'note gardee', detail: 'team' },
+      ],
+      memoryUnavailable: false,
+    }))
     render(<CollabPage api={fakeFace({ search })} />)
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     fireEvent.change(await screen.findByPlaceholderText('Chercher une mission, un brief, une approbation, un mandat, une personne.'), {
@@ -209,6 +212,14 @@ describe('collaboration page', () => {
     await waitFor(() => {
       expect(document.querySelectorAll('.mndt-search-results .mndt-search-row').length).toBeGreaterThan(0)
     })
+  })
+
+  it('says when the search could not read the memory, its notes missing from the hits', async () => {
+    render(<CollabPage api={fakeFace({ search: async () => ({ hits: [], memoryUnavailable: true }) })} />)
+    await screen.findByText('# equipe')
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    fireEvent.change(await screen.findByPlaceholderText(/Chercher une mission/), { target: { value: 'Orange' } })
+    expect((await screen.findByTestId('search-memory-unavailable')).textContent).toContain('La mémoire n\'a pas pu être cherchée')
   })
 
   it('opens the administration view, grants a role and proposes a mandate', async () => {
