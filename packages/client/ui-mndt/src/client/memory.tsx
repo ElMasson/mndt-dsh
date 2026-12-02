@@ -58,7 +58,10 @@ export function audienceOf(raw: unknown): Audience | undefined {
   return read.length === domains.length ? { minRole, domains: read } : undefined
 }
 
-/** The longest note shown: the core's own bound (POST /memory refuses beyond it). A longer text served is cut, never laid out whole. */
+/**
+ * The longest note: the core's own bound (POST /memory refuses beyond it). A note served longer is cut
+ * to it, never laid out whole; a proposal longer is unreadable (approved only as read whole).
+ */
 export const NOTE_TEXT_MAX = 4000
 
 /** @param raw - a scope as served. @returns it, or undefined. */
@@ -148,8 +151,6 @@ export interface MemoryProposal {
   readonly source?: NonNullable<MemoryNote['source']>
 }
 
-const MAX_NOTE = 4000
-
 /**
  * @param card - a card. @returns what it proposes to remember, or undefined: a field that is present is
  * never dropped, so what is validated is never less than what the core holds; a company's note
@@ -159,9 +160,9 @@ export function memoryProposalOf(card: { readonly kind: string }): MemoryProposa
   if (card.kind !== 'propose_memory') return undefined
   const p = recordOf((card as { readonly memoryProposal?: unknown }).memoryProposal)
   const kind = KINDS.find(k => k === p?.kind)
-  const text = textOf(p?.text)?.slice(0, NOTE_TEXT_MAX)
+  const text = textOf(p?.text)
   const scope = scopeOf(p?.scope)
-  if (p === undefined || kind === undefined || text === undefined || text.length > MAX_NOTE || scope === undefined) return undefined
+  if (p === undefined || kind === undefined || text === undefined || text.length > NOTE_TEXT_MAX || scope === undefined) return undefined
   const audience = p.audience === undefined ? undefined : audienceOf(p.audience)
   // An audience belongs to a company's note, and only to it.
   if ((scope.kind === 'company') !== (audience !== undefined) || (p.audience !== undefined && audience === undefined)) return undefined
