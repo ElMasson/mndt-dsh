@@ -734,6 +734,28 @@ describe.skipIf(unavailable !== undefined)(
       ).toBe('42501')
     })
 
+    it('no oracle on the graph either: an edge naming an entity or an episode its writer cannot read gets the answer an absent one gets', async () => {
+      const insert = (reader: MemoryReader, sql: string, values: unknown[]) => outcome(base.as(reader, client => client.query(sql, values)))
+      const entity = "INSERT INTO entity (id, scope_kind, scope_id, type, name, created_by) VALUES ($1, 'person', $2, 'client', 'x', $2)"
+      const episode = "INSERT INTO episode (id, scope_kind, scope_id, kind, ref, at, created_by) VALUES ($1, 'person', $2, 'message', 'r', now(), $2)"
+      const edge = 'INSERT INTO edge (id, scope_kind, scope_id, from_entity, to_entity, relation, episode_id, created_by) '
+        + "VALUES ($1, 'person', $2, $3, $4, 'knows', $5, $2)"
+      expect(await insert({ actor: A }, entity, ['ent_a', A])).toBe('accepted')
+      expect(await insert({ actor: B }, entity, ['ent_b', B])).toBe('accepted')
+      expect(await insert({ actor: B }, episode, ['epi_b', B])).toBe('accepted')
+      // Alice's entity exists, « ent_none » does not: Bruno gets the same answer for both.
+      expect([
+        await insert({ actor: B }, edge, ['edge_1', B, 'ent_b', 'ent_a', 'epi_b']),
+        await insert({ actor: B }, edge, ['edge_2', B, 'ent_b', 'ent_none', 'epi_b']),
+      ]).toEqual(['MN003', 'MN003'])
+      expect(await insert({ actor: B }, edge, ['edge_3', B, 'ent_b', 'ent_b', 'epi_b'])).toBe('accepted')
+    })
+
+    it('a note never replaces itself', async () => {
+      await base.write(OWNER, { id: 'self', scope: { kind: 'person', id: A }, kind: 'fact', text: 'moi', createdBy: A })
+      expect(await outcome(base.as(OWNER, client => client.query("UPDATE note SET valid_to = now(), superseded_by = 'self' WHERE id = 'self'")))).toBe('23514')
+    })
+
     it("erase_note: SECURITY DEFINER, its search_path pinned, EXECUTE mndt_app's alone, refused to a viewer and an admin, never fooled by a namesake", async () => {
       const admin = await db.connect('postgres')
       try {

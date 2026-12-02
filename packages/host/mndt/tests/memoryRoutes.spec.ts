@@ -119,6 +119,12 @@ describe.skipIf(unavailable !== undefined)('the memory routes on a base', { time
     expect((await post('owner', { scope: 'group', kind: 'fact', text: 'x' })).status).toBe(400)
   })
 
+  it('the client chooses neither a note\'s id nor its date: both are the host\'s', async () => {
+    const written = await post('owner', { scope: 'team', kind: 'fact', text: 'daté par l’hôte', id: 'mem_mine', createdAt: '2001-01-01T00:00:00.000Z' })
+    const note = (written.body as { note: Note & { createdAt: string } }).note
+    expect([written.status, note.id === 'mem_mine', note.createdAt.startsWith('2001')]).toEqual([201, false, false])
+  })
+
   it('a note moves by a card only: with a base, the route that moved one is gone', async () => {
     const company = (await notes('owner', { scope: 'company' }))[0]
     expect((await api({ method: 'POST', path: `/memory/${company?.id}/scope`, body: JSON.stringify({ scope: 'user' }), ...as('owner') })).status).toBe(404)

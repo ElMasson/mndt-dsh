@@ -241,9 +241,10 @@ export class MemoryBase {
 function refusalOf(error: unknown): unknown {
   const code = (error as { code?: unknown } | null)?.code
   // 42501: a row security policy or the erasure refused; 23514: a check; 23505: an id
-  // taken; 23503: a note another one points to; MN001: an erased note; MN002: a validity already set.
+  // taken; 23503: a note another one points to; MN001: an erased note; MN002: a validity already set;
+  // MN003: a row named that the writer does not read (absent or not, the same answer).
   if (code === '42501') return new MemoryRefusal('not-allowed', 'cette note sort de vos droits')
-  if (code === '23514' || code === '23505' || code === '22P02' || code === '23503' || code === 'MN001' || code === 'MN002') {
+  if (code === '23514' || code === '23505' || code === '22P02' || code === '23503' || code === 'MN001' || code === 'MN002' || code === 'MN003') {
     return new MemoryRefusal('invalid', 'cette note n’est pas valide')
   }
   return error

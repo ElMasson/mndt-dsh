@@ -51,7 +51,7 @@ CREATE TABLE note (
   created_at timestamptz NOT NULL DEFAULT now(),
   valid_from timestamptz NOT NULL DEFAULT now(),
   valid_to timestamptz,
-  superseded_by text REFERENCES note (id),
+  superseded_by text REFERENCES note (id) CHECK (superseded_by <> id),
   search tsvector GENERATED ALWAYS AS (to_tsvector('french', text)) STORED,
   embedding vector,
   -- An audience is a company row's alone.
@@ -148,6 +148,20 @@ BEGIN
 END $$;
 CREATE TRIGGER note_validity_once BEFORE UPDATE ON note FOR EACH ROW EXECUTE FUNCTION note_validity_once();
 
+-- An edge names entities and an episode the writer reads (this query is under its row
+-- security): absent and unreadable give the same answer, so an insert never reveals that
+-- a row it cannot read exists (C on #189). entity and episode point to nothing.
+CREATE FUNCTION edge_ends_readable() RETURNS trigger LANGUAGE plpgsql SET search_path = memory, pg_temp AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM entity WHERE id = NEW.from_entity)
+    OR NOT EXISTS (SELECT 1 FROM entity WHERE id = NEW.to_entity)
+    OR NOT EXISTS (SELECT 1 FROM episode WHERE id = NEW.episode_id) THEN
+    RAISE EXCEPTION 'no such entity or episode' USING ERRCODE = 'MN003';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER edge_ends_readable BEFORE INSERT ON edge FOR EACH ROW EXECUTE FUNCTION edge_ends_readable();
+
 -- The erasures: an owner's, of any note (RGPD), its whole chain of replacements;
 -- their ids and dates kept, never their content. Read by an owner alone.
 CREATE TABLE erasure (
@@ -233,6 +247,6 @@ GRANT SELECT ON migration TO mndt_app;
 
 -- Ours alone (pgvector's live in this schema too): none is PUBLIC's, each granted by name.
 REVOKE EXECUTE ON FUNCTION role_rank(text), setting_list(text), readable(text, text, text, text[]),
-  writable(text, text, text, text[], text), note_validity_once(), note_not_erased() FROM PUBLIC;
+  writable(text, text, text, text[], text), note_validity_once(), note_not_erased(), edge_ends_readable() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION role_rank(text), setting_list(text), readable(text, text, text, text[]),
   writable(text, text, text, text[], text) TO mndt_app;
