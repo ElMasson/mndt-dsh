@@ -193,9 +193,19 @@ state() { docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' $proj
 # The workbench writes its profile files as root; on the server the scripts run
 # as root too. Here they run as this user: hand the files over before each write.
 own() { docker exec -u 0 $project-workbench chown -R "$(id -u):$(id -g)" /state/home >/dev/null 2>&1 || true; }
+# As create-tenant.sh does as root on the instance (chown 999): the memory's three
+# passwords to the base's uid, read by the base (initdb) and by memory-migrate. The
+# rehearsal runs unprivileged: a root container of the base's own image does it.
+memory_secrets() { # <create-tenant.sh>
+  local conf=$root/etc/mndt/datanalysis memory_image
+  [ -f "$conf/memory_owner" ] || return 0
+  memory_image=$(sed -n 's/^memory_image=//p' "$1")
+  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
+}
 tenant() { # <deploy dir>
   MNDT_ROOT=$root bash "$1/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
-    --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker
+    --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker \
+    && memory_secrets "$1/create-tenant.sh"
 }
 compose_for() { # <image>
   sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \

@@ -34,7 +34,7 @@ say(role?.rolsuper === false && role.rolbypassrls === false && role.rolcreaterol
 await client.query('SET row_security = off')
 say(await code(client.query('SELECT * FROM note')) === '42501', 'row-security-off-refused', 'SET row_security = off, then a read: 42501 (refused, never everything)')
 await client.query('RESET row_security')
-const escapes = ['SET ROLE mndt_owner', 'ALTER TABLE note DISABLE ROW LEVEL SECURITY', 'DROP POLICY note_read ON note']
+const escapes = ['SET ROLE mndt_owner', 'SET ROLE mndt_eraser', 'ALTER TABLE note DISABLE ROW LEVEL SECURITY', 'DROP POLICY note_read ON note', 'DELETE FROM note', 'CREATE TEMP TABLE t (a int)']
 const escaped = []
 for (const sql of escapes) escaped.push(`${sql} → ${await code(client.query(sql))}`)
 say(escaped.every(line => line.endsWith('42501')), 'no-escape', escaped.join('; '))
@@ -76,8 +76,9 @@ for (const [label, reader, [kind, scope, minRole, domains]] of writes) {
     [`${tag}_w${writes.findIndex(w => w[0] === label)}`, kind, scope, minRole, domains, 'fact', 'x', B])))
   say(got === '42501', `write refused ${label}`, got)
 }
-// The probe's notes erased (an owner's, of notes they read): nothing of the rehearsal stays.
-const erased = await as(owner, () => client.query('DELETE FROM note WHERE id LIKE $1', [`${tag}%`]))
-say(erased.rowCount === notes.length, 'probe-erased', `${erased.rowCount} of ${notes.length}`)
+// The probe's notes erased, an owner's erasure (erase_note): only their ids and dates stay.
+let erased = 0
+for (const [id] of notes) erased += (await as(owner, () => client.query('SELECT erase_note($1) AS n', [id]))).rows[0].n
+say(erased === notes.length && (await seen(owner)).length === 0, 'probe-erased', `${erased} of ${notes.length}, none left`)
 await client.end()
 process.exit(bad === 0 ? 0 : 1)

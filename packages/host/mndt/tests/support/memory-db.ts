@@ -34,6 +34,8 @@ export interface TestMemoryBase {
   readonly appPassword: string
   /** A connection as any of the three roles, with its password: the tests' own probes. */
   readonly connect: (user: 'postgres' | 'mndt_owner' | 'mndt_app') => Promise<pg.Client>
+  /** The migrations, as the one-shot container runs them (deploy/memory/migrate.mjs, as mndt_owner): its exit code and its line. */
+  readonly migrate: () => { readonly status: number | null; readonly out: string }
   readonly stop: () => void
 }
 
@@ -80,7 +82,14 @@ export async function startMemoryBase(): Promise<TestMemoryBase> {
         await new Promise(resolve => setTimeout(resolve, 500))
       }
     }
-    return { host, ownerPassword: passwords.mndt_owner, appPassword: passwords.mndt_app, connect, stop }
+    const migrate = () => {
+      const run = spawnSync(process.execPath, [join(deploy, 'memory', 'migrate.mjs')], {
+        encoding: 'utf8',
+        env: { ...process.env, MNDT_MEMORY_HOST: host, MNDT_MEMORY_OWNER_FILE: join(secrets, 'owner'), MNDT_PG_FROM: join(deploy, '..', 'package.json'), MNDT_MIGRATE_WAIT_S: '60' },
+      })
+      return { status: run.status, out: `${run.stdout}${run.stderr}`.trim() }
+    }
+    return { host, ownerPassword: passwords.mndt_owner, appPassword: passwords.mndt_app, connect, migrate, stop }
   } catch (error) {
     stop()
     throw error

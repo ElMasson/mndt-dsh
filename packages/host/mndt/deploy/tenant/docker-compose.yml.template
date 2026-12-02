@@ -115,9 +115,9 @@ services:
       DSH_MNDT_PROXY_USER_HEADER: x-forwarded-email
       # The tenant's role table, read on every request (create-tenant.sh writes it with the owner).
       DSH_MNDT_GRANTS_FILE: /state/grants.json
-      # The memory base (memory/base.ts): its host on the memory network, and its two passwords' files.
+      # The memory base (memory/base.ts): its host on the memory network, and the
+      # application's password alone; the owner's is memory-migrate's, never here.
       MNDT_MEMORY_HOST: memory-db
-      MNDT_MEMORY_OWNER_FILE: /run/secrets/mndt-memory-owner
       MNDT_MEMORY_APP_FILE: /run/secrets/mndt-memory-app
       # The space's models by role (create-tenant.sh writes the default policy), read at each turn.
       DSH_MNDT_MODEL_ROLES_FILE: /state/roles.json
@@ -139,8 +139,7 @@ services:
       # The machine service's token, outside /state (an agent's sandbox reads
       # neither /state nor /run): the API alone asks the sidecar for a computer.
       - __CONF__/machines_token:/run/secrets/mndt-machines:ro
-      # The memory base's two passwords: the API alone reads them (outside /state).
-      - __CONF__/memory_owner:/run/secrets/mndt-memory-owner:ro
+      # The memory base's application password, outside /state: the API reads it, no connector does (Landlock).
       - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
       - launch:/run/mndt-launch
     networks:
@@ -153,9 +152,10 @@ services:
       memory: {}
     restart: unless-stopped
 
-  # The memory (ninth jump, phase 1): PostgreSQL with pgvector, its data outside
-  # /state, on a network only the workbench joins. Its superuser's password is in
-  # this container alone; the API reads the owner's and the application's.
+  # The memory (phase 1): PostgreSQL with pgvector, its data outside /state, on a
+  # network only the workbench and memory-migrate join, nothing published. Its
+  # superuser's password is in this container alone; the owner's is memory-migrate's,
+  # the application's the workbench's (C on #189).
   memory-db:
     image: __MEMORY_IMAGE__
     environment:
@@ -170,7 +170,33 @@ services:
       - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
     networks:
       memory: {}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "mndt"]
+      interval: 5s
+      retries: 30
     restart: unless-stopped
+
+  # The memory's migrations, once per `up -d`: mndt_owner applies what is not yet
+  # applied (deploy/memory/migrations) and exits. The only container that mounts the
+  # owner's password; the workbench waits for the schema whatever the order.
+  memory-migrate:
+    image: __IMAGE__
+    command: ["node", "/app/packages/host/mndt/deploy/memory/migrate.mjs"]
+    user: "999:999"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MNDT_MEMORY_HOST: memory-db
+      MNDT_MEMORY_OWNER_FILE: /run/secrets/mndt-memory-owner
+    volumes:
+      - __CONF__/memory_owner:/run/secrets/mndt-memory-owner:ro
+    networks:
+      memory: {}
+    depends_on:
+      memory-db:
+        condition: service_healthy
+    restart: "no"
 
   # « Mon ordinateur »: the members' computers, one each, under gVisor. The
   # sidecar builds every `docker run` itself (no request field reaches a flag)

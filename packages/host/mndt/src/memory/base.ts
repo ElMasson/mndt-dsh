@@ -1,13 +1,12 @@
 /**
- * The memory base (ninth jump, memory phase 1): PostgreSQL, the scopes held by
- * the base itself (schema.ts). Two connections: the owner's, to apply the
- * migrations at the API's start and nothing else; the application's, for every
- * read and write, each in a transaction whose settings name its reader.
+ * The memory base (memory phase 1): PostgreSQL, the scopes held by the base
+ * itself (deploy/memory/migrations). The workbench connects as mndt_app alone:
+ * every read and write a transaction whose settings name its reader. The
+ * migrations are mndt_owner's, in a one-shot container (deploy/memory/migrate.mjs);
+ * the owner's password is never the workbench's (C on #189).
  */
 import { readFileSync } from 'node:fs'
 import pg from 'pg'
-import { MEMORY_MIGRATIONS } from './schema.ts'
-import type { MemoryMigration } from './schema.ts'
 
 /** A rank of the role table, as the base compares them. */
 export type MemoryRole = 'viewer' | 'operator' | 'admin' | 'owner'
@@ -49,12 +48,15 @@ export interface MemoryBaseOptions {
   readonly host: string
   readonly port?: number
   readonly database?: string
-  readonly ownerPassword: string
   readonly appPassword: string
+  /** The operator's log: a connection of the pool lost, said (never an unhandled error). */
+  readonly warn?: (line: string) => void
+  /** How many connections at most (4; a test takes 1, to be served the same one again). */
+  readonly max?: number
 }
 
 /** A value of a list setting (a channel's id, a domain): never the list's separator. */
-const ITEM = /^[A-Za-z0-9_.@-]{1,128}$/
+export const ITEM = /^[A-Za-z0-9_.@-]{1,128}$/
 
 /** A refusal of the base's rules, by code: its words are the host's, the base's go to the log. */
 export class MemoryRefusal extends Error {
@@ -93,45 +95,44 @@ export function passwordFrom(path: string): string {
 }
 
 export class MemoryBase {
-  readonly #owner: pg.Pool
   readonly #app: pg.Pool
 
-  /** @param options - where the base is, and the two passwords. */
+  /** @param options - where the base is, the application's password, the operator's log. */
   constructor(options: MemoryBaseOptions) {
-    const common = { host: options.host, port: options.port ?? 5432, database: options.database ?? 'mndt', max: 4, connectionTimeoutMillis: 5000 }
-    this.#owner = new pg.Pool({ ...common, user: 'mndt_owner', password: options.ownerPassword, max: 1 })
-    this.#app = new pg.Pool({ ...common, user: 'mndt_app', password: options.appPassword })
-    // An idle connection that dies is the pool's to replace: never an unhandled error.
-    for (const pool of [this.#owner, this.#app]) pool.on('error', () => undefined)
+    this.#app = new pg.Pool({
+      host: options.host, port: options.port ?? 5432, database: options.database ?? 'mndt',
+      user: 'mndt_app', password: options.appPassword, max: options.max ?? 4, connectionTimeoutMillis: 5000,
+    })
+    // An idle connection that dies is the pool's to replace, said in the operator's log.
+    this.#app.on('error', (error: Error & { code?: string }) => { options.warn?.(`mndt memory: a connection to the base was lost (${error.code ?? error.name})`) })
   }
 
   /**
-   * Apply the migrations not yet applied, in order, as the owner, one at a time
-   * across processes (an advisory lock).
-   * @param migrations - the schema's (tests may pass their own).
-   * @returns the versions applied now.
+   * @returns a connection of the pool, listened to while it is out: a connection
+   * the base drops while in use emits its error here, never as an unhandled one
+   * (the pool listens to idle ones only); its query rejects, and the caller says it.
    */
-  async migrate(migrations: readonly MemoryMigration[] = MEMORY_MIGRATIONS): Promise<number[]> {
-    const client = await this.#owner.connect()
+  async #checkout(): Promise<pg.PoolClient & { done: (broken?: boolean) => void }> {
+    const client = await this.#app.connect()
+    const ignore = (): void => undefined
+    client.on('error', ignore)
+    return Object.assign(client, {
+      // A connection whose transaction could not be closed is destroyed, never handed to the next reader.
+      done: (broken = false) => { client.off('error', ignore); client.release(broken ? true : undefined) },
+    })
+  }
+
+  /** @returns the schema's version, as the migrations left it (0 before any). */
+  async version(): Promise<number> {
+    const client = await this.#checkout()
     try {
-      await client.query('BEGIN')
-      await client.query('SELECT pg_advisory_xact_lock(4242)')
-      await client.query('CREATE TABLE IF NOT EXISTS migration (version int PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())')
-      const done = new Set((await client.query<{ version: number }>('SELECT version FROM migration')).rows.map(row => row.version))
-      const applied: number[] = []
-      for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
-        if (done.has(migration.version)) continue
-        await client.query(migration.sql)
-        await client.query('INSERT INTO migration (version) VALUES ($1)', [migration.version])
-        applied.push(migration.version)
-      }
-      await client.query('COMMIT')
-      return applied
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
-      throw error
+      const row = await client.query<{ v: number | null }>('SELECT max(version) AS v FROM migration').catch((error: { code?: string }) => {
+        if (error.code === '42P01') return { rows: [{ v: null }] }
+        throw error
+      })
+      return row.rows[0]?.v ?? 0
     } finally {
-      client.release()
+      client.done()
     }
   }
 
@@ -144,7 +145,8 @@ export class MemoryBase {
     for (const item of [...(reader.groups ?? []), ...(reader.domains ?? [])]) {
       if (!ITEM.test(item)) throw new MemoryRefusal('invalid', `not a channel nor a domain: ${item}`)
     }
-    const client = await this.#app.connect()
+    const client = await this.#checkout()
+    let broken = false
     try {
       await client.query('BEGIN')
       await client.query(
@@ -156,10 +158,10 @@ export class MemoryBase {
       await client.query('COMMIT')
       return result
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
+      await client.query('ROLLBACK').catch(() => { broken = true })
       throw error
     } finally {
-      client.release()
+      client.done(broken)
     }
   }
 
@@ -210,66 +212,39 @@ export class MemoryBase {
   }
 
   /**
-   * Erase a note for good (an owner's, of a note they can read): its id and date
-   * are kept, never its content.
-   * @param reader - the owner. @param id - the note. @returns whether it was erased.
+   * Erase a note for good, an owner's (RGPD): any note, read by them or not, and
+   * the whole chain of notes that replaced one another (erase_note, owned by
+   * mndt_eraser, which never sees a note's content). Their ids and dates are
+   * kept, never their content.
+   * @param reader - the owner. @param id - the note. @returns how many notes went (0: no such note).
    */
-  async erase(reader: MemoryReader, id: string): Promise<boolean> {
+  async erase(reader: MemoryReader, id: string): Promise<number> {
     try {
-      return await this.as(reader, async (client) => {
-        const gone = await client.query('DELETE FROM note WHERE id = $1', [id])
-        if (gone.rowCount !== 1) return false
-        await client.query(
-          'INSERT INTO erasure (note_id, erased_by) VALUES ($1, $2) ON CONFLICT (note_id) DO NOTHING',
-          [id, reader.actor.trim().toLowerCase()],
-        )
-        return true
-      })
+      return await this.as(reader, async client => Number((await client.query<{ n: number }>('SELECT erase_note($1) AS n', [id])).rows[0]?.n ?? 0))
     } catch (error) {
       throw refusalOf(error)
     }
   }
 
-  /**
-   * Move a note to another scope: never rewritten, the note is replaced. A new
-   * note carries its text under the new scope, and the old one is invalidated
-   * (valid_to, superseded_by), both in one transaction and both under the
-   * base's rules: only who may write the old note moves it, and only where they
-   * may write.
-   * @param reader - who moves it. @param id - the note. @param target - the new note (its id, scope, audience).
-   * @returns the new note, or undefined when the reader reads no valid note of that id.
-   */
-  async move(reader: MemoryReader, id: string, target: Pick<MemoryDraft, 'id' | 'scope' | 'audience'>): Promise<MemoryRow | undefined> {
-    try {
-      return await this.as(reader, async (client) => {
-        const old = (await client.query('SELECT * FROM note WHERE id = $1 AND valid_to IS NULL', [id])).rows[0] as Record<string, unknown> | undefined
-        if (old === undefined) return undefined
-        const row = await client.query(
-          `INSERT INTO note (id, scope_kind, scope_id, min_role, domains, kind, text, source, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-          [target.id, target.scope.kind, target.scope.id, target.audience?.minRole ?? 'viewer', target.audience?.domains ?? [],
-            old.kind, old.text, old.source === null ? null : JSON.stringify(old.source), reader.actor.trim().toLowerCase()],
-        )
-        const moved = await client.query('UPDATE note SET valid_to = now(), superseded_by = $2 WHERE id = $1', [id, target.id])
-        if (moved.rowCount !== 1) throw new MemoryRefusal('not-allowed', 'cette note sort de vos droits')
-        return noteOf(row.rows[0] as Record<string, unknown>)
-      })
-    } catch (error) {
-      throw refusalOf(error)
-    }
+  /** @param reader - an owner. @returns the ids erased so far (never their content). */
+  erasedIds(reader: MemoryReader): Promise<string[]> {
+    return this.as(reader, async client => (await client.query<{ note_id: string }>('SELECT note_id FROM erasure ORDER BY note_id')).rows.map(row => row.note_id))
   }
 
-  /** Close both pools. */
+  /** Close the pool. */
   async close(): Promise<void> {
-    await Promise.all([this.#owner.end(), this.#app.end()])
+    await this.#app.end()
   }
 }
 
 /** @param error - what the base answered. @returns the host's refusal for a rule broken, else the error itself. */
 function refusalOf(error: unknown): unknown {
   const code = (error as { code?: unknown } | null)?.code
-  // 42501: a row security policy refused; 23514: a check; 23505: an id taken.
+  // 42501: a row security policy or the erasure refused; 23514: a check; 23505: an id
+  // taken; 23503: a note another one points to; MN001: an erased note; MN002: a validity already set.
   if (code === '42501') return new MemoryRefusal('not-allowed', 'cette note sort de vos droits')
-  if (code === '23514' || code === '23505' || code === '22P02') return new MemoryRefusal('invalid', 'cette note n’est pas valide')
+  if (code === '23514' || code === '23505' || code === '22P02' || code === '23503' || code === 'MN001' || code === 'MN002') {
+    return new MemoryRefusal('invalid', 'cette note n’est pas valide')
+  }
   return error
 }

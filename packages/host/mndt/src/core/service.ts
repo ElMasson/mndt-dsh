@@ -1694,6 +1694,21 @@ export class WorkbenchService {
   }
 
   /**
+   * Take erased notes out of state.json (memory phase 1: an owner's erasure in the
+   * memory base leaves no text here either). Their events keep the id alone.
+   * @param ids - the notes erased.
+   * @returns how many were still here.
+   */
+  forgetMemories(ids: readonly string[]): Promise<number> {
+    const gone = new Set(ids)
+    return this.#write((state) => {
+      const kept = state.memories.filter(note => !gone.has(note.id))
+      const count = state.memories.length - kept.length
+      return { state: count === 0 ? state : { ...state, memories: kept }, event: [], value: count }
+    })
+  }
+
+  /**
    * Read notes, newest first.
    * @param filter - optional narrowing.
    * @returns the matching notes.

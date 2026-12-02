@@ -189,13 +189,14 @@ chmod 400 "$root$conf/gateway_secret"
 [ -f "$root$conf/machines_token" ] || ( umask 077 && openssl rand -hex 32 > "$root$conf/machines_token" )
 chmod 400 "$root$conf/machines_token"
 # The memory base's three passwords: its superuser's (the base alone), its owner's
-# and its application's (the API alone). Outside /state, kept across reruns: the
-# base takes them at its first start only.
+# (memory-migrate alone, never the workbench) and its application's (the workbench).
+# Outside /state, kept across reruns: the base takes them at its first start only.
 for secret in memory_super memory_owner memory_app; do
   [ -f "$root$conf/$secret" ] || ( umask 077 && openssl rand -hex 32 > "$root$conf/$secret" )
-  chmod 400 "$root$conf/$secret"
+  # Once given to the base's uid (below, or by a rehearsal), only root changes its mode.
+  if [ -O "$root$conf/$secret" ] || [ "$(id -u)" = 0 ]; then chmod 400 "$root$conf/$secret"; fi
 done
-# Read by the base's postgres (999) at its first start; root reads them in the workbench.
+# Read by the base's postgres (999) at its first start and by memory-migrate (999); root reads the application's in the workbench.
 if [ "$(id -u)" = 0 ]; then chown 999:999 "$root$conf/memory_super" "$root$conf/memory_owner" "$root$conf/memory_app"; fi
 mkdir -p "$root$memory_data"
 # The sign-on proxy's signing key: oauth2-proxy signs each request it relays

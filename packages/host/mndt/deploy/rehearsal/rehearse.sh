@@ -205,6 +205,16 @@ step "1. tenant, keys, routes, roles (root $root)"
 printf 'secret' > "$root/root/entra_client_secret"
 MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
   --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker || die tenant "create-tenant.sh failed"
+# As create-tenant.sh does as root on the instance (chown 999): the memory's three
+# passwords to the base's uid, read by the base (initdb) and by memory-migrate. The
+# rehearsal runs unprivileged: a root container of the base's own image does it.
+memory_secrets() { # <create-tenant.sh>
+  local conf=$root/etc/mndt/datanalysis memory_image
+  [ -f "$conf/memory_owner" ] || return 0
+  memory_image=$(sed -n 's/^memory_image=//p' "$1")
+  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
+}
+memory_secrets "$deploy/create-tenant.sh" || die memory-secrets "the memory's passwords could not be given to the base's uid"
 cat > "$data/model.env" <<ENV
 SCW_GENAPI_KEY=rehearsal
 VLLM_API_KEY=placeholder
@@ -429,6 +439,21 @@ else
   echo "KO  role-routes  off its route:${role_bad:- none}; never seen:${role_absent:- none}; seen:$role_seen"
 fi
 
+# The memory, as the workbench sees it: the one-shot migration container exited 0
+# with its schema, and the API serves the notes (the base waited for, state.json's
+# notes copied once). The owner's password is that container's, never the workbench's.
+migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2>/dev/null || echo absent)
+migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
+mem_status=""
+for _ in $(seq 1 60); do
+  mem_status=$(curl -s -o "$root/memory.json" -w '%{http_code}' -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/memory)
+  [ "$mem_status" = 200 ] && break; sleep 2
+done
+if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ] && [ "$mem_status" = 200 ] && jq -e '.notes | type == "array"' "$root/memory.json" >/dev/null 2>&1; then
+  echo "OK  memory-ready  memory-migrate exited 0 ($migrate_said); GET /memory 200, $(jq '.notes | length' "$root/memory.json") note(s)"
+else
+  echo "KO  memory-ready  memory-migrate exit ${migrate_code} « ${migrate_said:-no schema line} »; GET /memory ${mem_status:-none}: $(head -c 200 "$root/memory.json" 2>/dev/null)"
+fi
 # The memory base holds the scopes itself (memory phase 1): run in the workbench,
 # as the application's role, against the tenant's base (memory-isolation.mjs).
 # The role cannot bypass row security nor switch it off; each scope and each

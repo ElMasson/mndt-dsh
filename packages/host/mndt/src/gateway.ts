@@ -275,18 +275,16 @@ export class WorkbenchGateway extends TypertRemoteService {
     const reconciled = reconcileInterrupted(this.service, this.#startedAt,
       (message) => { warnOperator(ctx, message) }, (message) => { warnOperator(ctx, message) })
     // The space's memory base (memory phase 1), when it has one. Started in the
-    // background: until it is ready its routes say it is unavailable, never empty.
-    // Half-configured, the space keeps its notes in state.json, said in the log;
-    // they are copied into the base at its first good start.
-    let memory: TeamMemory | undefined
-    try {
-      memory = TeamMemory.fromEnv(process.env)
-    } catch (error) {
-      warnOperator(ctx, `mndt memory: the base is not configured, the notes stay in state.json: ${error instanceof Error ? error.message : String(error)}`)
-    }
+    // background, its base waited for with growing delays: until it is ready its
+    // routes say it is unavailable, never empty, and the rest of the space runs.
+    // Configured but unusable (no password, no slug): unavailable and said, never
+    // a silent fallback to state.json (C on #189).
+    const warnMemory = (line: string): void => { warnOperator(ctx, line) }
+    const memory = TeamMemory.fromEnv(process.env, warnMemory)
     if (memory !== undefined) {
-      const started = memory
-      void reconciled.then(async () => started.start((await this.service.snapshot()).memories, (line) => { warnOperator(ctx, line) }))
+      reconciled
+        .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))
+        .catch((error: unknown) => { warnMemory(`mndt memory: the start failed (${error instanceof Error ? error.name : 'error'}); the memory is unavailable`) })
     }
 
     const port = config.port ?? (process.env.DSH_MNDT_PORT === undefined ? undefined : Number(process.env.DSH_MNDT_PORT))

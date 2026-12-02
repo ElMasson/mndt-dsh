@@ -1,15 +1,24 @@
 /**
- * The space's memory when it has a base (MNDT_MEMORY_HOST): started with the
- * gateway (migrations, then the notes of state.json copied once), and either
- * ready or unavailable, said: a base that failed to start answers « la mémoire
- * est indisponible », never an empty memory (an absence would read as « rien »).
+ * The space's memory when it has a base (MNDT_MEMORY_HOST): the workbench reads
+ * and writes as mndt_app alone; the schema is the one-shot migration
+ * container's. At the start, the base is waited for (growing delays, never given
+ * up), its schema checked, then state.json's notes copied once. Either ready or
+ * unavailable, said: on the screen (503 memory-unavailable, never an empty
+ * memory) and in the operator's log. The rest of the product starts whatever
+ * the memory does (C on #189).
  */
 import { randomBytes } from 'node:crypto'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import type { Channel, MemoryNote } from '../core/index.ts'
-import { MemoryBase, passwordFrom } from './base.ts'
+import { ITEM, MemoryBase, passwordFrom } from './base.ts'
 import type { MemoryDraft, MemoryReader, MemoryRole, MemoryRow, MemoryScopeKind } from './base.ts'
-import { migrateNotes } from './migrate-notes.ts'
+import { importNotes, MemoryMigrationError } from './migrate-notes.ts'
+
+/** The schema this version reads: the last migration it ships (deploy/memory/migrations). */
+export const SCHEMA_VERSION = Math.max(0, ...readdirSync(join(import.meta.dirname, '..', '..', 'deploy', 'memory', 'migrations'))
+  .filter(name => /^\d{3}-/.test(name)).map(name => Number(name.slice(0, 3))))
 
 /** Where the memory stands. */
 export type MemoryStatus = { readonly ok: true } | { readonly ok: false; readonly reason: string }
@@ -35,6 +44,9 @@ export interface LegacyNote {
   readonly createdAt: string
 }
 
+/** What the screen says when the memory cannot be read (never the base's own words). */
+export const MEMORY_UNAVAILABLE = 'la mémoire est indisponible'
+
 /** @returns a new note's id. */
 export const newNoteId = (): string => `mem_${randomBytes(8).toString('hex')}`
 
@@ -44,37 +56,48 @@ export const served = (row: MemoryRow): ServedNote => ({
   ...(row.audience === undefined ? {} : { audience: row.audience }),
 })
 
-/** @param row - a note of the base. @returns it in the previous shape: company is the team's, the rest its author's. */
-export const legacy = (row: MemoryRow): LegacyNote => ({
-  id: row.id, scope: row.scope.kind === 'company' ? 'team' : 'user', kind: row.kind, text: row.text, createdBy: row.createdBy, createdAt: row.createdAt,
-})
+/**
+ * @param rows - notes of the base.
+ * @returns those the previous shape can say, in it: the company's as the team's, a
+ * person's as theirs; a channel's or an agent's note has no previous shape, and is left out (never shown as « user »).
+ */
+export const legacy = (rows: readonly MemoryRow[]): LegacyNote[] => rows
+  .filter(row => row.scope.kind === 'company' || row.scope.kind === 'person')
+  .map(row => ({ id: row.id, scope: row.scope.kind === 'company' ? 'team' as const : 'user' as const, kind: row.kind, text: row.text, createdBy: row.createdBy, createdAt: row.createdAt }))
 
 export class TeamMemory {
-  readonly base: MemoryBase
+  readonly #base: MemoryBase | undefined
   readonly company: string
-  #status: MemoryStatus = { ok: false, reason: 'la mémoire démarre' }
+  #status: MemoryStatus
+  #stopped = false
 
-  /** @param base - the memory base. @param company - the space's slug, the company scope's id. */
-  constructor(base: MemoryBase, company: string) {
-    this.base = base
+  /**
+   * @param base - the memory base, or undefined when it is configured but cannot be reached at all (said).
+   * @param company - the space's slug, the company scope's id. @param broken - why there is no base.
+   */
+  constructor(base: MemoryBase | undefined, company: string, broken?: string) {
+    this.#base = base
     this.company = company
+    this.#status = base === undefined ? { ok: false, reason: broken ?? MEMORY_UNAVAILABLE } : { ok: false, reason: 'la mémoire démarre' }
   }
 
   /**
-   * @param env - the workbench's environment.
-   * @returns the space's memory when a base is configured, else undefined (state.json, as before).
-   * @throws when a base is named but its passwords are not readable: a half-configured memory is the operator's to fix.
+   * @param env - the workbench's environment. @param warn - the operator's log.
+   * @returns the space's memory when a base is configured, else undefined (state.json, as before). A base
+   * configured but not readable (no slug, no password) is an unavailable memory, said: never a silent fallback to state.json.
    */
-  static fromEnv(env: Readonly<Record<string, string | undefined>>): TeamMemory | undefined {
+  static fromEnv(env: Readonly<Record<string, string | undefined>>, warn: (line: string) => void): TeamMemory | undefined {
     const host = env.MNDT_MEMORY_HOST
     if (host === undefined || host === '') return undefined
     const company = env.DSH_MNDT_ORG_SLUG ?? ''
-    if (company === '') throw new Error('MNDT_MEMORY_HOST is set without DSH_MNDT_ORG_SLUG: the company scope has no id')
-    return new TeamMemory(new MemoryBase({
-      host,
-      ownerPassword: passwordFrom(env.MNDT_MEMORY_OWNER_FILE ?? '/run/secrets/mndt-memory-owner'),
-      appPassword: passwordFrom(env.MNDT_MEMORY_APP_FILE ?? '/run/secrets/mndt-memory-app'),
-    }), company)
+    try {
+      if (company === '') throw new Error('DSH_MNDT_ORG_SLUG is not set: the company scope has no id')
+      const appPassword = passwordFrom(env.MNDT_MEMORY_APP_FILE ?? '/run/secrets/mndt-memory-app')
+      return new TeamMemory(new MemoryBase({ host, appPassword, warn }), company)
+    } catch (error) {
+      warn(`mndt memory: the base is configured but cannot be used, the memory is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      return new TeamMemory(undefined, company, MEMORY_UNAVAILABLE)
+    }
   }
 
   /** @returns where the memory stands. */
@@ -82,30 +105,51 @@ export class TeamMemory {
     return this.#status
   }
 
+  /** @returns the base, when the memory is ready. */
+  ready(): MemoryBase | undefined {
+    return this.#status.ok ? this.#base : undefined
+  }
+
+  /** Stop trying to start (the process ends; a test). */
+  stop(): void {
+    this.#stopped = true
+  }
+
   /**
-   * Apply the migrations and copy the notes of state.json, once.
-   * @param notes - state.json's. @param warn - the operator's log.
-   * @param attempts - how many times the base is tried. @param pauseMs - between two.
+   * Wait for the base and its schema (growing delays, never given up), then copy
+   * state.json's notes once. A copy that does not account for every note leaves
+   * the memory unavailable and stops trying: a person must look.
+   * @param notes - state.json's. @param warn - the operator's log. @param delays - the first and the longest pause.
    * @returns where the memory stands after.
    */
-  async start(notes: readonly MemoryNote[], warn: (line: string) => void, attempts = 12, pauseMs = 5000): Promise<MemoryStatus> {
-    try {
-      // The base may start after the workbench: tried for a while before saying it is down.
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          await this.base.migrate()
-          break
-        } catch (error) {
-          if (attempt >= attempts) throw error
-          await new Promise(resolve => setTimeout(resolve, pauseMs))
+  async start(
+    notes: () => Promise<readonly MemoryNote[]>, warn: (line: string) => void, delays = { firstMs: 1000, maxMs: 300_000 },
+  ): Promise<MemoryStatus> {
+    const base = this.#base
+    if (base === undefined) return this.#status
+    let said = ''
+    for (let pause = delays.firstMs; !this.#stopped; pause = Math.min(pause * 2, delays.maxMs)) {
+      try {
+        const version = await base.version()
+        if (version < SCHEMA_VERSION) throw new Error(`the base's schema is at version ${version}, this version reads ${SCHEMA_VERSION} (memory-migrate)`)
+        const done = await importNotes(base, await notes(), this.company)
+        warn(done.state === 'copied'
+          ? `mndt memory: the base is ready; ${done.notes} note(s) of state.json copied, once${done.erased > 0 ? `, ${done.erased} erased left out` : ''}`
+          : `mndt memory: the base is ready (state.json's ${done.notes} note(s) copied on ${done.at})`)
+        this.#status = { ok: true }
+        return this.#status
+      } catch (error) {
+        if (error instanceof MemoryMigrationError) {
+          warn(`mndt memory: ${error.message}; nothing else is retried, a person looks (the rest of the space runs)`)
+          this.#status = { ok: false, reason: MEMORY_UNAVAILABLE }
+          return this.#status
         }
+        const why = (error as { code?: string }).code ?? (error instanceof Error ? error.message : String(error))
+        if (why !== said) warn(`mndt memory: the base is not ready (${why}); tried again, with growing delays`)
+        said = why
+        this.#status = { ok: false, reason: 'la mémoire démarre' }
+        await new Promise(resolve => setTimeout(resolve, pause))
       }
-      const counted = await migrateNotes(this.base, notes, this.company)
-      warn(`mndt memory: the base is ready; ${counted.copied} note(s) of state.json copied now, ${counted.kept} already there`)
-      this.#status = { ok: true }
-    } catch (error) {
-      warn(`mndt memory: the base did not start, the memory is unavailable: ${error instanceof Error ? error.message : String(error)}`)
-      this.#status = { ok: false, reason: 'la mémoire est indisponible' }
     }
     return this.#status
   }
@@ -119,9 +163,27 @@ export class TeamMemory {
     return {
       actor,
       ...(role === undefined ? {} : { role }),
-      groups: channels.filter(channel => channel.members.some(member => member.trim().toLowerCase() === actor)).map(channel => channel.id),
+      // A channel whose id the settings could not carry holds no note (the base refuses its scope): left
+      // out of the reader, so that it never stops its members' reads (C on #189).
+      groups: channels
+        .filter(channel => ITEM.test(channel.id) && channel.members.some(member => member.trim().toLowerCase() === actor))
+        .map(channel => channel.id),
       domains: [],
     }
+  }
+
+  /**
+   * Erase a note for good (an owner's, RGPD), its whole chain in the base, then
+   * every erased note out of state.json too: an erasure leaves no text anywhere.
+   * @param reader - the owner. @param id - the note. @param forget - state.json's side (WorkbenchService.forgetMemories).
+   * @returns how many notes went from the base.
+   */
+  async erase(reader: MemoryReader, id: string, forget: (ids: readonly string[]) => Promise<unknown>): Promise<number> {
+    const base = this.ready()
+    if (base === undefined) throw new Error('the memory is unavailable')
+    const gone = await base.erase(reader, id)
+    await forget([id, ...await base.erasedIds(reader)])
+    return gone
   }
 
   /**
