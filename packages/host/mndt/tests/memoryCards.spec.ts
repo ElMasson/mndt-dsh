@@ -1,0 +1,131 @@
+/**
+ * The memory's cards (memory PR 3, B's names): an agent proposes a note from its
+ * turn; the host resolves its scope from that turn; a person approves it, and the
+ * note is written in their name within what the base lets them write. canApprove
+ * and refusedBecause come from the base's own rule. A note moves by a card its
+ * author approves. Against the production image; skipped, and said, without Docker.
+ */
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
+import type { Channel } from '../src/core/index.ts'
+import { createMndtApi } from '../src/api.ts'
+import { TeamMemory } from '../src/memory/team-memory.ts'
+import type { TurnScheduler } from '../src/turns.ts'
+import { memoryBaseUnavailable, startMemoryBase } from './support/memory-db.ts'
+import type { TestMemoryBase } from './support/memory-db.ts'
+
+const unavailable = memoryBaseUnavailable()
+if (unavailable !== undefined) console.warn(`memoryCards.spec.ts: ${unavailable}`)
+
+const owner = 'duke@datanalysis.re'
+const operator = 'op@datanalysis.re'
+const viewer = 'lea@datanalysis.re'
+const SHOWS = { 'x-mndt-shows-proposal': '1' }
+interface Card {
+  id: string
+  kind: string
+  canApprove?: boolean
+  canDecide?: boolean
+  refusedBecause?: string
+  memoryProposal?: { scope: { kind: string; id: string } }
+}
+
+describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120_000 }, () => {
+  let db: TestMemoryBase
+  let memory: TeamMemory
+  let service: WorkbenchService
+  type Answer = Promise<{ status: number; body: Record<string, unknown> }>
+  type Call = (method: string, path: string, who: string, body?: unknown, headers?: Record<string, string>) => Answer
+  let call: Call
+  let channel: Channel
+  let agentId: string
+  let run: (messageId: string) => void
+  beforeAll(async () => {
+    db = await startMemoryBase()
+    expect(db.migrate().status).toBe(0)
+    const dir = mkdtempSync(join(tmpdir(), 'mndt-memcards-'))
+    writeFileSync(join(dir, 'app'), db.appPassword)
+    memory = TeamMemory.fromEnv({ MNDT_MEMORY_HOST: db.host, DSH_MNDT_ORG_SLUG: 'datanalysis', MNDT_MEMORY_APP_FILE: join(dir, 'app') }, () => undefined) as TeamMemory
+    expect(await memory.start(async () => [], () => undefined, { firstMs: 10, maxMs: 50 })).toEqual({ ok: true })
+    service = new WorkbenchService({ store: new MemoryStore() })
+    let running: { turnId: string; channelId: string; messageId: string; agent: { id: string; handle: string } } | undefined
+    const turns = { current: () => running, launch: () => undefined, stop: () => undefined } as unknown as TurnScheduler
+    const api = createMndtApi({
+      service, memory, turns, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
+      identity: { tokens: { owner: { user: owner }, operator: { user: operator }, viewer: { user: viewer } } },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: viewer, role: 'viewer' }] }) },
+    })
+    call = async (method, path, who, body, headers) => {
+      const answer = await api({ method, path, authorization: `Bearer ${who}`, ...(headers === undefined ? {} : { headers }), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      return { status: answer.status, body: answer.body as Record<string, unknown> }
+    }
+    agentId = ((await call('POST', '/agents', 'owner', { handle: 'compta', name: 'Compta', provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash', eurPerMonth: 5 })).body.agent as { id: string }).id
+    channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer] })).body.channel as Channel
+    run = (messageId) => { running = { turnId: 'run_1', channelId: channel.id, messageId, agent: { id: agentId, handle: 'compta' } } }
+    const asked = await service.postMessage(channel.id, operator, '@compta retiens ça')
+    run(asked.id)
+  }, 120_000)
+  afterAll(async () => {
+    memory?.stop()
+    await memory?.ready()?.close()
+    db?.stop()
+  })
+  const propose = (memoryAsked: unknown, kind = 'propose_memory') => call('POST', '/approvals', 'operator', { kind, payload: {}, memory: memoryAsked }, { 'x-mndt-run': 'run_1' })
+  const cardOf = async (who: string, id: string) => ((await call('GET', '/approvals', who)).body.approvals as Card[]).find(card => card.id === id)
+  const texts = async (who: string) => (((await call('GET', '/memory', who)).body.notes ?? []) as { text: string; createdBy: string; scope: { kind: string } }[])
+
+  it('asked from a channel turn only; the host gives the scope: the asker, the channel, the agent, the company (who reads it said)', async () => {
+    expect((await call('POST', '/approvals', 'operator', { kind: 'propose_memory', payload: {}, memory: { kind: 'fact', text: 'x', scope: 'group' } })).status).toBe(400)
+    const scope = async (asked: Record<string, unknown>) => ((await propose({ kind: 'fact', text: 'une note', ...asked })).body.approval as Card).memoryProposal?.scope
+    expect(await scope({ scope: 'person' })).toEqual({ kind: 'person', id: operator })
+    expect(await scope({ scope: 'group' })).toEqual({ kind: 'group', id: channel.id })
+    expect(await scope({ scope: 'agent' })).toEqual({ kind: 'agent', id: agentId })
+    expect(await scope({ scope: 'company', minRole: 'admin' })).toEqual({ kind: 'company', id: 'datanalysis' })
+    expect((await propose({ kind: 'fact', text: 'x', scope: 'company' })).body).toMatchObject({ code: 'memory-card-invalid' })
+    expect((await propose({ kind: 'rumeur', text: 'x', scope: 'group' })).status).toBe(400)
+    expect((await propose({ kind: 'fact', text: '', scope: 'group' })).status).toBe(400)
+  })
+
+  it('a personal note: the person approves it, in their name; another may not, and is told why; the screen must show it', async () => {
+    const card = (await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })).body.approval as Card
+    expect(await cardOf('viewer', card.id)).toMatchObject({ canApprove: false, canDecide: false, refusedBecause: 'une note personnelle s’approuve par la personne elle-même' })
+    expect(await cardOf('operator', card.id)).toMatchObject({ canApprove: true, canDecide: true })
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'viewer', { decision: 'approved' }, SHOWS)).status).toBe(403)
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' })).body).toMatchObject({ code: 'shows-proposal-required' })
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    expect((await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ createdBy: operator, scope: { kind: 'person' } })
+    expect((await texts('viewer')).map(note => note.text)).not.toContain('Je préfère les relances le lundi.')
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).body).toMatchObject({ code: 'decided' })
+  })
+
+  it('a company note above someone\'s role: they are told why; an owner approves it; the agent\'s memory is an owner\'s or an admin\'s', async () => {
+    const company = (await propose({ kind: 'decision', text: 'Les marges restent entre admins.', scope: 'company', minRole: 'admin' })).body.approval as Card
+    expect(await cardOf('operator', company.id)).toMatchObject({ canApprove: false, refusedBecause: 'votre rôle ne couvre pas qui pourra la lire' })
+    expect((await call('POST', `/approvals/${company.id}/decide`, 'owner', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    expect((await texts('owner')).map(note => note.text)).toContain('Les marges restent entre admins.')
+    expect((await texts('operator')).map(note => note.text)).not.toContain('Les marges restent entre admins.')
+    const agentCard = (await propose({ kind: 'preference', text: 'Compta répond en euros.', scope: 'agent' })).body.approval as Card
+    expect(await cardOf('operator', agentCard.id)).toMatchObject({ canApprove: false, refusedBecause: 'la mémoire d’un agent s’approuve par un owner ou un admin' })
+    expect((await call('POST', `/approvals/${agentCard.id}/decide`, 'owner', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    expect((await memory.ready()?.notes({ actor: '', agent: agentId }))?.map(note => note.text)).toEqual(['Compta répond en euros.'])
+  })
+
+  it('a note moves by a card its author approves: the old one no longer read, the new one where it goes', async () => {
+    const mine = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
+    const move = (await propose({ noteId: mine.id, scope: 'group' }, 'propose_memory_scope')).body.approval as Card
+    expect(await cardOf('viewer', move.id)).toMatchObject({ canApprove: false })
+    expect((await call('POST', `/approvals/${move.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    expect((await texts('viewer')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ scope: { kind: 'group' }, createdBy: operator })
+    expect((await texts('operator')).filter(note => note.text === 'Je préfère les relances le lundi.')).toHaveLength(1)
+  })
+
+  it('a card rejected by a decider, or by whoever could approve it; never by someone it is not for', async () => {
+    const one = (await propose({ kind: 'fact', text: 'À oublier.', scope: 'person' })).body.approval as Card
+    expect((await call('POST', `/approvals/${one.id}/decide`, 'viewer', { decision: 'rejected', reason: 'pas utile' })).status).toBe(403)
+    expect((await call('POST', `/approvals/${one.id}/decide`, 'owner', { decision: 'rejected', reason: 'pas utile' })).body).toMatchObject({ approval: { state: 'rejected' } })
+    expect((await texts('operator')).map(note => note.text)).not.toContain('À oublier.')
+  })
+})
