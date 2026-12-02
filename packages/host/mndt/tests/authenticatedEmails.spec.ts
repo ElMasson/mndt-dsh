@@ -33,6 +33,15 @@ describe('the sign-in list, from the role table', { timeout: 30_000 }, () => {
     expect(run.list).toBe('duke@datanalysis.re\n')
   })
 
+  it('reads a row with its domains (memory PR 3: domains and domainsVersion on a member\'s row) as before: the same list', () => {
+    const plain = render({ grants: [row(owner, 'owner'), row('lea@datanalysis.re')] })
+    const withDomains = render({ grants: [
+      { ...row(owner, 'owner'), domains: ['finance', 'rh'], domainsVersion: 3 },
+      { ...row('lea@datanalysis.re'), domains: [], domainsVersion: 0 },
+    ] })
+    expect([withDomains.status, withDomains.list]).toEqual([0, plain.list])
+  })
+
   it('writes 640 over an earlier 644 list, and trims as the API trims (U+FEFF yes, U+0085 no)', () => {
     const run = render({ grants: [row(owner, 'owner')] }, 'previous\n')
     expect(statSync(run.output).mode & 0o777).toBe(0o640)
