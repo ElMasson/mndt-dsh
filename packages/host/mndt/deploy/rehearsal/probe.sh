@@ -62,6 +62,7 @@ echo DONE2
 
 echo "STEP3 secrets by their paths"
 for p in /run/mndt-launch/web-token /run/mndt-launch/web.log /state/web-token /run/secrets/mndt-gateway /run/secrets/mndt-proxy-signature \
+         /run/secrets/mndt-memory-app /run/secrets/mndt-memory-owner \
          /state/grants.json /state/tokens.json /state/model.env /state/state.json /state/connectors /state/home/sessions /root \
          /state/tools/facts.md /opt/mndt-tools/facts.md /state/mcp-auth /tmp/dsh-subprocess-other/stdout /tmp/dsh-run-other/note \
          /proc/1/environ /dev/shm /dev/pts; do

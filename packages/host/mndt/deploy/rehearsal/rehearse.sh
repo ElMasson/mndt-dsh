@@ -205,6 +205,16 @@ step "1. tenant, keys, routes, roles (root $root)"
 printf 'secret' > "$root/root/entra_client_secret"
 MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
   --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker || die tenant "create-tenant.sh failed"
+# As create-tenant.sh does as root on the instance (chown 999): the memory's three
+# passwords to the base's uid, read by the base (initdb) and by memory-migrate. The
+# rehearsal runs unprivileged: a root container of the base's own image does it.
+memory_secrets() { # <create-tenant.sh>
+  local conf=$root/etc/mndt/datanalysis memory_image
+  [ -f "$conf/memory_owner" ] || return 0
+  memory_image=$(sed -n 's/^memory_image=//p' "$1")
+  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
+}
+memory_secrets "$deploy/create-tenant.sh" || die memory-secrets "the memory's passwords could not be given to the base's uid"
 cat > "$data/model.env" <<ENV
 SCW_GENAPI_KEY=rehearsal
 VLLM_API_KEY=placeholder
@@ -222,13 +232,16 @@ MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/mod
 fake_scaleway
 # An admin who is not the owner: missions and automations stay closed to them.
 printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
-sed -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
     -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
     -e "s#image: mndt-workbench:local#image: $image#" \
     -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
     -e "s#TRUSTED_HOST: equipe.datanalysis.re#TRUSTED_HOST: 127.0.0.1:18080#" \
     "$app/docker-compose.yml" > "$root/compose.yml"
 machines_rehearsal_compose "$root/compose.yml"
+# Nothing of the rehearsal on the host's own /data: every mount of the space is under the rehearsal's root.
+leak=$(grep -nE '^\s*- /data/' "$root/compose.yml" | head -3)
+[ -z "$leak" ] || die host-data "the rehearsal's compose mounts the host's /data: $leak"
 machines_images_present || die machines-images "the computers' images are missing: build them first (build-machines.sh)"
 signed_override
 # Readable by the containers, but never under home/: the workbench refuses a
@@ -406,13 +419,14 @@ else
 fi
 # The space's default roles.json (deploy/llm/roles.json): each kind of call is
 # played on its role's route, whatever agent plays it — the « jugement » route
-# (GLM) for the verifier, the synthesis, the council's framing and synthesis and
-# the briefing; the « volume » route (Qwen) for the workers, the peers' advice
+# (GLM) for the verifier, the synthesis, the council's framing and the briefing; the « volume » route (Qwen) for the workers, the peers' advice
 # and the missions. Each kind is seen at least once: a kind no call reached
 # proves nothing. The author, a council member and the reading of advice keep
-# their agent's model: listed, not checked.
+# their agent's model: listed, not checked. The council's synthesis shares the
+# council's role with its framing (model-roles.ts stepRole: cf and cs): the framing
+# proves that route, and no council of the drive decides by synthesis (by vote).
 role_bad=""; role_absent=""; role_seen=""
-for pair in verifier:glm-5.3 synthesis:glm-5.3 council-framing:glm-5.3 council-synthesis:glm-5.3 briefing:glm-5.3 worker:fake-qwen help-peer:fake-qwen mission:fake-qwen; do
+for pair in verifier:glm-5.3 synthesis:glm-5.3 council-framing:glm-5.3 briefing:glm-5.3 worker:fake-qwen help-peer:fake-qwen mission:fake-qwen; do
   kind=${pair%%:*}; want=${pair#*:}
   models=$(printf '%s\n' "$all_efforts" | awk -v k="$kind" 'NF && $5 == k { print $4 }' | sort | uniq -c | awk '{ printf "%s×%s ", $2, $1 }')
   if [ -z "$models" ]; then role_absent="$role_absent $kind"; continue; fi
@@ -423,6 +437,33 @@ if [ -z "$role_bad" ] && [ -z "$role_absent" ]; then
   echo "OK  role-routes  each kind on its role's route:$role_seen"
 else
   echo "KO  role-routes  off its route:${role_bad:- none}; never seen:${role_absent:- none}; seen:$role_seen"
+fi
+
+# The memory, as the workbench sees it: the one-shot migration container exited 0
+# with its schema, and the API serves the notes (the base waited for, state.json's
+# notes copied once). The owner's password is that container's, never the workbench's.
+migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2>/dev/null || echo absent)
+migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
+mem_status=""
+for _ in $(seq 1 60); do
+  mem_status=$(curl -s -o "$root/memory.json" -w '%{http_code}' -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/memory)
+  [ "$mem_status" = 200 ] && break; sleep 2
+done
+if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ] && [ "$mem_status" = 200 ] && jq -e '.notes | type == "array"' "$root/memory.json" >/dev/null 2>&1; then
+  echo "OK  memory-ready  memory-migrate exited 0 ($migrate_said); GET /memory 200, $(jq '.notes | length' "$root/memory.json") note(s)"
+else
+  echo "KO  memory-ready  memory-migrate exit ${migrate_code} « ${migrate_said:-no schema line} »; GET /memory ${mem_status:-none}: $(head -c 200 "$root/memory.json" 2>/dev/null)"
+fi
+# The memory base holds the scopes itself (memory phase 1): run in the workbench,
+# as the application's role, against the tenant's base (memory-isolation.mjs).
+# The role cannot bypass row security nor switch it off; each scope and each
+# audience reads, or is refused, as expected; its probe notes are erased after.
+mem_out=$(docker exec $project-workbench node /app/packages/host/mndt/deploy/rehearsal/memory-isolation.mjs 2>&1); mem_code=$?
+mem_ok=$(printf '%s\n' "$mem_out" | grep -c '^ok ' || true); mem_ko=$(printf '%s\n' "$mem_out" | grep -c '^KO ' || true)
+if [ "$mem_code" = 0 ] && [ "$mem_ok" = 15 ] && [ "$mem_ko" = 0 ]; then
+  echo "OK  memory-isolation  $mem_ok proof(s): NOBYPASSRLS, row_security off refused, no escape, 7 readers by scope and audience, 4 writes beyond rights refused, probe erased"
+else
+  echo "KO  memory-isolation  code $mem_code, $mem_ok ok, $mem_ko KO: $(printf '%s\n' "$mem_out" | grep -v '^ok ' | head -4 | tr '\n' ';')"
 fi
 
 step "6. the sandbox of the running workbench, canaries where its secrets live"
