@@ -1,6 +1,6 @@
 /**
  * A memory base for the tests: the production image (pinned by digest, as
- * create-tenant.sh renders it), its role script, three passwords. Started and
+ * create-tenant.sh renders it), its role script, four passwords. Started and
  * removed by the test itself, under a name of its own (mndt-memtest-*), on
  * Docker's default bridge, with no port published on the host. Without Docker
  * (CI), the tests that need it are skipped, and say so: never counted green.
@@ -58,7 +58,7 @@ export interface TestMemoryBase {
   readonly ownerPassword: string
   readonly appPassword: string
   /** A connection as any of the three roles, with its password: the tests' own probes. */
-  readonly connect: (user: 'postgres' | 'mndt_owner' | 'mndt_app') => Promise<pg.Client>
+  readonly connect: (user: 'postgres' | 'mndt_owner' | 'mndt_app' | 'mndt_backup') => Promise<pg.Client>
   /** The migrations, as the one-shot container runs them (deploy/memory/migrate.mjs, as mndt_owner): its exit code and its line. */
   readonly migrate: () => { readonly status: number | null; readonly out: string }
   readonly stop: () => void
@@ -68,8 +68,11 @@ export interface TestMemoryBase {
 export async function startMemoryBase(): Promise<TestMemoryBase> {
   const name = `mndt-memtest-${randomBytes(4).toString('hex')}`
   const secrets = mkdtempSync(join(tmpdir(), 'mndt-memtest-'))
-  const passwords = { postgres: randomBytes(16).toString('hex'), mndt_owner: randomBytes(16).toString('hex'), mndt_app: randomBytes(16).toString('hex') }
-  for (const [file, value] of [['super', passwords.postgres], ['owner', passwords.mndt_owner], ['app', passwords.mndt_app]] as const) {
+  const passwords = {
+    postgres: randomBytes(16).toString('hex'), mndt_owner: randomBytes(16).toString('hex'),
+    mndt_app: randomBytes(16).toString('hex'), mndt_backup: randomBytes(16).toString('hex'),
+  }
+  for (const [file, value] of [['super', passwords.postgres], ['owner', passwords.mndt_owner], ['app', passwords.mndt_app], ['backup', passwords.mndt_backup]] as const) {
     writeFileSync(join(secrets, file), value)
     // The base's postgres (999) reads them.
     chmodSync(join(secrets, file), 0o644)
@@ -82,6 +85,7 @@ export async function startMemoryBase(): Promise<TestMemoryBase> {
     '-v', `${join(secrets, 'super')}:/run/secrets/mndt-memory-super:ro`,
     '-v', `${join(secrets, 'owner')}:/run/secrets/mndt-memory-owner:ro`,
     '-v', `${join(secrets, 'app')}:/run/secrets/mndt-memory-app:ro`,
+    '-v', `${join(secrets, 'backup')}:/run/secrets/mndt-memory-backup:ro`,
     MEMORY_IMAGE,
   ], { stdio: 'ignore' })
   const stop = (): void => {

@@ -30,7 +30,7 @@ function once(days: string | undefined, fails = false, aged: Record<string, numb
   }
   const run = spawnSync('sh', [script, '--once'], {
     encoding: 'utf8',
-    env: { PATH: `${bin}:${process.env.PATH ?? ''}`, MNDT_MEMORY_BACKUP_DIR: backups, MNDT_MEMORY_SUPER_FILE: join(dir, 'super'), ...(days === undefined ? {} : { MNDT_MEMORY_BACKUP_DAYS: days }) },
+    env: { PATH: `${bin}:${process.env.PATH ?? ''}`, MNDT_MEMORY_BACKUP_DIR: backups, MNDT_MEMORY_BACKUP_FILE: join(dir, 'super'), ...(days === undefined ? {} : { MNDT_MEMORY_BACKUP_DAYS: days }) },
   })
   return { run, files: readdirSync(backups).sort(), backups }
 }

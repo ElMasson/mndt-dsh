@@ -168,6 +168,7 @@ services:
       - __CONF__/memory_super:/run/secrets/mndt-memory-super:ro
       - __CONF__/memory_owner:/run/secrets/mndt-memory-owner:ro
       - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
+      - __CONF__/memory_backup:/run/secrets/mndt-memory-backup:ro
     networks:
       memory: {}
     healthcheck:
@@ -178,7 +179,7 @@ services:
 
   # The memory's backups: a complete pg_dump at start then every 24 h, kept
   # MNDT_MEMORY_BACKUP_DAYS days and no longer (an erased note goes from the backups
-  # with them). The base's superuser alone sees every row: its password, here too.
+  # with them). As mndt_backup: every row (BYPASSRLS), read only; never the superuser.
   memory-backup:
     image: __MEMORY_IMAGE__
     entrypoint: ["sh", "/opt/memory/backup.sh"]
@@ -191,7 +192,7 @@ services:
       MNDT_MEMORY_BACKUP_DAYS: "__MEMORY_BACKUP_DAYS__"
     volumes:
       - __APP__/memory/backup.sh:/opt/memory/backup.sh:ro
-      - __CONF__/memory_super:/run/secrets/mndt-memory-super:ro
+      - __CONF__/memory_backup:/run/secrets/mndt-memory-backup:ro
       - __MEMORY_BACKUPS__:/backups
     networks:
       memory: {}

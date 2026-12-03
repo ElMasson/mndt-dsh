@@ -212,7 +212,7 @@ memory_secrets() { # <create-tenant.sh>
   local conf=$root/etc/mndt/datanalysis memory_image
   [ -f "$conf/memory_owner" ] || return 0
   memory_image=$(sed -n 's/^memory_image=//p' "$1")
-  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
+  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app /c/memory_backup >/dev/null
   # The backups' folder too: memory-backup writes it as 999.
   local backups=$root/data/mndt/datanalysis/memory-backups
   [ -d "$backups" ] && docker run --rm -v "$backups:/b" --entrypoint sh "$memory_image" -c 'chown 999:999 /b && chmod 700 /b' >/dev/null

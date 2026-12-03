@@ -759,6 +759,22 @@ describe.skipIf(unavailable !== undefined)(
       expect(await outcome(base.as(OWNER, client => client.query("UPDATE note SET valid_to = now(), superseded_by = 'self' WHERE id = 'self'")))).toBe('23514')
     })
 
+    it('mndt_backup: every row read (BYPASSRLS), nothing written, NOINHERIT; never the superuser', async () => {
+      const backup = await db.connect('mndt_backup')
+      try {
+        const role = (await backup.query("SELECT rolsuper, rolbypassrls, rolinherit, rolcreaterole FROM pg_roles WHERE rolname = 'mndt_backup'")).rows[0]
+        expect(role).toEqual({ rolsuper: false, rolbypassrls: true, rolinherit: false, rolcreaterole: false })
+        // Every note, whoever's: Alice's personal one included.
+        expect((await backup.query("SELECT id FROM memory.note WHERE id = 'p_a'")).rows).toEqual([{ id: 'p_a' }])
+        for (const sql of ["INSERT INTO memory.note (id, scope_kind, scope_id, kind, text, created_by) VALUES ('b', 'person', 'x', 'fact', 'x', 'x')",
+          "UPDATE memory.note SET text = 'x'", 'DELETE FROM memory.note', 'SET ROLE mndt_owner']) {
+          expect([sql, await outcome(backup.query(sql))]).toEqual([sql, '42501'])
+        }
+      } finally {
+        await backup.end()
+      }
+    })
+
     it("erase_note: SECURITY DEFINER, its search_path pinned, EXECUTE mndt_app's alone, refused to a viewer and an admin, never fooled by a namesake", async () => {
       const admin = await db.connect('postgres')
       try {
