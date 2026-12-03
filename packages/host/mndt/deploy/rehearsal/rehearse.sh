@@ -26,6 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # trap compares): change the list with the checks.
 EXPECTED_CHECKS=$here/expected-checks-rehearse.txt
 deploy=$(cd "$here/.." && pwd)
+. "$here/checks.sh"
 repo=$(cd "$deploy/../../../.." && pwd)
 project=mndt-rehearsal
 # The members' computers: their images, their settings, their cleanup.
@@ -442,6 +443,17 @@ if [ -z "$role_bad" ] && [ -z "$role_absent" ]; then
 else
   echo "KO  role-routes  off its route:${role_bad:- none}; never seen:${role_absent:- none}; seen:$role_seen"
 fi
+
+# The proof that the plugin loaded (the tenth jump's lesson): dsh's log of this
+# start says « host-mndt: loaded, memory schema N », N the tree's last migration,
+# and no failed import. A failed import otherwise showed only as a 502.
+schema_shipped=$(ls "$deploy/memory/migrations" | grep -E '^[0-9]{3}-' | sort | tail -1 | cut -c1-3 | sed 's/^0*//')
+loaded_log=$(mktemp)
+for _ in $(seq 1 30); do
+  docker exec $project-workbench sh -c 'cat "${DSH_MNDT_WEB_LOG:-/state/web.log}" 2>/dev/null' > "$loaded_log"
+  grep -aq 'host-mndt: loaded\|failed to import' "$loaded_log" && break; sleep 2
+done
+plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}"; rm -f "$loaded_log"
 
 # The memory, as the workbench sees it: the one-shot migration container exited 0
 # with its schema, and the API serves the notes (the base waited for, state.json's

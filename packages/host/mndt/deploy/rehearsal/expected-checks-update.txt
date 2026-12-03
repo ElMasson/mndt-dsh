@@ -83,3 +83,4 @@ memory-notes-copied
 memory-notes-scopes
 memory-notes-once
 memory-dump-notes
+plugin-loaded

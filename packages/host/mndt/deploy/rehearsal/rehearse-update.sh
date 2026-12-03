@@ -426,6 +426,17 @@ MNDT_HOME=$data python3 "$app/gateway/render-connectors.py"; rendered=$?; echo "
 if [ "$(sha256sum < "$web_patch" 2>/dev/null)" != "$patch_before" ]; then echo "the renderer changed the patch: restart"; docker restart $project-workbench >/dev/null; else echo "the renderer changed nothing"; fi
 if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; fi
 
+# The proof that the plugin loaded (the tenth jump's lesson): dsh's log of this
+# start says « host-mndt: loaded, memory schema N », N the tree's last migration,
+# and no failed import. A failed import otherwise showed only as a 502.
+schema_shipped=$(ls "$deploy/memory/migrations" | grep -E '^[0-9]{3}-' | sort | tail -1 | cut -c1-3 | sed 's/^0*//')
+loaded_log=$(mktemp)
+for _ in $(seq 1 30); do
+  docker exec $project-workbench sh -c 'cat "${DSH_MNDT_WEB_LOG:-/state/web.log}" 2>/dev/null' > "$loaded_log"
+  grep -aq 'host-mndt: loaded\|failed to import' "$loaded_log" && break; sleep 2
+done
+plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}"; rm -f "$loaded_log"
+
 # The space's models by role, on an instance that had none: create-tenant.sh wrote
 # the default policy (or kept the operator's, byte for byte), the workbench is
 # told where it is and reads it, and it declares what a mission may cost. Without

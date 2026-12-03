@@ -93,7 +93,9 @@ describe('a turn waits for its servers\' tools, bounded', () => {
 })
 
 describe('a server configured for the space', () => {
-  it('is one whose descriptor mount-connector.sh wrote, beside state.json', async () => {
+  // Its own bound: the first import of gateway.ts transforms the whole plugin (~4 s here,
+  // near the default 5 s under load), and a timing near its bound left the suite red by chance.
+  it('is one whose descriptor mount-connector.sh wrote, beside state.json', { timeout: 30_000 }, async () => {
     const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')

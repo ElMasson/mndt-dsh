@@ -43,7 +43,7 @@ import { defaultAutomations, dueAutomations, readAutomations, reserveRun, runRes
 import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
-import { memoryBackupDays, TeamMemory } from './memory/team-memory.ts'
+import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memory.ts'
 import { membersDomains } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
@@ -281,6 +281,9 @@ export class WorkbenchGateway extends TypertRemoteService {
     // routes say it is unavailable, never empty, and the rest of the space runs.
     // Configured but unusable (no password, no slug): unavailable and said, never
     // a silent fallback to state.json (C on #189).
+    // The proof that the plugin loaded, in the operator's log: the rehearsals require
+    // it, so a failed import no longer hides behind a 502 (the tenth jump's lesson).
+    warnOperator(ctx, `host-mndt: loaded, memory schema ${SCHEMA_VERSION ?? 'none'}`)
     const warnMemory = (line: string): void => { warnOperator(ctx, line) }
     const memory = TeamMemory.fromEnv(process.env, warnMemory)
     if (memory !== undefined) {
