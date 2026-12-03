@@ -23,6 +23,7 @@ if (unavailable !== undefined) console.warn(`memoryCards.spec.ts: ${unavailable}
 const owner = 'duke@datanalysis.re'
 const operator = 'op@datanalysis.re'
 const viewer = 'lea@datanalysis.re'
+const admin = 'adm@datanalysis.re'
 const SHOWS = { 'x-mndt-shows-proposal': '1' }
 interface Card {
   id: string
@@ -55,15 +56,15 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     const turns = { current: () => running, launch: () => undefined, stop: () => undefined } as unknown as TurnScheduler
     const api = createMndtApi({
       service, memory, turns, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
-      identity: { tokens: { owner: { user: owner }, operator: { user: operator }, viewer: { user: viewer } } },
-      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: viewer, role: 'viewer' }] }) },
+      identity: { tokens: { owner: { user: owner }, operator: { user: operator }, viewer: { user: viewer }, admin: { user: admin } } },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: viewer, role: 'viewer' }, { subject: admin, role: 'admin' }] }) },
     })
     call = async (method, path, who, body, headers) => {
       const answer = await api({ method, path, authorization: `Bearer ${who}`, ...(headers === undefined ? {} : { headers }), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
       return { status: answer.status, body: answer.body as Record<string, unknown> }
     }
     agentId = ((await call('POST', '/agents', 'owner', { handle: 'compta', name: 'Compta', provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash', eurPerMonth: 5 })).body.agent as { id: string }).id
-    channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer] })).body.channel as Channel
+    channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer, admin] })).body.channel as Channel
     run = (messageId) => { running = { turnId: 'run_1', channelId: channel.id, messageId, agent: { id: agentId, handle: 'compta' } } }
     const asked = await service.postMessage(channel.id, operator, '@compta retiens ça')
     run(asked.id)
@@ -117,6 +118,18 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect(await cardOf('operator', agentCard.id)).toMatchObject({ canApprove: false, refusedBecause: 'owner-or-admin' })
     expect((await call('POST', `/approvals/${agentCard.id}/decide`, 'owner', { decision: 'approved' }, SHOWS)).status).toBe(200)
     expect((await memory.ready()?.notes({ actor: '', agent: agentId }))?.map(note => note.text)).toEqual(['Compta répond en euros.'])
+  })
+
+  it('a decider still meets the base\'s rule (writable()): an audience above them, a domain they lack', async () => {
+    const owners = (await propose({ kind: 'fact', text: 'Entre owners seulement.', scope: 'company', minRole: 'owner' })).body.approval as Card
+    const finance = (await propose({ kind: 'fact', text: 'La trésorerie du mois.', scope: 'company', minRole: 'admin', domains: ['finance'] })).body.approval as Card
+    // An admin is a decider, yet the base says no: the card says why, and the decision is refused, the card still pending.
+    expect(await cardOf('admin', owners.id)).toMatchObject({ canApprove: false, refusedBecause: 'role-too-low' })
+    expect(await cardOf('admin', finance.id)).toMatchObject({ canApprove: false, refusedBecause: 'domain-missing' })
+    const refused = await call('POST', `/approvals/${finance.id}/decide`, 'admin', { decision: 'approved' }, SHOWS)
+    expect([refused.status, refused.body.refusedBecause]).toEqual([403, 'domain-missing'])
+    expect(await cardOf('owner', finance.id)).toMatchObject({ canApprove: false, refusedBecause: 'domain-missing' })
+    expect(await cardOf('owner', owners.id)).toMatchObject({ canApprove: true })
   })
 
   it('a note moves by a card its author approves: the old one no longer read, the new one where it goes', async () => {
