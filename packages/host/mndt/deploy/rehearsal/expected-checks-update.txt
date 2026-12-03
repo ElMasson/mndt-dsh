@@ -77,3 +77,4 @@ web-token-gone
 workbench-alive
 roles-installed
 briefing-after-update
+plugin-loaded

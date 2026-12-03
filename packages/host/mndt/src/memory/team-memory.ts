@@ -8,8 +8,8 @@
  * the memory does (C on #189).
  */
 import { randomBytes } from 'node:crypto'
-import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import type { Agent, Channel, MemoryNote, Message, TurnMemory } from '../core/index.ts'
 import { MEMORY_NOTES } from '../core/index.ts'
@@ -18,9 +18,27 @@ import { ITEM, MemoryBase, passwordFrom } from './base.ts'
 import type { MemoryDraft, MemoryReader, MemoryRole, MemoryRow, MemoryScopeKind } from './base.ts'
 import { importNotes, MemoryMigrationError } from './migrate-notes.ts'
 
-/** The schema this version reads: the last migration it ships (deploy/memory/migrations). */
-export const SCHEMA_VERSION = Math.max(0, ...readdirSync(join(import.meta.dirname, '..', '..', 'deploy', 'memory', 'migrations'))
-  .filter(name => /^\d{3}-/.test(name)).map(name => Number(name.slice(0, 3))))
+/**
+ * The schema a version reads: the last migration it ships (deploy/memory/migrations,
+ * at the package's root). Found by walking up from where this module runs: src/memory
+ * in the tests, lib/ once bundled, a level less (a fixed '../..' read beside the
+ * package in the image, and the host failed to load: found by the tenth jump's rehearsal).
+ * @param from - the module's folder. @returns the version, or undefined without the migrations.
+ */
+export function schemaVersionFrom(from: string): number | undefined {
+  for (let dir = from, up = 0; up < 4; up += 1, dir = dirname(dir)) {
+    const migrations = join(dir, 'deploy', 'memory', 'migrations')
+    if (!existsSync(migrations)) continue
+    return Math.max(0, ...readdirSync(migrations).filter(name => /^\d{3}-/.test(name)).map(name => Number(name.slice(0, 3))))
+  }
+  return undefined
+}
+
+/** The schema this version reads. Undefined (no migrations found): the memory is said unavailable, the host loads all the same. */
+export const SCHEMA_VERSION = schemaVersionFrom(import.meta.dirname)
+
+/** Said on the screen when this version carries no migrations (an image built wrong). */
+const MEMORY_NO_SCHEMA = 'la mémoire de cet espace est indisponible : cette version ne trouve pas son schéma'
 
 /** Where the memory stands. */
 export type MemoryStatus = { readonly ok: true } | { readonly ok: false; readonly reason: string }
@@ -153,11 +171,17 @@ export class TeamMemory {
   ): Promise<MemoryStatus> {
     const base = this.#base
     if (base === undefined) return this.#status
+    const reads = SCHEMA_VERSION
+    if (reads === undefined) {
+      this.#status = { ok: false, reason: MEMORY_NO_SCHEMA }
+      warn('mndt memory: this version finds no schema migrations (deploy/memory/migrations); the memory is unavailable')
+      return this.#status
+    }
     let said = ''
     for (let pause = delays.firstMs; !this.#stopped; pause = Math.min(pause * 2, delays.maxMs)) {
       try {
         const version = await base.version()
-        if (version < SCHEMA_VERSION) throw new Error(`the base's schema is at version ${version}, this version reads ${SCHEMA_VERSION} (memory-migrate)`)
+        if (version < reads) throw new Error(`the base's schema is at version ${version}, this version reads ${reads} (memory-migrate)`)
         const done = await importNotes(base, await notes(), this.company)
         warn(done.state === 'copied'
           ? `mndt memory: the base is ready; ${done.notes} note(s) of state.json copied, once${done.erased > 0 ? `, ${done.erased} erased left out` : ''}`
