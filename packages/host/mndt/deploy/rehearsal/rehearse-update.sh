@@ -272,8 +272,26 @@ seed "$old"; echo "old seed-team.sh exit $?"
 if health 80; then echo "installed: the API answers"; else echo "KO installed-api  the installed instance does not answer"; exit 1; fi
 # On the old version a briefing is the team's (createdBy « scheduler »,
 # visibility team): after the update it must no longer reach a non-owner.
-old_run=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
-  http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
+# The old version's briefing, run by the owner: an automation up to the eighth (auto_briefing, answered
+# when done), the @briefing task from the ninth (POST /schedules/:id/run, 202, then its brief awaited).
+old_briefing_run() {
+  local answer task briefs
+  answer=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
+    http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
+  [ "$answer" != 404 ] && { echo "$answer"; return; }
+  task=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/schedules | jq -r '[.schedules[]? | select(.kind == "briefing")][0].id // empty')
+  [ -n "$task" ] || { echo "404 (no automation, no briefing task)"; return; }
+  briefs=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+  answer=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
+    "http://127.0.0.1:18080/mndt-api/schedules/$task/run")
+  [ "$answer" = 202 ] || { echo "$answer (task $task)"; return; }
+  for _ in $(seq 1 100); do
+    [ "$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)" -gt "$briefs" ] && { echo 200; return; }
+    sleep 2
+  done
+  echo "202, no brief after 200 s (task $task)"
+}
+old_run=$(old_briefing_run)
 old_seen=$(curl -s -m 20 -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
 old_own=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
 echo "old briefing run by the owner: $old_run; briefs on the old version: the viewer reads $old_seen, the owner $old_own"
@@ -296,8 +314,7 @@ if [ "$old_own" = 0 ] && echo "$old_failed" | grep -q 'outils indisponibles : wo
   docker restart $project-workbench >/dev/null
   if health 80; then echo "the old version restarted with the facts"; else echo "KO old-restart  the old version does not come back"; exit 1; fi
   sleep 20
-  old_run=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
-    http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
+  old_run=$(old_briefing_run)
   old_seen=$(curl -s -m 20 -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
   old_own=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
   echo "old briefing run again, with the facts: $old_run; the viewer reads $old_seen, the owner $old_own"
