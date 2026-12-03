@@ -24,7 +24,7 @@ if (unavailable !== undefined) console.warn(`memoryRoutes.spec.ts: ${unavailable
 
 const owner = 'duke@datanalysis.re'
 const viewer = 'lea@datanalysis.re'
-const as = (who: 'owner' | 'viewer') => ({ authorization: `Bearer tok-${who}` })
+const as = (who: 'owner' | 'viewer' | 'admin') => ({ authorization: `Bearer tok-${who}` })
 type Note = { id: string; scope: { kind: string; id: string }; text: string; audience?: unknown }
 const quick = { firstMs: 10, maxMs: 50 }
 
