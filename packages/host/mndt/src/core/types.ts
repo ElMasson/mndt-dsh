@@ -143,8 +143,12 @@ export interface MemoryNote {
 export type ApprovalAction = 'send-email' | 'publish' | 'spend' | 'delete' | 'propose_agent' | 'propose_context' | 'propose_schedule'
   | 'propose_memory' | 'propose_memory_scope'
 
-/** Where an approval stands. */
-export type ApprovalState = 'pending' | 'approved' | 'rejected'
+/**
+ * Where an approval stands. `writing`: a memory card whose approval is decided and
+ * whose note is not written yet; it is replayed (its note written, or the card back
+ * to pending with the refusal said), never left as is (C on #195).
+ */
+export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'writing'
 
 /** What executing the approved action would mean. */
 export interface ApprovalPayload {
@@ -207,6 +211,11 @@ export interface Approval {
   readonly memoryScopeProposal?: MemoryScopeProposal
   /** The note the approval wrote. */
   readonly noteId?: string
+  /**
+   * A memory card back to pending because its note could not be written: why, a
+   * stable code (not-allowed, invalid, not-found, memory-unavailable).
+   */
+  readonly noteRefused?: string
   /** The task the approval created. */
   readonly scheduleId?: string
   /** The agent the approval created. */

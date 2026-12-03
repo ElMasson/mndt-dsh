@@ -8,7 +8,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
@@ -41,6 +41,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   type Answer = Promise<{ status: number; body: Record<string, unknown> }>
   type Call = (method: string, path: string, who: string, body?: unknown, headers?: Record<string, string>) => Answer
   let call: Call
+  let build: () => Call
   let channel: Channel
   let agentId: string
   let run: (messageId: string) => void
@@ -54,15 +55,19 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     service = new WorkbenchService({ store: new MemoryStore() })
     let running: { turnId: string; channelId: string; messageId: string; agent: { id: string; handle: string } } | undefined
     const turns = { current: () => running, launch: () => undefined, stop: () => undefined } as unknown as TurnScheduler
-    const api = createMndtApi({
-      service, memory, turns, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
-      identity: { tokens: { owner: { user: owner }, operator: { user: operator }, viewer: { user: viewer }, admin: { user: admin } } },
-      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: viewer, role: 'viewer' }, { subject: admin, role: 'admin' }] }) },
-    })
-    call = async (method, path, who, body, headers) => {
-      const answer = await api({ method, path, authorization: `Bearer ${who}`, ...(headers === undefined ? {} : { headers }), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-      return { status: answer.status, body: answer.body as Record<string, unknown> }
+    // A host over the space's state: building another one is a restart (nothing kept in memory).
+    build = () => {
+      const api = createMndtApi({
+        service, memory, turns, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
+        identity: { tokens: { owner: { user: owner }, operator: { user: operator }, viewer: { user: viewer }, admin: { user: admin } } },
+        grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: viewer, role: 'viewer' }, { subject: admin, role: 'admin' }] }) },
+      })
+      return async (method, path, who, body, headers) => {
+        const answer = await api({ method, path, authorization: `Bearer ${who}`, ...(headers === undefined ? {} : { headers }), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+        return { status: answer.status, body: answer.body as Record<string, unknown> }
+      }
     }
+    call = build()
     agentId = ((await call('POST', '/agents', 'owner', { handle: 'compta', name: 'Compta', provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash', eurPerMonth: 5 })).body.agent as { id: string }).id
     channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer, admin] })).body.channel as Channel
     run = (messageId) => { running = { turnId: 'run_1', channelId: channel.id, messageId, agent: { id: agentId, handle: 'compta' } } }
@@ -155,6 +160,53 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     await memory.ready()?.write({ actor: operator }, { id: `mem_${card.id}`, scope: { kind: 'person', id: operator }, kind: 'fact', text: 'déjà là', createdBy: operator })
     expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(400)
     expect(((await call('GET', '/approvals', 'operator')).body.approvals as Card[]).find(one => one.id === card.id)).toMatchObject({ canApprove: true })
+  })
+
+  const stateOf = async (id: string) => (await service.snapshot()).approvals.find(card => card.id === id)
+
+  it('the note and the card back to pending both failing: the card waits in writing, and a restart replays it (never an orphan)', async () => {
+    const card = (await propose({ kind: 'fact', text: 'Rejouée au redémarrage.', scope: 'person' })).body.approval as Card
+    const base = memory.ready()
+    if (base === undefined) throw new Error('no base')
+    const write = vi.spyOn(base, 'write').mockRejectedValueOnce(Object.assign(new Error('down'), { code: 'ECONNREFUSED' }))
+    const reopen = vi.spyOn(service, 'reopenApproval').mockRejectedValueOnce(new Error('disk full'))
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(503)
+    write.mockRestore()
+    reopen.mockRestore()
+    expect(await stateOf(card.id)).toMatchObject({ state: 'writing', decidedBy: operator })
+    // A restart: a new host over the same state; the first read of the cards replays it.
+    call = build()
+    await call('GET', '/approvals', 'operator')
+    expect(await stateOf(card.id)).toMatchObject({ state: 'approved', noteId: `mem_${card.id}` })
+    expect((await base.note({ actor: operator }, `mem_${card.id}`))?.text).toBe('Rejouée au redémarrage.')
+  })
+
+  it('the note written, the card unable to follow: replayed, it finds its own note: one note, the card approved', async () => {
+    const card = (await propose({ kind: 'fact', text: 'Écrite, carte en retard.', scope: 'person' })).body.approval as Card
+    const noted = vi.spyOn(service, 'noteApproval').mockRejectedValueOnce(new Error('disk full'))
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(503)
+    noted.mockRestore()
+    expect(await stateOf(card.id)).toMatchObject({ state: 'writing' })
+    call = build()
+    await call('GET', '/approvals', 'operator')
+    expect(await stateOf(card.id)).toMatchObject({ state: 'approved', noteId: `mem_${card.id}` })
+    expect((await texts('operator')).filter(note => note.text === 'Écrite, carte en retard.')).toHaveLength(1)
+  })
+
+  it('replayed and refused by the base: back to pending, the refusal said', async () => {
+    const card = (await propose({ kind: 'fact', text: 'Rejouée puis refusée.', scope: 'person' })).body.approval as Card
+    const base = memory.ready()
+    if (base === undefined) throw new Error('no base')
+    const write = vi.spyOn(base, 'write').mockRejectedValueOnce(Object.assign(new Error('down'), { code: 'ECONNREFUSED' }))
+    const reopen = vi.spyOn(service, 'reopenApproval').mockRejectedValueOnce(new Error('disk full'))
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(503)
+    write.mockRestore()
+    reopen.mockRestore()
+    // Meanwhile another note took its id: not this card's note, so the base refuses the replayed write.
+    await base.write({ actor: operator }, { id: `mem_${card.id}`, scope: { kind: 'person', id: operator }, kind: 'fact', text: 'autre', createdBy: operator })
+    call = build()
+    const cards = (await call('GET', '/approvals', 'operator')).body.approvals as (Card & { state: string; noteRefused?: string })[]
+    expect(cards.find(one => one.id === card.id)).toMatchObject({ state: 'pending', noteRefused: 'invalid', canApprove: true })
   })
 
   it('a personal card rejected by its person alone (nobody else reads it); a channel\'s card by a decider too', async () => {

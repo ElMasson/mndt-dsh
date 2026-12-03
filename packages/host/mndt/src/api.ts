@@ -353,6 +353,75 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
 
   /**
+   * Write the note of a memory card in `writing` (its approval decided): in the name
+   * of who approved it, its id the card's, so a second attempt finds the note rather
+   * than writing another. Written: the card is approved. Refused, or the base down:
+   * the card goes back to pending with the refusal said. If even that fails, the card
+   * stays in `writing` and the next read replays it (C on #195): never an orphan.
+   * One attempt per card at a time (one worker).
+   * @param card - the card, writing. @returns the card as it ends, and the refusal to serve, if any.
+   */
+  const finishing = new Map<string, Promise<{ approval?: Approval; refused?: MndtApiResponse }>>()
+  const finishMemoryCard = (card: Approval): Promise<{ approval?: Approval; refused?: MndtApiResponse }> => {
+    const running = finishing.get(card.id)
+    if (running !== undefined) return running
+    const attempt = writeCardNote(card).finally(() => finishing.delete(card.id))
+    finishing.set(card.id, attempt)
+    return attempt
+  }
+  const writeCardNote = async (card: Approval): Promise<{ approval?: Approval; refused?: MndtApiResponse }> => {
+    const memory = options.memory
+    const identity = card.decidedBy ?? ''
+    const noteId = `mem_${card.id}`.slice(0, 64)
+    const reopen = async (code: string, refused: MndtApiResponse) => {
+      const approval = await service.reopenApproval(card.id, identity, code).catch(() => undefined)
+      return approval === undefined ? { refused } : { approval, refused }
+    }
+    if (memory === undefined) return reopen('memory-unavailable', respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' }))
+    try {
+      const available = memoryBase(memory)
+      if ('refused' in available) return await reopen('memory-unavailable', available.refused)
+      const table = await grants.grants()
+      const role = table.ok ? roleOf(table.grants, identity) : undefined
+      const reader = await memoryReaderOf(memory, identity)
+      const target = card.memoryProposal ?? card.memoryScopeProposal
+      if (target === undefined) return await reopen('not-found', respond(404, { error: 'note introuvable', code: 'not-found' }))
+      const writer = writerFor(reader, role, target.scope)
+      // Already written, this very note (a write whose card could not follow): the card follows now.
+      // Another note under that id is not this one: the write below is refused by the base.
+      const found = await available.base.note(writer, noteId)
+      const same = found !== undefined && found.createdBy === identity.trim().toLowerCase()
+        && found.scope.kind === target.scope.kind && found.scope.id === target.scope.id
+        && (card.memoryProposal === undefined || found.text === card.memoryProposal.text)
+      if (!same) {
+        if (card.memoryProposal !== undefined) {
+          const proposal = card.memoryProposal
+          await available.base.write(writer, {
+            id: noteId, scope: proposal.scope, ...(proposal.audience === undefined ? {} : { audience: proposal.audience }),
+            kind: proposal.kind, text: proposal.text, createdBy: identity,
+            ...(proposal.source === undefined ? {} : { source: proposal.source }),
+          })
+        } else if (card.memoryScopeProposal !== undefined) {
+          const move = card.memoryScopeProposal
+          const moved = await available.base.replace(writer, move.noteId,
+            { id: noteId, scope: move.scope, ...(move.audience === undefined ? {} : { audience: move.audience }) })
+          if (moved === undefined) return await reopen('not-found', respond(404, { error: 'note introuvable', code: 'not-found' }))
+        }
+      }
+    } catch (error) {
+      const refused = memoryRefusal(error, 'a memory card')
+      return reopen(error instanceof MemoryRefusal ? error.code : 'memory-unavailable', refused)
+    }
+    const approval = await service.noteApproval(card.id, noteId).catch(() => undefined)
+    return approval === undefined ? { refused: respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' }) } : { approval }
+  }
+  /** Replay every memory card left in `writing` (a restart, a failure on the way): at a read of the cards. */
+  const replayWritingCards = async (): Promise<void> => {
+    const writing = (await service.snapshot()).approvals.filter(approval => approval.state === 'writing')
+    await Promise.all(writing.map(finishMemoryCard))
+  }
+
+  /**
    * The same reader, resolved from a given state: a decision checks it inside
    * its own write, on the state it changes (never on an earlier snapshot).
    * @param state - the state read.
@@ -1266,6 +1335,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
       if (request.method === 'GET' && path === '/approvals') {
         const state = (request.query?.state ?? 'pending') as ApprovalState | 'all'
+        await replayWritingCards()
         // A card is read where it was asked (visibility.ts). `canDecide` says, for
         // the reader, whether the card is theirs to decide; `mine=1` keeps exactly
         // those, pending: the « À traiter » queue.
@@ -1499,6 +1569,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if ('refused' in available) return available.refused
           const input = parseBody(request.body)
           if (input.decision !== 'approved' && input.decision !== 'rejected') return respond(400, { error: 'decision must be approved or rejected' })
+          if (card.state === 'writing') await finishMemoryCard(card)
           if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
           const table = await grants.grants()
           const role = table.ok ? roleOf(table.grants, identity) : undefined
@@ -1519,41 +1590,20 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const readable = (state: WorkbenchState, approval: Approval): boolean =>
             canReadApproval(readerIn(state, table, identity), approval)
           // The card's transition first, inside the state's own write (a card no longer pending is refused):
-          // two approvals at once make one decision, then one note (C on #195).
+          // two approvals at once make one decision, then one note (C on #195). Approved, it is first
+          // `writing`: decided, its note to write; replayed until it is written or the card pending again.
           let decided: Approval
           try {
-            decided = await service.decideApproval(id, identity, input.decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
+            const decision = input.decision === 'approved' ? 'writing' : 'rejected'
+            decided = await service.decideApproval(id, identity, decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
           } catch (error) {
             if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
             if (isRefusal(error) && /already/.test((error as Error).message)) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
             throw error
           }
           if (input.decision === 'rejected') return respond(200, { approval: decided })
-          // Then the note, its id the card's: a second write of it is refused by the base (23505), never a second note.
-          const noteId = `mem_${id}`.slice(0, 64)
-          try {
-            if (card.memoryProposal !== undefined) {
-              const proposal = card.memoryProposal
-              await available.base.write(writerFor(reader, role, proposal.scope), {
-                id: noteId, scope: proposal.scope, ...(proposal.audience === undefined ? {} : { audience: proposal.audience }),
-                kind: proposal.kind, text: proposal.text, createdBy: identity,
-                ...(proposal.source === undefined ? {} : { source: proposal.source }),
-              })
-            } else if (card.memoryScopeProposal !== undefined) {
-              const move = card.memoryScopeProposal
-              const moved = await available.base.replace(writerFor(reader, role, move.scope), move.noteId,
-                { id: noteId, scope: move.scope, ...(move.audience === undefined ? {} : { audience: move.audience }) })
-              if (moved === undefined) {
-                await service.reopenApproval(id, identity)
-                return respond(404, { error: 'note introuvable', code: 'not-found' })
-              }
-            }
-          } catch (error) {
-            // Never an approved card without its note: back to pending, said.
-            await service.reopenApproval(id, identity).catch(() => undefined)
-            return memoryRefusal(error, 'a memory card')
-          }
-          return respond(200, { approval: await service.noteApproval(id, noteId) })
+          const ended = await finishMemoryCard(decided)
+          return ended.refused ?? respond(200, { approval: ended.approval })
         }
         const denied = await authorise(identity, 'rights.write')
         if (denied !== undefined) return denied

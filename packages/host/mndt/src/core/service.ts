@@ -1103,30 +1103,38 @@ export class WorkbenchService {
    * @param id - the card. @param actor - who approved it.
    * @returns the card, pending again.
    */
-  reopenApproval(id: string, actor: string): Promise<Approval> {
+  reopenApproval(id: string, actor: string, refused: string): Promise<Approval> {
     return this.#write((state) => {
       const approval = state.approvals.find(candidate => candidate.id === id)
-      if (approval === undefined || approval.state !== 'approved' || approval.decidedBy !== actor.trim() || approval.noteId !== undefined) {
+      if (approval === undefined || approval.state !== 'writing' || approval.decidedBy !== actor.trim()) {
         throw new Refusal(`approval ${id} cannot be reopened`)
       }
       const { decidedBy: _by, decidedAt: _at, ...rest } = approval
-      const next: Approval = { ...rest, state: 'pending' }
+      const next: Approval = { ...rest, state: 'pending', noteRefused: refused }
       return {
         state: { ...state, approvals: state.approvals.map(candidate => (candidate.id === id ? next : candidate)) },
-        event: { at: this.#at(), actor: actor.trim(), action: 'approval.reopened', subject: id },
+        event: { at: this.#at(), actor: actor.trim(), action: 'approval.reopened', subject: id, detail: refused },
         value: next,
       }
     })
   }
 
-  /** @param id - a memory card, approved. @param noteId - the note its approval wrote. @returns the card, with it. */
+  /**
+   * A memory card whose note is written: approved at last, with its note.
+   * @param id - a memory card, writing. @param noteId - the note its approval wrote. @returns the card, approved.
+   */
   noteApproval(id: string, noteId: string): Promise<Approval> {
     return this.#write((state) => {
       const approval = state.approvals.find(candidate => candidate.id === id)
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
-      const next: Approval = { ...approval, noteId }
+      if (approval.state !== 'writing') throw new Refusal(`approval ${id} is already ${approval.state}`)
+      const next: Approval = { ...approval, state: 'approved', noteId }
       const approvals = state.approvals.map(candidate => (candidate.id === id ? next : candidate))
-      return { state: { ...state, approvals }, event: [], value: next }
+      return {
+        state: { ...state, approvals },
+        event: { at: this.#at(), actor: approval.decidedBy ?? '', action: 'approval.approved', subject: id, detail: `note ${noteId}` },
+        value: next,
+      }
     })
   }
 
@@ -1686,7 +1694,7 @@ export class WorkbenchService {
     readable?: (state: WorkbenchState, approval: Approval) => boolean,
   ): Promise<Approval> {
     if (actor.trim() === '') return Promise.reject(new Refusal('a decision needs an actor'))
-    if (decision !== 'approved' && decision !== 'rejected') return Promise.reject(new Refusal('cannot decide that'))
+    if (decision !== 'approved' && decision !== 'rejected' && decision !== 'writing') return Promise.reject(new Refusal('cannot decide that'))
     const rejection = reason?.trim()
     if (decision === 'rejected' && (rejection === undefined || rejection === '')) return Promise.reject(new Refusal('a rejection needs a reason'))
     return this.#write((state) => {
@@ -1694,9 +1702,12 @@ export class WorkbenchService {
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
       if (readable !== undefined && !readable(state, approval)) throw new UnreadableApproval(id)
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
+      // `writing` is a memory card's approval alone: decided, its note to write.
+      if (decision === 'writing' && approval.kind !== 'propose_memory' && approval.kind !== 'propose_memory_scope') throw new Refusal('cannot decide that')
       const at = this.#at()
+      const { noteRefused: _refused, ...undecided } = approval
       const next: Approval = {
-        ...approval,
+        ...undecided,
         state: decision,
         decidedBy: actor.trim(),
         decidedAt: at,
