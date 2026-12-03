@@ -60,8 +60,6 @@ export interface CollabPageProps {
   readonly chat?: ChatFace | undefined
   /** The channels' copy (namespace `mndt.chat`). */
   readonly tc?: ChatTranslate | undefined
-  /** Open a turn's DSH session, where this workstation can show it. */
-  readonly openTrace?: ((sessionId: string) => void) | undefined
   /**
    * Draw the page in the team screen's frame, as mndt-web does (top bar, one navigation): the
    * standalone team page. Without it the page keeps its own channel rail, inside the DSH shell.
@@ -188,7 +186,7 @@ export interface TeamFrame {
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
 type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains'
 
-export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
+export function CollabPage({ api, t = translate, chat, tc = chatEnglish, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [channelId, setChannelId] = useState('team')
@@ -1375,7 +1373,6 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   cardsError={cardsError}
                   canDecide={state.canAdmin === true}
                   onDecide={decideCard}
-                  openTrace={openTrace}
                   you={state.you}
                   onSettled={settled}
                   t={tc}
@@ -1399,7 +1396,6 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                       },
                     } : {}),
                   }}
-                  look="mndt-web"
                 />
               </section>
               <aside className="mw-aside" data-open={contextOpen ? 'true' : undefined} aria-label={tc('channelContext')}>
@@ -1444,19 +1440,23 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 </div>
                 <div className="mndt-channel-head-side">{mobileSwitcher}</div>
               </header>
-              <ChannelThread
-                chat={chat}
-                channel={current}
-                agents={chatAgents}
-                cards={chatCards ?? state.approvals}
-                cardsError={cardsError}
-                canDecide={state.canAdmin === true}
-                onDecide={decideCard}
-                openTrace={openTrace}
-                you={state.you}
-                onSettled={settled}
-                t={tc}
-              />
+              {/* The same thread as the team's page: its look, scoped by mw-app, carried by the same component. */}
+              <div className="mw-app" data-testid="advanced-thread">
+                <ChannelThread
+                  chat={chat}
+                  channel={current}
+                  agents={chatAgents}
+                  cards={chatCards ?? state.approvals}
+                  cardsError={cardsError}
+                  canDecide={state.canAdmin === true}
+                  onDecide={decideCard}
+                  you={state.you}
+                  onSettled={settled}
+                  isOwner={state.role === 'owner'}
+                  canAnswer={state.canWrite}
+                  t={tc}
+                />
+              </div>
             </section>
             <aside className="mndt-context" aria-label={t('ui.contexte')} style={{ display: view === 'chat' ? undefined : 'none' }}>
               <ChannelAgents channel={current} agents={chatAgents} onAdd={addChatAgent} t={tc} />

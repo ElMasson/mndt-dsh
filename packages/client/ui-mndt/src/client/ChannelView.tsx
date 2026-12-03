@@ -1,34 +1,32 @@
 /**
  * The team channels of lot 1: their list with creation from one field, a channel's thread read
- * every two seconds through `?since=`, the composer with `@` completion, the cards a turn asked for,
+ * every two seconds through `?since=`, drawn by the team's feed (TeamFeed.tsx) in both pages, the
+ * composer with `@` completion, the cards a turn asked for,
  * and the channel's agents with what they spent this month.
  *
  * Everything shown is what the workbench served: who may write, which agents a message mentions,
  * whether a turn runs or is refused, what it cost. A message never decides anything; a card is
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
-import { scheduledRunOf } from './machineActivity.tsx'
-import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
-import { fallbackWords, memoryWords, noticeWords, noticedBy } from './notice.ts'
+import { noticedBy } from './notice.ts'
 import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
-import { endWordOf, turnEndWords } from './turnReason.ts'
+import { endWordOf } from './turnReason.ts'
 import { helpOf } from './help.tsx'
 import { councilOf } from './council.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { cardStateOf, ChatRefusal } from './chat.ts'
-import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
+import { ChatRefusal } from './chat.ts'
+import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
 import { completeMention, mentionAt, mentionChoices } from './mention.ts'
 import type { MentionQuery } from './mention.ts'
 import { isHostDown } from './hostDown.ts'
-import { renderBrief } from './markdown.tsx'
-import { authorName, mergeThread, personName, settledTurns } from './thread.ts'
-import { clock, euros, pageLanguage } from './format.ts'
-import { DaySeparator, WebCard, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
+import { mergeThread, settledTurns } from './thread.ts'
+import { euros } from './format.ts'
+import { DaySeparator, WebCard, WebMessage, placeOf } from './TeamFeed.tsx'
 
 export { euros } from './format.ts'
 
@@ -163,229 +161,6 @@ export function ChannelList(props: {
 
 /* ------------------------------------------------------------------ the thread */
 
-/** The status words of a turn. */
-const TURN_WORD = {
-  queued: 'turnQueued',
-  running: 'turnRunning',
-  done: 'turnDone',
-  failed: 'turnFailed',
-  refused: 'turnRefused',
-  cancelled: 'turnCancelled',
-} as const
-
-/**
- * One turn under the message that started it: the agent, its state, its cost and its trace.
- */
-function TurnLine(props: {
-  readonly turn: ChatTurn
-  readonly agent: ChatAgent | undefined
-  readonly openTrace?: ((sessionId: string) => void) | undefined
-  readonly t: ChatTranslate
-}): ReactNode {
-  const { turn, agent, t } = props
-  const tokens = turn.tokens ? turn.tokens.input + turn.tokens.output : undefined
-  return (
-    <div className="mndt-turn" data-status={turn.status} data-testid="chat-turn">
-      <span className="mndt-role" data-agent="true">@{agent?.handle ?? turn.agentId}</span>
-      <span className="mndt-pill" data-tone="state">{t(TURN_WORD[turn.status])}</span>
-      {turn.status === 'done' && tokens !== undefined && turn.eur !== undefined ? (
-        <span className="mndt-hint" data-testid="chat-turn-cost">{t('turnCost', { tokens: tokens.toLocaleString(pageLanguage()), eur: euros(turn.eur) })}</span>
-      ) : undefined}
-      {turnEndWords(turn, t) === undefined ? undefined : (
-        // Why it ended, by the one rule (turnReason.ts) the team page uses too: the host's sentence or
-        // the category's word, never the engine's raw text; a failed turn's is introduced by the page.
-        <span className="mndt-hint" data-testid="chat-turn-reason">
-          {turn.status === 'failed' ? t('turnFailedBecause', { reason: turnEndWords(turn, t) ?? '' }) : turnEndWords(turn, t)}
-        </span>
-      )}
-      {/* A fallback is paid at its own price: said here as in the team's look. */}
-      {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
-        <span className="mndt-hint" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</span>
-      )}
-      {/* The memory, as in the team's look: a count read, or the outage. */}
-      {memoryWords(turn, t) === undefined ? undefined : (
-        <span className="mndt-hint" data-testid={memoryWords(turn, t)?.warns === true ? 'memory-unavailable-turn' : 'memory-read'}>
-          {memoryWords(turn, t)?.text}
-        </span>
-      )}
-      {turn.sessionId === undefined ? undefined : props.openTrace === undefined ? (
-        <code className="mndt-hint">{t('traceId', { id: turn.sessionId })}</code>
-      ) : (
-        <button type="button" className="mndt-link" onClick={() => { props.openTrace?.(turn.sessionId ?? '') }}>{t('trace')}</button>
-      )}
-    </div>
-  )
-}
-
-/**
- * A card a turn asked for, decided only by its button; a refusal carries its reason.
- */
-export function CardView(props: {
-  readonly card: ThreadCard
-  readonly canDecide: boolean
-  readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
-  /** Where a memory card's note lives, in words: the channel shown and the agents known. */
-  readonly channel?: ChatChannel | undefined
-  readonly agents?: ReadonlyMap<string, ChatAgent> | undefined
-  readonly isOwner?: boolean | undefined
-  readonly t: ChatTranslate
-}): ReactNode {
-  const { card, t } = props
-  const state = cardStateOf(card.state)
-  const decided = state === 'approved' || state === 'rejected'
-  // A memory card, as in the team's look: its whole sheet shown, so « Valider » says it shows it (#195,
-  // the core refuses it otherwise); unreadable, « Refuser » only; refused by the core, greyed with why.
-  const memory = memoryProposalOf(card)
-  const move = memoryScopeProposalOf(card)
-  const memoryUnreadable = (card.kind === 'propose_memory' && memory === undefined)
-    || (card.kind === 'propose_memory_scope' && move === undefined)
-  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
-    : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
-  const masked = domainsMasked(card, props.isOwner)
-  const [refusing, setRefusing] = useState(false)
-  const [reason, setReason] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const decide = async (decision: 'approved' | 'rejected', why?: string): Promise<void> => {
-    setBusy(true)
-    setError(await (memory === undefined && move === undefined
-      ? props.onDecide(card.id, decision, why)
-      : props.onDecide(card.id, decision, why, { showsProposal: true })))
-    setBusy(false)
-  }
-  return (
-    <article className="mndt-post-card" data-kind="approval" data-state={state} data-testid="chat-card">
-      <div className="mndt-post-head">
-        <span className="mndt-post-kind">{t('card')}</span>
-        <span className="mndt-hint">{t('askedBy', { name: card.requestedBy })}</span>
-      </div>
-      {memory === undefined && move === undefined ? <p className="mndt-post-body">{card.title}</p> : undefined}
-      {memory === undefined ? undefined : (
-        <MemoryProposalSheet proposal={memory} where={memoryWhereOf(memory.scope, props, t)} masked={masked} t={t} />
-      )}
-      {move === undefined ? undefined : (
-        <MemoryScopeSheet proposal={move} where={memoryWhereOf(move.scope, props, t)} masked={masked} t={t} />
-      )}
-      {memoryUnreadable ? <span className="mndt-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</span> : undefined}
-      {state === 'pending' && memoryRefused !== undefined ? <span className="mndt-hint" data-testid="memory-refused">{memoryRefused}</span> : undefined}
-      {decided ? (
-        // A decided card stays where it was asked, with who decided and when; no button any more.
-        <p className="mndt-post-meta" data-testid="chat-card-decision">
-          {card.state === 'approved'
-            ? t('cardApproved', { name: personName(card.decidedBy ?? ''), time: clock(card.decidedAt ?? '') })
-            : t('cardRefused', { name: personName(card.decidedBy ?? ''), time: clock(card.decidedAt ?? ''), reason: card.reason ?? '' })}
-        </p>
-      ) : state === 'writing' ? (
-        // Approved, its note being written: no button, nothing to decide twice.
-        <p className="mndt-post-meta" data-testid="card-writing">{t('cardWriting')}</p>
-      ) : state === 'unknown' ? (
-        <p className="mndt-post-meta" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
-      ) : props.canDecide ? (
-        <div className="mndt-post-actions">
-          {memoryUnreadable ? undefined : (
-            <button type="button" className="mndt-button" data-tone="primary" disabled={busy || memoryRefused !== undefined} onClick={() => { void decide('approved') }}>
-              {t('approve')}
-            </button>
-          )}
-          {refusing ? undefined : (
-            <button type="button" className="mndt-button" disabled={busy} onClick={() => { setRefusing(true) }}>{t('refuse')}</button>
-          )}
-        </div>
-      ) : undefined}
-      {refusing && state === 'pending' ? (
-        <form className="mndt-row" onSubmit={(event) => { event.preventDefault(); if (reason.trim() !== '') void decide('rejected', reason.trim()) }}>
-          <input className="mndt-input" aria-label={t('refuseReason')} placeholder={t('refuseReason')} value={reason} onChange={(event) => { setReason(event.target.value) }} />
-          {/* The Host refuses a refusal without a reason: the page asks for it first. */}
-          <button type="submit" className="mndt-button" disabled={busy || reason.trim() === ''} title={t('reasonNeeded')}>{t('confirmRefuse')}</button>
-        </form>
-      ) : undefined}
-      {error === undefined ? undefined : <span role="alert" className="mndt-error">{error}</span>}
-    </article>
-  )
-}
-
-/** One message, its turns and the cards they asked for. */
-function MessageView(props: {
-  readonly message: ChatMessage
-  /** The author may delete their own message; the Host still decides. */
-  readonly onRemove?: (() => Promise<string | undefined>) | undefined
-  readonly agents: ReadonlyMap<string, ChatAgent>
-  readonly cards: readonly ThreadCard[]
-  readonly canDecide: boolean
-  readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
-  readonly openTrace?: ((sessionId: string) => void) | undefined
-  readonly channel?: ChatChannel | undefined
-  readonly isOwner?: boolean | undefined
-  readonly t: ChatTranslate
-}): ReactNode {
-  const { message: m, agents, t } = props
-  const name = authorName(m, agents) ?? t('system')
-  const [confirming, setConfirming] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const remove = async (): Promise<void> => {
-    if (props.onRemove === undefined) return
-    setBusy(true)
-    setError(await props.onRemove())
-    setBusy(false)
-    setConfirming(false)
-  }
-  return (
-    <div className="mndt-message" data-author={m.author.kind} data-testid="chat-message" data-id={m.id}>
-      <div className="mndt-post-head">
-        <span className="mndt-role" data-agent={m.author.kind === 'agent' ? 'true' : undefined}>{name}</span>
-        <span className="mndt-post-time">{clock(m.createdAt)}</span>
-        {props.onRemove === undefined || m.deletedAt !== undefined ? undefined : confirming ? (
-          <span className="mndt-message-actions">
-            <button type="button" className="mndt-link" data-tone="danger" disabled={busy} onClick={() => { void remove() }}>
-              {t('confirmDelete')}
-            </button>
-            <button type="button" className="mndt-link" disabled={busy} onClick={() => { setConfirming(false) }}>{t('cancel')}</button>
-          </span>
-        ) : (
-          <button type="button" className="mndt-link mndt-message-actions" onClick={() => { setConfirming(true) }}>{t('delete')}</button>
-        )}
-      </div>
-      {error === undefined ? undefined : <span role="alert" className="mndt-error">{error}</span>}
-      {m.deletedAt !== undefined ? (
-        <p className="mndt-message-text mndt-hint">{t('deleted')}</p>
-      ) : m.author.kind === 'agent' ? (
-        // An agent writes Markdown (tables, lists, bold): read, never shown as raw markers.
-        <div className="mndt-message-text mndt-message-markdown" data-testid="chat-markdown">{renderBrief(m.text)}</div>
-      ) : (
-        <p className="mndt-message-text">{m.text}</p>
-      )}
-      {/* Never an answer that looks verified when the host says it is not (#178 took it out of the text). */}
-      {noticeWords(m, t) === undefined ? undefined : <p className="mndt-hint" role="note" data-testid="answer-notice">{noticeWords(m, t)}</p>}
-      {fallbackWords(publishedMissionOf(m)?.fallbackFrom, t) === undefined ? undefined : (
-        <p className="mndt-hint" data-testid="mission-fallback">{fallbackWords(publishedMissionOf(m)?.fallbackFrom, t)}</p>
-      )}
-      {(() => {
-        const run = scheduledRunOf(m)
-        const said = run === undefined ? undefined : memoryWords(run, t)
-        return said === undefined ? undefined : (
-          <p className="mndt-hint" role={said.warns ? 'note' : undefined} data-testid={said.warns ? 'memory-unavailable-turn' : 'memory-read'}>{said.text}</p>
-        )
-      })()}
-      {(m.turns ?? []).map(turn => (
-        <TurnLine key={turn.id} turn={turn} agent={agents.get(turn.agentId)} openTrace={props.openTrace} t={t} />
-      ))}
-      {props.cards.map(card => (
-        <CardView
-          key={card.id}
-          card={card}
-          canDecide={props.canDecide}
-          onDecide={props.onDecide}
-          channel={props.channel}
-          agents={agents}
-          isOwner={props.isOwner}
-          t={t}
-        />
-      ))}
-    </div>
-  )
-}
-
 /**
  * A channel's thread and its composer. The first page is read once, then the changes since the
  * cursor the Host returned, every two seconds; each message keeps its last copy.
@@ -397,7 +172,6 @@ export function ChannelThread(props: {
   readonly cards: readonly ThreadCard[]
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
-  readonly openTrace?: ((sessionId: string) => void) | undefined
   /** Why the cards could not be read: said in the thread, never shown as « no card ». */
   readonly cardsError?: string | undefined
   /** The reader's e-mail: their own messages offer « Delete ». */
@@ -407,27 +181,24 @@ export function ChannelThread(props: {
   readonly t: ChatTranslate
   /** For tests: how often to read again. */
   readonly pollMs?: number
-  /** Draw the feed and composer as mndt-web does (the standalone team page). */
-  readonly look?: 'mndt-web' | undefined
-  /** The team's names by lower-case address (the mndt-web look). */
+  /** The team's names by lower-case address. */
   readonly names?: Readonly<Record<string, string>> | undefined
-  /** Open À traiter, where the waiting cards are (the mndt-web look). */
+  /** Open À traiter, where the waiting cards are. */
   readonly onPending?: (() => void) | undefined
-  /** The connectors mounted, for a card that proposes an agent (the mndt-web look). */
+  /** The connectors mounted, for a card that proposes an agent. */
   readonly mounted?: readonly MountedConnector[] | undefined
-  /** Whether the reader owns the team (the mndt-web look). */
+  /** Whether the reader owns the team. */
   readonly isOwner?: boolean | undefined
   /** Whether the reader's answer to an agent counts (workflows.write). */
   readonly canAnswer?: boolean | undefined
   /** A text to put in the composer from elsewhere (the panel's « Demander à @agent »). */
   readonly seed?: { readonly text: string; readonly at: number } | undefined
-  /** An empty lane's welcome (the mndt-web look): the team channels open to the person, the cards waiting. */
+  /** An empty lane's welcome: the team channels open to the person, the cards waiting. */
   readonly arrival?: LaneArrival | undefined
-  /** The models the core offers, for a card that proposes an agent (the mndt-web look). */
+  /** The models the core offers, for a card that proposes an agent. */
   readonly offered?: readonly OfferedModel[] | undefined
 }): ReactNode {
   const { chat, channel, t } = props
-  const web = props.look === 'mndt-web'
   const [thread, setThread] = useState<readonly ChatMessage[] | undefined>(undefined)
   // A text the lane's welcome puts in the composer (« @assistant »): a new one each click.
   const [seed, setSeed] = useState<{ readonly text: string; readonly at: number } | undefined>(undefined)
@@ -558,19 +329,19 @@ export function ChannelThread(props: {
         {thread === undefined ? (
           error === undefined ? <p className="mndt-hint">{t('loading')}</p> : undefined
         ) : thread.length === 0 ? (
-          web && channel.kind === 'solo' && props.arrival !== undefined ? (
+          channel.kind === 'solo' && props.arrival !== undefined ? (
             <LaneWelcome
               agents={props.agents.filter(a => channel.agents.includes(a.id) && a.retiredAt === undefined)}
               arrival={props.arrival}
               onAgent={(handle) => { setSeed({ text: `@${handle} `, at: Date.now() }) }}
               t={t}
             />
-          ) : web && channel.kind !== 'solo' && !props.agents.some(a => channel.agents.includes(a.id) && a.retiredAt === undefined) ? (
+          ) : channel.kind !== 'solo' && !props.agents.some(a => channel.agents.includes(a.id) && a.retiredAt === undefined) ? (
             // A new channel no agent reads says so, with the gesture when the person may add one:
             // never a silent channel where a question waits for an answer that cannot come.
             <ChannelWelcome addable={props.arrival?.addable} t={t} />
-          ) : <p className={web ? 'mw-feed-empty' : 'mndt-hint'} data-testid="chat-empty">{web ? t('emptyChannel') : t('empty')}</p>
-        ) : web ? thread.map((m, index) => {
+          ) : <p className="mw-feed-empty" data-testid="chat-empty">{t('emptyChannel')}</p>
+        ) : thread.map((m, index) => {
           const place = placeOf(thread[index - 1], m)
           return (
             <div key={m.id} className="mw-feed-item">
@@ -600,24 +371,10 @@ export function ChannelThread(props: {
               />
             </div>
           )
-        }) : thread.map(m => (
-          <MessageView
-            key={m.id}
-            message={m}
-            onRemove={removeOf(m)}
-            agents={byAgent}
-            cards={cardsOf(m.id)}
-            canDecide={props.canDecide}
-            onDecide={props.onDecide}
-            openTrace={props.openTrace}
-            channel={channel}
-            isOwner={props.isOwner}
-            t={t}
-          />
-        ))}
+        })}
         {loose.length === 0 ? undefined : (
-          <div className={web ? 'mw-feed-item' : 'mndt-post-cards'} data-testid="loose-cards">
-            {loose.map(card => (web ? (
+          <div className="mw-feed-item" data-testid="loose-cards">
+            {loose.map(card => (
               <WebCard
                 key={card.id}
                 card={card}
@@ -631,22 +388,11 @@ export function ChannelThread(props: {
                 agents={byAgent}
                 t={t}
               />
-            ) : (
-              <CardView
-                key={card.id}
-                card={card}
-                canDecide={card.canDecide ?? props.canDecide}
-                onDecide={props.onDecide}
-                channel={channel}
-                agents={byAgent}
-                isOwner={props.isOwner}
-                t={t}
-              />
-            )))}
+            ))}
           </div>
         )}
       </div>
-      <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} look={props.look} seed={latestSeed} />
+      <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} seed={latestSeed} />
     </section>
   )
 }
@@ -797,7 +543,6 @@ function Composer(props: {
   readonly agents: readonly ChatAgent[]
   readonly onPosted: (message: ChatMessage) => void
   readonly t: ChatTranslate
-  readonly look?: 'mndt-web' | undefined
   /** A text to start from, put in by one click elsewhere (a new `at` each time). */
   readonly seed?: { readonly text: string; readonly at: number } | undefined
 }): ReactNode {
@@ -891,85 +636,53 @@ function Composer(props: {
     </ul>
   )
 
-  if (props.look === 'mndt-web') {
-    // The channel's agents, as the composer offers them: the mode line and the placeholder say who reads.
-    const here = props.agents.filter(a => channel.agents.includes(a.id) && a.retiredAt === undefined)
-    const label = channel.kind === 'solo'
-      ? t('writeToAgents')
-      : here.length === 1
-        ? t('noteOrMentionOne', { name: here[0]?.handle ?? '' })
-        : here.length > 1 ? t('noteOrMentionMany') : t('writeNote')
-    const people = channel.members.length
-    return (
-      <div className="mw-composer" data-testid="chat-composer">
-        <div className="mw-composer-inner">
-          <p className="mw-composer-mode" data-testid="channel-mode">
-            {channel.kind === 'solo' ? (
-              <>
-                <b>{t('laneMode')}</b>{' '}
-                {here.length === 0 ? t('laneNoAgent') : t('laneAgents')}
-              </>
-            ) : (
-              <>
-                <b># {channel.title || channel.name}</b>{' '}
-                {here.length === 0
-                  ? t(people === 1 ? 'visibleOneNoAgent' : 'visibleManyNoAgent', { n: people })
-                  : `${t('visiblePeopleAgents', {
-                    people: people === 1 ? t('onePerson') : t('nPeople', { n: people }),
-                    agents: here.length === 1 ? t('oneAgent') : t('nAgents', { n: here.length }),
-                  })} ${here.length === 1 ? t('agentOnMention', { name: here[0]?.handle ?? '' }) : t('agentsOnMention')} ${t('cardByPerson')}`}
-              </>
-            )}
-          </p>
-          {mentions}
-          <div className="mw-composer-row">
-            <textarea
-              ref={box}
-              className="mw-composer-input"
-              aria-label={label}
-              placeholder={label}
-              rows={1}
-              value={text}
-              onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setActive(0) }}
-              onSelect={(event) => { setCaret(event.currentTarget.selectionStart) }}
-              onKeyDown={onKey}
-            />
-            <button type="button" className="mw-primary" disabled={!text.trim() || busy} onClick={() => { void send() }}>
-              {t('post')}
-            </button>
-          </div>
-          {error === undefined ? undefined : <p role="alert" className="mw-composer-error">{error}</p>}
-        </div>
-      </div>
-    )
-  }
-
+  // The channel's agents, as the composer offers them: the mode line and the placeholder say who reads.
+  const here = props.agents.filter(a => channel.agents.includes(a.id) && a.retiredAt === undefined)
+  const label = channel.kind === 'solo'
+    ? t('writeToAgents')
+    : here.length === 1
+      ? t('noteOrMentionOne', { name: here[0]?.handle ?? '' })
+      : here.length > 1 ? t('noteOrMentionMany') : t('writeNote')
+  const people = channel.members.length
   return (
-    <div className="mndt-composer" data-testid="chat-composer">
-      <div className="mndt-composer-frame">
-        {channel.agents.length === 0 ? (
-          <span className="mndt-composer-note" data-testid="chat-no-agent">{t('noAgentHere')}</span>
-        ) : (
-          <span className="mndt-composer-note">{t('notADecision')}</span>
-        )}
+    <div className="mw-composer" data-testid="chat-composer">
+      <div className="mw-composer-inner">
+        <p className="mw-composer-mode" data-testid="channel-mode">
+          {channel.kind === 'solo' ? (
+            <>
+              <b>{t('laneMode')}</b>{' '}
+              {here.length === 0 ? t('laneNoAgent') : t('laneAgents')}
+            </>
+          ) : (
+            <>
+              <b># {channel.title || channel.name}</b>{' '}
+              {here.length === 0
+                ? t(people === 1 ? 'visibleOneNoAgent' : 'visibleManyNoAgent', { n: people })
+                : `${t('visiblePeopleAgents', {
+                  people: people === 1 ? t('onePerson') : t('nPeople', { n: people }),
+                  agents: here.length === 1 ? t('oneAgent') : t('nAgents', { n: here.length }),
+                })} ${here.length === 1 ? t('agentOnMention', { name: here[0]?.handle ?? '' }) : t('agentsOnMention')} ${t('cardByPerson')}`}
+            </>
+          )}
+        </p>
         {mentions}
-        <textarea
-          ref={box}
-          className="mndt-input mndt-composer-input"
-          aria-label={t('composer')}
-          placeholder={t('composerPlaceholder')}
-          rows={2}
-          value={text}
-          onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setActive(0) }}
-          onSelect={(event) => { setCaret(event.currentTarget.selectionStart) }}
-          onKeyDown={onKey}
-        />
-        {error === undefined ? undefined : <span role="alert" className="mndt-error">{error}</span>}
-        <div className="mndt-composer-actions">
-          <button type="button" className="mndt-button" data-tone="primary" disabled={!text.trim() || busy} onClick={() => { void send() }}>
-            {busy ? t('sending') : t('send')}
+        <div className="mw-composer-row">
+          <textarea
+            ref={box}
+            className="mw-composer-input"
+            aria-label={label}
+            placeholder={label}
+            rows={1}
+            value={text}
+            onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setActive(0) }}
+            onSelect={(event) => { setCaret(event.currentTarget.selectionStart) }}
+            onKeyDown={onKey}
+          />
+          <button type="button" className="mw-primary" disabled={!text.trim() || busy} onClick={() => { void send() }}>
+            {t('post')}
           </button>
         </div>
+        {error === undefined ? undefined : <p role="alert" className="mw-composer-error">{error}</p>}
       </div>
     </div>
   )

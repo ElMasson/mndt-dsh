@@ -236,7 +236,12 @@ describe('a question never becomes invisible', { timeout: 20_000 }, () => {
       turns: [{ id: 'trn_1', agentId: 'agt_2', status: 'done' as const, help }] }
     const channel = { id: 'chn_1', name: 'x', title: 'x', kind: 'team' as const, members: ['stephane@datanalysis.re'], agents: ['agt_2'], connectors: [], createdBy: 'stephane@datanalysis.re', createdAt: at }
     const chat = createMockChat({ you: 'stephane@datanalysis.re', agents: [...agents.values()], channels: [channel], messages: [asking] }, () => Date.parse(at))
-    render(<ChannelThread chat={chat} channel={channel} agents={[...agents.values()]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" canAnswer />)
+    render((
+      <ChannelThread
+        chat={chat} channel={channel} agents={[...agents.values()]} cards={[]}
+        canDecide onDecide={vi.fn()} t={chatFrench} canAnswer
+      />
+    ))
     expect((await screen.findByTestId('help-question')).textContent).toContain('HT ?')
   })
 })
@@ -286,7 +291,12 @@ describe('an agent\'s answer whose turn then failed', () => {
     const other = { ...answer, id: 'msg_b', author: { kind: 'agent' as const, agentId: 'agt_3' }, text: 'autre agent' }
     const seed = { you, agents: [...agents.values()], channels: [channel], messages: [asking, answer, other] }
     const chat = createMockChat(seed, () => Date.parse(at))
-    render(<ChannelThread chat={chat} channel={channel} agents={[...agents.values()]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" />)
+    render((
+      <ChannelThread
+        chat={chat} channel={channel} agents={[...agents.values()]} cards={[]}
+        canDecide onDecide={vi.fn()} t={chatFrench}
+      />
+    ))
     await waitFor(() => { expect(screen.getAllByTestId('chat-markdown')).toHaveLength(2) })
     const [mine, theirs] = screen.getAllByTestId('chat-markdown')
     expect(mine?.getAttribute('data-stale')).toBe('true')
@@ -306,7 +316,12 @@ describe('the question moved under its message, after a help with no advice', ()
     const question = { id: 'msg_q', channelId: 'chn_1', author: { kind: 'agent' as const, agentId: 'agt_2' }, text: 'Aucun avis n’a abouti.', mentions: [], replyTo: 'msg_h', createdAt: at, updatedAt: at }
     const seed = { you, agents: [...agents.values()], channels: [channel], messages: [asking, question] }
     const chat = createMockChat(seed, () => Date.parse(at))
-    render(<ChannelThread chat={chat} channel={channel} agents={[...agents.values()]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" canAnswer />)
+    render((
+      <ChannelThread
+        chat={chat} channel={channel} agents={[...agents.values()]} cards={[]}
+        canDecide onDecide={vi.fn()} t={chatFrench} canAnswer
+      />
+    ))
     const pending = await screen.findByTestId('pending-question')
     expect(pending.textContent?.match(/Le montant diffère du relevé/gu)).toHaveLength(1)
     expect(pending.textContent).not.toContain('avis non obtenu')
@@ -324,7 +339,12 @@ describe('review of #170', () => {
     const earlier = { id: 'msg_a1', channelId: 'chn_1', author: { kind: 'agent' as const, agentId: 'agt_2' }, text: 'premier', mentions: [], replyTo: 'msg_h', createdAt: at, updatedAt: at }
     const later = { ...earlier, id: 'msg_a2', text: 'je serai relancé', createdAt: '2026-11-23T08:01:00.000Z', updatedAt: '2026-11-23T08:01:00.000Z' }
     const seed = { you, agents: [...agents.values()], channels: [channel], messages: [asking, earlier, later] }
-    render(<ChannelThread chat={createMockChat(seed, () => Date.parse(at))} channel={channel} agents={[...agents.values()]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" />)
+    render((
+      <ChannelThread
+        chat={createMockChat(seed, () => Date.parse(at))} channel={channel} agents={[...agents.values()]} cards={[]}
+        canDecide onDecide={vi.fn()} t={chatFrench}
+      />
+    ))
     await waitFor(() => { expect(screen.getAllByTestId('chat-markdown')).toHaveLength(2) })
     const [first, second] = screen.getAllByTestId('chat-markdown')
     expect(first?.getAttribute('data-stale')).toBeNull()

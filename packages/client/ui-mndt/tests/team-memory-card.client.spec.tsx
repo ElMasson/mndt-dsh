@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatAgent, ChatChannel } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
-import { CardView, ChannelThread } from '../src/client/ChannelView.tsx'
+import { ChannelThread } from '../src/client/ChannelView.tsx'
 import type { ThreadCard } from '../src/client/ChannelView.tsx'
 import { memoryProposalOf, memoryScopeProposalOf } from '../src/client/memory.tsx'
 import { createMockChat } from '../src/client/mockChat.ts'
@@ -163,7 +163,7 @@ describe('a note an agent proposes to move', () => {
 })
 
 describe('a memory card being written (`writing`, #195)', () => {
-  it('approved, its note being written: said, and no button in either look', () => {
+  it('approved, its note being written: said, and no button', () => {
     draw(cardOf(company, { state: 'writing', canDecide: true, decidedBy: you, decidedAt: at }))
     const card = screen.getByTestId('chat-card')
     expect(card.getAttribute('data-state')).toBe('writing')
@@ -171,10 +171,6 @@ describe('a memory card being written (`writing`, #195)', () => {
     expect(screen.getByTestId('card-writing').textContent).toBe('Validée : la note s\'écrit dans la mémoire.')
     expect(card.textContent).not.toContain('Rejetée')
     expect(within(card).queryAllByRole('button')).toHaveLength(0)
-    cleanup()
-    render(<CardView card={cardOf(company, { state: 'writing' })} canDecide onDecide={vi.fn()} t={chatFrench} />)
-    expect(screen.getByTestId('card-writing')).toBeTruthy()
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
   })
 
   it('a state this page does not know: said, never a button, never « rejected »', () => {
@@ -185,10 +181,6 @@ describe('a memory card being written (`writing`, #195)', () => {
       expect(card.textContent).toContain('État inconnu')
       expect(card.textContent).not.toContain('Rejetée')
       expect(within(card).queryAllByRole('button')).toHaveLength(0)
-      cleanup()
-      render(<CardView card={cardOf(company, { state: odd })} canDecide onDecide={vi.fn()} t={chatFrench} />)
-      expect(screen.getByTestId('card-state-unknown')).toBeTruthy()
-      expect(screen.queryAllByRole('button')).toHaveLength(0)
     }
   })
 })
@@ -197,53 +189,59 @@ describe('a personal note\'s card born in a team channel', () => {
   const lane: ChatChannel = { ...channel, id: 'lane_1', name: 'lane', title: '', kind: 'solo' }
   const mine = { kind: 'fact', text: 'Je préfère le matin', scope: { kind: 'person', id: you } }
   const personal = cardOf(mine, { channelId: 'lane_1', canDecide: true })
-  const thread = async (where: ChatChannel, look?: 'mndt-web'): Promise<void> => {
+  const thread = async (where: ChatChannel): Promise<void> => {
     cleanup()
     const chat = createMockChat({ you, agents: [], channels: [channel, lane], messages: [] }, () => Date.parse(at))
     render((
-      <ChannelThread chat={chat} channel={where} agents={[]} cards={[personal]} canDecide onDecide={vi.fn()} t={chatFrench} look={look} />
+      <ChannelThread chat={chat} channel={where} agents={[]} cards={[personal]} canDecide onDecide={vi.fn()} t={chatFrench} />
     ))
     await screen.findByTestId('chat-thread')
   }
 
-  it('shows once, in the person\'s lane, in either look; never in the team channel', async () => {
-    for (const look of [undefined, 'mndt-web'] as const) {
-      await thread(lane, look)
-      await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(1) })
-      expect(within(screen.getByTestId('loose-cards')).getByTestId('chat-card')).toBeTruthy()
-      await thread(channel, look)
-      expect(screen.queryByTestId('chat-card')).toBeNull()
-      expect(screen.queryByTestId('loose-cards')).toBeNull()
-    }
+  it('shows once, in the person\'s lane; never in the team channel', async () => {
+    await thread(lane)
+    await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(1) })
+    expect(within(screen.getByTestId('loose-cards')).getByTestId('chat-card')).toBeTruthy()
+    await thread(channel)
+    expect(screen.queryByTestId('chat-card')).toBeNull()
+    expect(screen.queryByTestId('loose-cards')).toBeNull()
   })
 })
 
-describe('a memory card in the light view (C on #196)', () => {
-  const light = (card: ThreadCard): ReturnType<typeof vi.fn> => {
+describe('a memory card in the advanced page\'s thread (C on #196): the same card, its few props', () => {
+  // The advanced page passes no names, no connectors: the card still shows its sheet and says so.
+  const light = async (card: ThreadCard): Promise<ReturnType<typeof vi.fn>> => {
     cleanup()
     const onDecide = vi.fn(async () => undefined)
-    render(<CardView card={card} canDecide onDecide={onDecide} channel={channel} agents={new Map([[agent.id, agent]])} t={chatFrench} />)
+    const chat = createMockChat({ you, agents: [agent], channels: [channel], messages: [] }, () => Date.parse(at))
+    render((
+      <ChannelThread
+        chat={chat} channel={channel} agents={[agent]} cards={[{ ...card, channelId: channel.id }]}
+        canDecide onDecide={onDecide} t={chatFrench}
+      />
+    ))
+    await screen.findByTestId('chat-card')
     return onDecide
   }
 
-  it('the whole sheet, and « Approuver » says it shows it: never a 409 on each click', async () => {
-    const onDecide = light(cardOf(company))
+  it('the whole sheet, and « Valider » says it shows it: never a 409 on each click', async () => {
+    const onDecide = await light(cardOf(company))
     expect(screen.getByTestId('memory-proposal').textContent).toContain('Orange paie à 60 jours.')
-    fireEvent.click(screen.getByRole('button', { name: 'Approuver' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Valider' }))
     await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_1', 'approved', undefined, { showsProposal: true }) })
     const move = { noteId: 'mem_1', scope: { kind: 'agent', id: 'agt_1' } }
-    const moved = light({ ...cardOf(undefined), kind: 'propose_memory_scope', memoryScopeProposal: move } as unknown as ThreadCard)
+    const moved = await light({ ...cardOf(undefined), kind: 'propose_memory_scope', memoryScopeProposal: move } as unknown as ThreadCard)
     expect(screen.getByTestId('memory-scope-proposal').textContent).toContain('Vers : @analyste')
-    fireEvent.click(screen.getByRole('button', { name: 'Approuver' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Valider' }))
     await waitFor(() => { expect(moved).toHaveBeenCalledWith('apr_1', 'approved', undefined, { showsProposal: true }) })
   })
 
-  it('unreadable: no « Approuver »; refused by the core: greyed, with why, the names hidden', () => {
-    light(cardOf({ kind: 'rumour', text: 'x', scope: { kind: 'person', id: you } }))
+  it('unreadable: no « Valider »; refused by the core: greyed, with why, the names hidden', async () => {
+    await light(cardOf({ kind: 'rumour', text: 'x', scope: { kind: 'person', id: you } }))
     expect(screen.getByTestId('memory-unreadable')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Approuver' })).toBeNull()
-    light(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
-    expect((screen.getByRole('button', { name: 'Approuver' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(validate()).toBeNull()
+    await light(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
+    expect(validate()?.disabled).toBe(true)
     expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
     expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
   })

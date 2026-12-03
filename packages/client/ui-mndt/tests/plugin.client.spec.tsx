@@ -94,6 +94,8 @@ describe('client plugin wiring', () => {
     expect(b.registrations.map(entry => entry.component)).toBeTruthy()
     expect((b.registrations[1]?.options.label as () => string)()).toBe('title')
     expect(document.querySelector('#mndt-workbench-styles')).toBeTruthy()
+    // The advanced page draws the team's thread: its rules come with the page's own.
+    expect(document.querySelector('#mndt-workbench-styles')?.textContent).toContain('.mw-feed-item')
     for (const dispose of b.disposers) dispose()
     expect(document.querySelector('#mndt-workbench-styles')).toBeNull()
   })
