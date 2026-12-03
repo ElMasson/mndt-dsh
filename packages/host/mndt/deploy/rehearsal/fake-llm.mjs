@@ -210,10 +210,9 @@ createServer((req, res) => {
       if (before !== undefined) while (common < before.length && common < first.length && before[common] === first[common]) common += 1
       previousFirst.set(key, first)
       const preamble = createHash('sha256').update(first.slice(0, 300)).digest('hex').slice(0, 12)
-      // The stable block ends where what changes with each message starts: the team's
-      // memory (memory PR 2) when the turn read some, else the channel's history.
-      const memoryAt = first.indexOf('\nMémoire de l’équipe')
-      const staticEnd = memoryAt >= 0 ? memoryAt : first.indexOf('Messages récents du canal #')
+      // The stable block ends at the channel's history; the team's memory (memory PR 2)
+      // comes last, after the message, so it never cuts the prefix the history shares.
+      const staticEnd = first.indexOf('Messages récents du canal #')
       // Whether the static block is the same as that agent's previous one (a
       // context or a skill changed between two turns changes it, rightly).
       const staticPrint = staticEnd < 0 ? undefined : createHmac('sha256', STATIC_KEY).update(first.slice(0, staticEnd)).digest('hex')

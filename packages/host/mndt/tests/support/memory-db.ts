@@ -16,31 +16,39 @@ const deploy = join(import.meta.dirname, '..', '..', 'deploy')
 /** The image create-tenant.sh renders, read from it: one digest, never two. */
 export const MEMORY_IMAGE = (/^memory_image=(\S+)$/m.exec(readFileSync(join(deploy, 'create-tenant.sh'), 'utf8')) ?? [])[1] ?? ''
 
+/** The Docker of this machine could not be asked: an error, never a skip (C on #191). */
+export class DockerUnanswered extends Error {
+  /** @param why - what did not answer. */
+  constructor(why: string) {
+    super(`${why}: the memory base's tests cannot run, and are NOT skipped (no Docker at all, or MNDT_SKIP_DOCKER_TESTS=1, alone skip them)`)
+    this.name = 'DockerUnanswered'
+  }
+}
+
 /**
- * @returns why the tests needing a base cannot run here, or undefined when they can.
- * Skipped only where there is no Docker at all (the CI): said, never counted as
- * passed. A Docker that is there but slow to answer (a build loading the daemon) is
- * waited for, then the tests run, and fail loudly if it still does not answer: a
- * skip under load would read as green (02/12, the full suite under a rehearsal).
+ * @param env - the environment (a test passes a fake docker's PATH). @param attempts - how many times the daemon is asked.
+ * @param pauseSeconds - between two.
+ * @returns why the tests needing a base are skipped (no Docker at all, or MNDT_SKIP_DOCKER_TESTS=1: said, never
+ * counted as passed), or undefined when they run.
+ * @throws DockerUnanswered when Docker is there but its daemon or the image does not answer: the tests fail
+ * loudly, never skip (a skip under load read as green, 02/12; C on #191).
  */
-export function memoryBaseUnavailable(): string | undefined {
-  const probe = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', timeout: 10_000 })
-  if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+export function memoryBaseUnavailable(env: NodeJS.ProcessEnv = process.env, attempts = 30, pauseSeconds = 1): string | undefined {
+  if (env.MNDT_SKIP_DOCKER_TESTS === '1') {
+    return 'MNDT_SKIP_DOCKER_TESTS=1: the memory base\'s tests are SKIPPED, not passed (run them locally, or in the rehearsal: memory-isolation)'
+  }
+  const ask = (args: string[]) => spawnSync('docker', args, { encoding: 'utf8', timeout: 10_000, env })
+  const first = ask(['version', '--format', '{{.Server.Version}}'])
+  if ((first.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
     return 'no Docker on this machine: the memory base\'s tests are SKIPPED, not passed (run them locally, or in the rehearsal: memory-isolation)'
   }
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const answer = attempt === 0 ? probe : spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', timeout: 10_000 })
-    if (answer.status === 0) break
-    spawnSync('sleep', ['1'])
+  let answered = first.status === 0
+  for (let attempt = 1; !answered && attempt < attempts; attempt += 1) {
+    spawnSync('sleep', [String(pauseSeconds)])
+    answered = ask(['version', '--format', '{{.Server.Version}}']).status === 0
   }
-  // Absent for good, not for a moment: asked three times.
-  const present = [0, 1, 2].some((attempt) => {
-    if (attempt > 0) spawnSync('sleep', ['2'])
-    return spawnSync('docker', ['image', 'inspect', MEMORY_IMAGE], { stdio: 'ignore', timeout: 30_000 }).status === 0
-  })
-  if (!present) {
-    return `the image ${MEMORY_IMAGE} is not on this machine (docker pull it): the memory base's tests are SKIPPED, not passed`
-  }
+  if (!answered) throw new DockerUnanswered(`the Docker daemon did not answer after ${attempts} tries`)
+  if (ask(['image', 'inspect', MEMORY_IMAGE]).status !== 0) throw new DockerUnanswered(`the image ${MEMORY_IMAGE} is not on this machine (docker pull it)`)
   return undefined
 }
 
@@ -95,7 +103,8 @@ export async function startMemoryBase(): Promise<TestMemoryBase> {
         await (await connect('mndt_app')).end()
         break
       } catch (error) {
-        if (attempt >= 60) throw error
+        // Up to 100 s: several bases starting at once under the full suite's load (the hooks get 120 s).
+        if (attempt >= 200) throw error
         await new Promise(resolve => setTimeout(resolve, 500))
       }
     }
