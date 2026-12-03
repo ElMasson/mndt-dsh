@@ -6,6 +6,9 @@
 # row (FORCE ROW LEVEL SECURITY): this container reads its password, as memory-db
 # does, and nothing else. --once: one backup now, then exit (the rollback, §13.11).
 set -eu
+# Every row of the base, erased notes included until the rotation: personal data (RGPD).
+# Read by no one but this uid (999): the folder 0700, each dump 0600.
+umask 077
 dir=${MNDT_MEMORY_BACKUP_DIR:-/backups}
 days=${MNDT_MEMORY_BACKUP_DAYS:-7}
 case $days in ''|*[!0-9]*) days=7 ;; esac

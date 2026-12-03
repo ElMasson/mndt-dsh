@@ -215,7 +215,7 @@ memory_secrets() { # <create-tenant.sh>
   docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
   # The backups' folder too: memory-backup writes it as 999.
   local backups=$root/data/mndt/datanalysis/memory-backups
-  [ -d "$backups" ] && docker run --rm -v "$backups:/b" --entrypoint chown "$memory_image" 999:999 /b >/dev/null
+  [ -d "$backups" ] && docker run --rm -v "$backups:/b" --entrypoint sh "$memory_image" -c 'chown 999:999 /b && chmod 700 /b' >/dev/null
   return 0
 }
 memory_secrets "$deploy/create-tenant.sh" || die memory-secrets "the memory's passwords could not be given to the base's uid"
@@ -475,6 +475,15 @@ if [ -n "$first" ] && [ "${tables:-0}" -ge 4 ] && [[ $once == *"rotated out /bac
   echo "OK  memory-backup  first dump ${first##*/} at start ($tables tables of the memory); --once wrote another and rotated out the one older than the days kept"
 else
   echo "KO  memory-backup  first « ${first:-none} », $tables table(s); --once « $once »; left « $left »"
+fi
+
+# The backups hold every row, erased notes included until the rotation: personal data.
+# The folder 0700 and each dump 0600, uid 999: read by no one else.
+modes=$(docker exec $project-memory-backup sh -c 'stat -c "%a %u" /backups; for f in /backups/mndt-*.dump; do stat -c "%a %u" "$f"; done' 2>/dev/null | sort -u | tr '\n' ';')
+if [ "$modes" = "600 999;700 999;" ]; then
+  echo "OK  memory-backup-modes  the folder 700 and every dump 600, uid 999"
+else
+  echo "KO  memory-backup-modes  modes « $modes » (expected: the folder 700 999, the dumps 600 999)"
 fi
 
 # The memory base holds the scopes itself (memory phase 1): run in the workbench,

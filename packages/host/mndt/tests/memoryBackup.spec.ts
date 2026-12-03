@@ -5,7 +5,7 @@
  * memory-backup runs the real one against the tenant's base.
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -42,6 +42,12 @@ describe('the memory\'s backups', () => {
     expect(run.stdout).toContain('rotated out')
     expect(files.filter(name => name !== 'mndt-recent.dump')).toEqual([expect.stringMatching(/^mndt-\d{4}-\d\d-\d\dT\d{6}Z\.dump$/)])
     expect(files).toContain('mndt-recent.dump')
+  })
+
+  it('a dump is read by its owner alone (0600): every row is in it, erased notes too until the rotation', () => {
+    const { files, backups } = once('7')
+    const dump = files.find(name => /^mndt-\d{4}/.test(name)) ?? ''
+    expect(statSync(join(backups, dump)).mode & 0o777).toBe(0o600)
   })
 
   it('the days: 1 to 30, else 7 (a value out of bounds never keeps a backup longer)', () => {

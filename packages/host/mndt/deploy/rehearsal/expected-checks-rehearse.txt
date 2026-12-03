@@ -79,6 +79,7 @@ no-thought-served
 role-routes
 memory-ready
 memory-backup
+memory-backup-modes
 memory-isolation
 scan-witness
 scheduler-fires
