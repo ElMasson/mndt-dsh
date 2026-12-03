@@ -1097,6 +1097,40 @@ export class WorkbenchService {
    * @returns the approved card and the agent.
    */
   /**
+   * Put a memory card back to pending, when the note its approval was to write
+   * could not be written (the base refused it, or did not answer): never an approved
+   * card without its note. Only the card its actor approved a moment ago.
+   * @param id - the card. @param actor - who approved it.
+   * @returns the card, pending again.
+   */
+  reopenApproval(id: string, actor: string): Promise<Approval> {
+    return this.#write((state) => {
+      const approval = state.approvals.find(candidate => candidate.id === id)
+      if (approval === undefined || approval.state !== 'approved' || approval.decidedBy !== actor.trim() || approval.noteId !== undefined) {
+        throw new Refusal(`approval ${id} cannot be reopened`)
+      }
+      const { decidedBy: _by, decidedAt: _at, ...rest } = approval
+      const next: Approval = { ...rest, state: 'pending' }
+      return {
+        state: { ...state, approvals: state.approvals.map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at: this.#at(), actor: actor.trim(), action: 'approval.reopened', subject: id },
+        value: next,
+      }
+    })
+  }
+
+  /** @param id - a memory card, approved. @param noteId - the note its approval wrote. @returns the card, with it. */
+  noteApproval(id: string, noteId: string): Promise<Approval> {
+    return this.#write((state) => {
+      const approval = state.approvals.find(candidate => candidate.id === id)
+      if (approval === undefined) throw new Refusal(`no approval ${id}`)
+      const next: Approval = { ...approval, noteId }
+      const approvals = state.approvals.map(candidate => (candidate.id === id ? next : candidate))
+      return { state: { ...state, approvals }, event: [], value: next }
+    })
+  }
+
+  /**
    * Approve a propose_schedule card: the task it carries is created, active,
    * exactly as proposed. Its agent must still be active and in its destination.
    * @param id - the card.

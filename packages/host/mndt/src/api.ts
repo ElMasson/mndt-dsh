@@ -1510,32 +1510,45 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (!right.canApprove) {
               return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
             }
-            try {
-              if (card.memoryProposal !== undefined) {
-                const proposal = card.memoryProposal
-                await available.base.write(writerFor(reader, role, proposal.scope), {
-                  id: newNoteId(), scope: proposal.scope, ...(proposal.audience === undefined ? {} : { audience: proposal.audience }),
-                  kind: proposal.kind, text: proposal.text, createdBy: identity,
-                  ...(proposal.source === undefined ? {} : { source: proposal.source }),
-                })
-              } else if (card.memoryScopeProposal !== undefined) {
-                const move = card.memoryScopeProposal
-                const moved = await available.base.replace(writerFor(reader, role, move.scope), move.noteId,
-                  { id: newNoteId(), scope: move.scope, ...(move.audience === undefined ? {} : { audience: move.audience }) })
-                if (moved === undefined) return respond(404, { error: 'note introuvable', code: 'not-found' })
-              }
-            } catch (error) {
-              return memoryRefusal(error, 'a memory card')
-            }
           }
           const readable = (state: WorkbenchState, approval: Approval): boolean =>
             canReadApproval(readerIn(state, table, identity), approval)
+          // The card's transition first, inside the state's own write (a card no longer pending is refused):
+          // two approvals at once make one decision, then one note (C on #195).
+          let decided: Approval
           try {
-            return respond(200, { approval: await service.decideApproval(id, identity, input.decision, typeof input.reason === 'string' ? input.reason : undefined, readable) })
+            decided = await service.decideApproval(id, identity, input.decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
           } catch (error) {
             if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
+            if (isRefusal(error) && /already/.test((error as Error).message)) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
             throw error
           }
+          if (input.decision === 'rejected') return respond(200, { approval: decided })
+          // Then the note, its id the card's: a second write of it is refused by the base (23505), never a second note.
+          const noteId = `mem_${id}`.slice(0, 64)
+          try {
+            if (card.memoryProposal !== undefined) {
+              const proposal = card.memoryProposal
+              await available.base.write(writerFor(reader, role, proposal.scope), {
+                id: noteId, scope: proposal.scope, ...(proposal.audience === undefined ? {} : { audience: proposal.audience }),
+                kind: proposal.kind, text: proposal.text, createdBy: identity,
+                ...(proposal.source === undefined ? {} : { source: proposal.source }),
+              })
+            } else if (card.memoryScopeProposal !== undefined) {
+              const move = card.memoryScopeProposal
+              const moved = await available.base.replace(writerFor(reader, role, move.scope), move.noteId,
+                { id: noteId, scope: move.scope, ...(move.audience === undefined ? {} : { audience: move.audience }) })
+              if (moved === undefined) {
+                await service.reopenApproval(id, identity)
+                return respond(404, { error: 'note introuvable', code: 'not-found' })
+              }
+            }
+          } catch (error) {
+            // Never an approved card without its note: back to pending, said.
+            await service.reopenApproval(id, identity).catch(() => undefined)
+            return memoryRefusal(error, 'a memory card')
+          }
+          return respond(200, { approval: await service.noteApproval(id, noteId) })
         }
         const denied = await authorise(identity, 'rights.write')
         if (denied !== undefined) return denied

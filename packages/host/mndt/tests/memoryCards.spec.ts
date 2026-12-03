@@ -124,6 +124,22 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect((await texts('operator')).filter(note => note.text === 'Je préfère les relances le lundi.')).toHaveLength(1)
   })
 
+  it('two approvals at once: one decision, one note (the card\'s transition first, the note\'s id the card\'s)', async () => {
+    const card = (await propose({ kind: 'fact', text: 'Une seule fois.', scope: 'person' })).body.approval as Card
+    const both = await Promise.all([1, 2].map(() => call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)))
+    expect(both.map(answer => answer.status).sort()).toEqual([200, 409])
+    expect((await texts('operator')).filter(note => note.text === 'Une seule fois.')).toHaveLength(1)
+    expect((await memory.ready()?.note({ actor: operator }, `mem_${card.id}`))?.text).toBe('Une seule fois.')
+  })
+
+  it('a note the base refuses: the card goes back to pending, never approved without its note', async () => {
+    // Its id taken already (by the previous test's card, under the derived id): the base refuses a second note.
+    const card = (await propose({ kind: 'fact', text: 'Refusée par la base.', scope: 'person' })).body.approval as Card
+    await memory.ready()?.write({ actor: operator }, { id: `mem_${card.id}`, scope: { kind: 'person', id: operator }, kind: 'fact', text: 'déjà là', createdBy: operator })
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(400)
+    expect(((await call('GET', '/approvals', 'operator')).body.approvals as Card[]).find(one => one.id === card.id)).toMatchObject({ canApprove: true })
+  })
+
   it('a card rejected by a decider, or by whoever could approve it; never by someone it is not for', async () => {
     const one = (await propose({ kind: 'fact', text: 'À oublier.', scope: 'person' })).body.approval as Card
     expect((await call('POST', `/approvals/${one.id}/decide`, 'viewer', { decision: 'rejected', reason: 'pas utile' })).status).toBe(403)
