@@ -1454,6 +1454,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             throw error
           }
         }
+        // A personal note's card: in its person's lane, never in a team channel where others would read its text.
+        const personalLane = memoryProposal?.scope.kind === 'person' ? (await service.laneOf(memoryProposal.scope.id)).id : undefined
         const asked = service.requestApproval({
           kind,
           title: typeof input.title === 'string' && input.title.trim() !== ''
@@ -1463,8 +1465,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           payload: typeof input.payload === 'object' && input.payload !== null ? input.payload : {},
           requestedBy: identity,
           ...(typeof input.missionId === 'string' ? { missionId: input.missionId } : {}),
-          // The turn's agent, from the running turn itself: never what a request says.
-          ...(thread === undefined ? {} : { channelId: thread.channelId, messageId: thread.messageId, requestedByAgent: thread.agent }),
+          // The turn's agent, from the running turn itself: never what a request says. A card for someone's
+          // personal note goes to their lane alone, never in the channel's thread (C on #195).
+          ...(thread === undefined ? {} : personalLane !== undefined
+            ? { channelId: personalLane, requestedByAgent: thread.agent }
+            : { channelId: thread.channelId, messageId: thread.messageId, requestedByAgent: thread.agent }),
           ...(proposal === undefined ? {} : { proposal }),
           ...(contextProposal === undefined ? {} : { contextProposal }),
           ...(scheduleProposal === undefined ? {} : { scheduleProposal }),

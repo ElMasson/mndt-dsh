@@ -89,11 +89,15 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect((await propose({ kind: 'fact', text: '', scope: 'group' })).status).toBe(400)
   })
 
-  it('a personal note: the person approves it, in their name; another may not, and is told why; the screen must show it', async () => {
-    const card = (await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })).body.approval as Card
-    expect(await cardOf('viewer', card.id)).toMatchObject({ canApprove: false, canDecide: false, refusedBecause: 'person-only' })
+  it('a personal note: its card goes to the person\'s lane alone (never the channel, never a decider from outside); they approve it, in their name', async () => {
+    const card = (await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })).body.approval as Card & { channelId?: string; messageId?: string }
+    const lane = await service.laneOf(operator)
+    expect([card.channelId, card.messageId]).toEqual([lane.id, undefined])
+    // The channel's other member and the owner do not read it: its text is personal.
+    expect(await cardOf('viewer', card.id)).toBeUndefined()
+    expect(await cardOf('owner', card.id)).toBeUndefined()
     expect(await cardOf('operator', card.id)).toMatchObject({ canApprove: true, canDecide: true })
-    expect((await call('POST', `/approvals/${card.id}/decide`, 'viewer', { decision: 'approved' }, SHOWS)).status).toBe(403)
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'viewer', { decision: 'approved' }, SHOWS)).status).toBe(404)
     expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' })).body).toMatchObject({ code: 'shows-proposal-required' })
     expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
     expect((await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ createdBy: operator, scope: { kind: 'person' } })
@@ -140,10 +144,14 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect(((await call('GET', '/approvals', 'operator')).body.approvals as Card[]).find(one => one.id === card.id)).toMatchObject({ canApprove: true })
   })
 
-  it('a card rejected by a decider, or by whoever could approve it; never by someone it is not for', async () => {
+  it('a personal card rejected by its person alone (nobody else reads it); a channel\'s card by a decider too', async () => {
     const one = (await propose({ kind: 'fact', text: 'À oublier.', scope: 'person' })).body.approval as Card
-    expect((await call('POST', `/approvals/${one.id}/decide`, 'viewer', { decision: 'rejected', reason: 'pas utile' })).status).toBe(403)
-    expect((await call('POST', `/approvals/${one.id}/decide`, 'owner', { decision: 'rejected', reason: 'pas utile' })).body).toMatchObject({ approval: { state: 'rejected' } })
+    expect((await call('POST', `/approvals/${one.id}/decide`, 'viewer', { decision: 'rejected', reason: 'pas utile' })).status).toBe(404)
+    expect((await call('POST', `/approvals/${one.id}/decide`, 'owner', { decision: 'rejected', reason: 'pas utile' })).status).toBe(404)
+    expect((await call('POST', `/approvals/${one.id}/decide`, 'operator', { decision: 'rejected', reason: 'pas utile' })).body).toMatchObject({ approval: { state: 'rejected' } })
     expect((await texts('operator')).map(note => note.text)).not.toContain('À oublier.')
+    const group = (await propose({ kind: 'fact', text: 'Du canal, à oublier.', scope: 'group' })).body.approval as Card
+    expect((await call('POST', `/approvals/${group.id}/decide`, 'owner', { decision: 'rejected', reason: 'pas utile' })).body).toMatchObject({ approval: { state: 'rejected' } })
   })
+
 })
