@@ -97,7 +97,10 @@ if (qwen !== undefined && channel !== undefined) {
 // same harness judges every version (three tools before #82, four after). And
 // that list must stay within the card tools this harness knows: a catalog that
 // opened another tool fails, rather than being taken as the expectation.
-const KNOWN_CARD_TOOLS = ['ask_peers', 'list_pending_approvals', 'propose_agent', 'propose_context', 'propose_schedule', 'read_approval', 'request_approval']
+// The memory's cards (#195) are offered only where the space has a base: every
+// rehearsal of the tenth jump and after deploys one (memory-ready says it).
+const KNOWN_CARD_TOOLS = ['ask_peers', 'list_pending_approvals', 'propose_agent', 'propose_context', 'propose_memory', 'propose_memory_scope',
+  'propose_schedule', 'read_approval', 'request_approval']
 const catalogPath = process.env.MNDT_REHEARSAL_CATALOG
 let deployedAllow = []
 try { deployedAllow = JSON.parse(readFileSync(catalogPath ?? '', 'utf8')).approvals?.allow ?? [] } catch { deployedAllow = [] }
@@ -543,6 +546,9 @@ if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
   ].map(answer => answer.status)
   const inRoom = await turnIn(room?.id, '@assistant memprobe la facture')
   const lane = ((await api('GET', '/channels')).body.channels ?? []).find(candidate => candidate.kind === 'solo' && candidate.members?.includes(OWNER))
+  // A lane is born without agents (laneOf): @assistant is added before it is mentioned, as
+  // lane-card-rises adds @qwen; without it the mention starts no turn.
+  const laneAdded = lane === undefined ? undefined : (await api('POST', `/channels/${lane.id}/agents`, { add: [assistant.id] })).status
   const inLane = await turnIn(lane?.id, '@assistant memprobe la facture')
   const seen = (where) => (logs('fakellm').match(new RegExp(`^fake-llm memprobe @assistant #${where}: (.*)$`, 'gm')) ?? []).map(line => line.split(': ')[1]).at(-1) ?? ''
   const roomSeen = seen(room?.name)
@@ -551,8 +557,9 @@ if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
     && inRoom.memoryRead?.byScope?.person === undefined && (inRoom.memoryRead?.byScope?.group ?? 0) >= 1 && (inRoom.memoryRead?.byScope?.company ?? 0) >= 1
     && (inLane.memoryRead?.byScope?.person ?? 0) >= 1
     && !roomSeen.includes('MEMPROBE_PERSONAL') && roomSeen.includes('MEMPROBE_CHANNEL') && laneSeen.includes('MEMPROBE_PERSONAL'),
-  `notes written ${wrote.join(' ')}; team channel #${room?.name}: read ${JSON.stringify(inRoom?.memoryRead)}, prompt carries « ${roomSeen} »; `
-    + `the owner's lane #${lane?.name}: read ${JSON.stringify(inLane?.memoryRead)}, prompt carries « ${laneSeen} »`)
+  `notes written ${wrote.join(' ')}; team channel #${room?.name}: turn ${inRoom?.status ?? 'none'} « ${inRoom?.reason ?? '-'} », read ${JSON.stringify(inRoom?.memoryRead)}, `
+    + `prompt carries « ${roomSeen} »; the owner's lane #${lane?.name ?? 'none'} (@assistant added ${laneAdded ?? '-'}): turn ${inLane?.status ?? 'none'} `
+    + `« ${inLane?.reason ?? '-'} », read ${JSON.stringify(inLane?.memoryRead)}, prompt carries « ${laneSeen} »`)
 }
 await browser.close()
 await sleep(2000)
