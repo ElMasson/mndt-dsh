@@ -76,4 +76,13 @@ describe('a member\'s domains', () => {
     expect(await readCatalog(s.catalog)).toEqual([])
     expect((await membersDomains(s.grants)).get(lea)).toEqual({ domains: [], version: 2 })
   })
+
+  it('a removed domain is never made again under its name: it would reopen the notes it gated', async () => {
+    const s = space()
+    await addDomain(s.catalog, { id: 'finance' })
+    await removeDomain(s.catalog, s.grants, 'finance')
+    expect(await code(addDomain(s.catalog, { id: 'finance' }))).toBe('removed')
+    expect(await readCatalog(s.catalog)).toEqual([])
+    expect((await addDomain(s.catalog, { id: 'finances' })).map(domain => domain.id)).toEqual(['finances'])
+  })
 })

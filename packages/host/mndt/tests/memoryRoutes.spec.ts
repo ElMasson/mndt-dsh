@@ -196,15 +196,17 @@ describe.skipIf(unavailable !== undefined)('the domains (memory PR 3): the catal
     const dir = mkdtempSync(join(tmpdir(), 'mndt-memdomains-'))
     writeFileSync(join(dir, 'app'), db.appPassword)
     files = { catalog: join(dir, 'domains.json'), grants: join(dir, 'grants.json') }
-    writeFileSync(files.grants, JSON.stringify({ grants: [{ subject: owner, role: 'owner', domains: [], domainsVersion: 0 }, { subject: viewer, role: 'viewer' }] }))
+    writeFileSync(files.grants, JSON.stringify({ grants: [
+      { subject: owner, role: 'owner', domains: [], domainsVersion: 0 }, { subject: viewer, role: 'viewer' }, { subject: 'adm@datanalysis.re', role: 'admin' },
+    ] }))
     memory = TeamMemory.fromEnv({ MNDT_MEMORY_HOST: db.host, DSH_MNDT_ORG_SLUG: 'datanalysis', MNDT_MEMORY_APP_FILE: join(dir, 'app') }, () => undefined) as TeamMemory
     const service = new WorkbenchService({ store: new MemoryStore() })
     expect(await memory.start(async () => [], () => undefined, quick)).toEqual({ ok: true })
     api = createMndtApi({
       service, memory, domainsFiles: files,
       runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
-      identity: { tokens: { 'tok-owner': { user: owner }, 'tok-viewer': { user: viewer } } },
-      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }] }) },
+      identity: { tokens: { 'tok-owner': { user: owner }, 'tok-viewer': { user: viewer }, 'tok-admin': { user: 'adm@datanalysis.re' } } },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }, { subject: 'adm@datanalysis.re', role: 'admin' }] }) },
     })
   }, 120_000)
   afterAll(async () => {
@@ -212,7 +214,7 @@ describe.skipIf(unavailable !== undefined)('the domains (memory PR 3): the catal
     await memory?.ready()?.close()
     db?.stop()
   })
-  const call = async (who: 'owner' | 'viewer', method: string, path: string, body?: unknown) =>
+  const call = async (who: 'owner' | 'viewer' | 'admin', method: string, path: string, body?: unknown) =>
     api({ method, path, ...as(who), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
   const texts = async (who: 'owner' | 'viewer') => (((await call(who, 'GET', '/memory')).body as { notes: Note[] }).notes ?? []).map(note => note.text)
 
@@ -227,7 +229,7 @@ describe.skipIf(unavailable !== undefined)('the domains (memory PR 3): the catal
     })
     expect(await texts('viewer')).not.toContain('La trésorerie tient trois mois.')
     const members = ((await call('owner', 'GET', '/members')).body as { members: { subject: string; domains: string[]; domainsVersion: number }[] }).members
-    expect(members.map(line => [line.subject, line.domains, line.domainsVersion])).toEqual([[owner, ['finance'], 1], [viewer, [], 0]])
+    expect(members.map(line => [line.subject, line.domains, line.domainsVersion])).toEqual([[owner, ['finance'], 1], [viewer, [], 0], ['adm@datanalysis.re', [], 0]])
     expect((await call('owner', 'POST', `/members/${viewer}/domains`, { domains: ['finance'], version: 0 })).body).toEqual({ domains: ['finance'], domainsVersion: 1 })
     expect(await texts('viewer')).toContain('La trésorerie tient trois mois.')
     // A change on the version read before: refused, said.
@@ -237,6 +239,13 @@ describe.skipIf(unavailable !== undefined)('the domains (memory PR 3): the catal
     expect(catalog.domains).toEqual([{ id: 'finance', label: 'Finance', members: [owner, viewer] }])
     expect(catalog.suggestions.map(domain => domain.id)).not.toContain('finance')
     expect((await call('owner', 'GET', '/domains/finance/impact')).body).toEqual({ notes: 1 })
+    // At the reader's own level: a note kept for the owners counts for an owner, never for an admin.
+    await board?.write({ actor: owner, role: 'owner', domains: ['finance'] }, {
+      id: 'mem_fin_owners', scope: { kind: 'company', id: 'datanalysis' }, audience: { minRole: 'owner', domains: ['finance'] }, kind: 'fact', text: 'Entre owners.', createdBy: owner,
+    })
+    expect([(await call('owner', 'GET', '/domains/finance/impact')).body, (await call('admin', 'GET', '/domains/finance/impact')).body]).toEqual([{ notes: 2 }, { notes: 1 }])
+    // A malformed member: 400, never 503.
+    expect((await call('owner', 'POST', '/members/%E0%A4%A/domains', { domains: [], version: 0 })).status).toBe(400)
     expect((await call('owner', 'DELETE', '/domains/finance')).body).toEqual({ removed: 'finance' })
     expect(await texts('viewer')).not.toContain('La trésorerie tient trois mois.')
   })

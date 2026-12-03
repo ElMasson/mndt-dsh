@@ -33,11 +33,12 @@ export const DOMAINS_SENTENCES: Readonly<Record<DomainsRefusal['code'], string>>
   'unknown-member': 'cette personne n’a pas de rôle dans l’équipe',
   'unknown-domain': 'un de ces domaines n’existe pas dans l’espace',
   'domains-changed': 'ses domaines ont changé depuis votre lecture : relisez-les',
+  removed: 'ce domaine a été supprimé : son nom ne se reprend pas, pour ne pas rouvrir ses anciennes notes',
 }
 
 /** Why a change of domains did not apply. */
 export class DomainsRefusal extends Error {
-  readonly code: 'unreadable' | 'invalid' | 'unknown-member' | 'unknown-domain' | 'domains-changed'
+  readonly code: 'unreadable' | 'invalid' | 'unknown-member' | 'unknown-domain' | 'domains-changed' | 'removed'
   /** @param code - its code. @param message - the host's sentence. */
   constructor(code: DomainsRefusal['code'], message: string) {
     super(message)
@@ -83,6 +84,12 @@ function inLine<T>(work: () => Promise<T>): Promise<T> {
   return run
 }
 
+/** @param path - domains.json. @returns the ids of the domains removed (their tombstones): never taken again. */
+async function readRemoved(path: string): Promise<string[]> {
+  const read = await readJson(path) as { removed?: unknown } | undefined
+  return Array.isArray(read?.removed) ? read.removed.filter((id): id is string => typeof id === 'string' && DOMAIN_ID.test(id)) : []
+}
+
 /** @param path - domains.json. @returns the catalog, empty when the file is absent; invalid entries left out. */
 export async function readCatalog(path: string): Promise<Domain[]> {
   const read = await readJson(path) as { domains?: unknown } | undefined
@@ -104,9 +111,12 @@ export function addDomain(path: string, domain: { readonly id: unknown; readonly
     }
     const catalog = await readCatalog(path)
     if (catalog.some(known => known.id === domain.id)) return catalog
+    // A removed domain's name is never taken again: it would reopen the notes it gated (C on #195).
+    const removed = await readRemoved(path)
+    if (removed.includes(domain.id)) throw new DomainsRefusal('removed', 'removed')
     const label = typeof domain.label === 'string' && domain.label.trim() !== '' ? domain.label.trim().slice(0, 60) : domain.id
     const next = [...catalog, { id: domain.id, label }]
-    await replaceJson(path, { domains: next })
+    await replaceJson(path, { domains: next, removed })
     return next
   })
 }
@@ -126,7 +136,9 @@ export function removeDomain(catalogPath: string, grantsPath: string, id: string
       return { ...row, domains: row.domains.filter(domain => domain !== id), domainsVersion: versionOf(row) + 1 }
     })
     await replaceJson(grantsPath, { ...table, grants: rows })
-    await replaceJson(catalogPath, { domains: catalog.filter(known => known.id !== id) })
+    // Its tombstone stays: the name is never taken again.
+    const removed = [...new Set([...(await readRemoved(catalogPath)), id])].sort()
+    await replaceJson(catalogPath, { domains: catalog.filter(known => known.id !== id), removed })
     return true
   })
 }

@@ -326,7 +326,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
   /** @param error - what a change of domains answered. @returns its status and the host's sentence. */
   const domainsRefusal = (error: unknown): MndtApiResponse => {
     if (!(error instanceof DomainsRefusal)) throw error
-    const status = error.code === 'domains-changed' ? 409 : error.code === 'unknown-member' ? 404 : error.code === 'unreadable' ? 503 : 400
+    const status = error.code === 'domains-changed' || error.code === 'removed' ? 409 : error.code === 'unknown-member' ? 404 : error.code === 'unreadable' ? 503 : 400
     return respond(status, { error: DOMAINS_SENTENCES[error.code], code: error.code })
   }
   /** @param memory - the space's memory. @returns its base when ready, else the refusal: said, never an empty memory. */
@@ -2251,11 +2251,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           }
           const impact = /^\/domains\/([^/]+)\/impact$/.exec(path)
           if (request.method === 'GET' && impact !== null) {
-            // How many company notes this domain gates (an owner's reading, by the domain alone).
+            // How many company notes this domain gates, at the reader's own level (their role, the domain
+            // assumed held): an admin does not count the notes kept for the owners (C on #195).
             const id = impact[1] ?? ''
             const base = options.memory?.ready()
             if (base === undefined) return respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' })
-            const notes = await base.notes({ actor: identity, role: 'owner', domains: [id] }, { scope: 'company', limit: 500 })
+            const table = await grants.grants()
+            const readerRole = table.ok ? roleOf(table.grants, identity) : undefined
+            const notes = await base.notes({ actor: identity, domains: [id], ...(readerRole === undefined ? {} : { role: readerRole }) }, { scope: 'company', limit: 500 })
             return respond(200, { notes: notes.filter(note => note.audience?.domains.includes(id)).length })
           }
           const removed = /^\/domains\/([^/]+)$/.exec(path)
@@ -2267,7 +2270,13 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const member = /^\/members\/([^/]+)\/domains$/.exec(path)
           if (request.method === 'POST' && member !== null) {
             const input = parseBody(request.body)
-            const set = await setMemberDomains(files.grants, files.catalog, decodeURIComponent(member[1] ?? ''), input.domains, input.version)
+            let subject: string
+            try {
+              subject = decodeURIComponent(member[1] ?? '')
+            } catch {
+              return respond(400, { error: DOMAINS_SENTENCES.invalid, code: 'invalid' })
+            }
+            const set = await setMemberDomains(files.grants, files.catalog, subject, input.domains, input.version)
             return respond(200, { domains: set.domains, domainsVersion: set.version })
           }
           return respond(404, { error: `no route ${request.method} ${path}` })
