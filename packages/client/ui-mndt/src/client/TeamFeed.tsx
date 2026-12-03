@@ -7,12 +7,14 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
-import { MemoryProposalSheet, memoryProposalOf, memoryRefusedWords } from './memory.tsx'
+import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
+import type { MemoryNote } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
+import { cardStateOf } from './chat.ts'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import { ADMIN_CEILING_EUR, AgentSheetView, proposalOf } from './TeamAgentForm.tsx'
 import type { ChatTranslate } from './chatLocales.ts'
@@ -157,11 +159,12 @@ export function agentHandleOf(card: ThreadCard): string | undefined {
 }
 
 /** The verdict of a card, coloured as mndt-web colours it. */
-function StatusBadge(props: { readonly state: ThreadCard['state']; readonly t: ChatTranslate }): ReactNode {
-  const state = props.state ?? 'pending'
-  const [icon, word] = state === 'approved'
-    ? ['CheckCircle2', 'webApproved'] as const
-    : state === 'rejected' ? ['XCircle', 'webRejected'] as const : ['UserRound', 'webPending'] as const
+function StatusBadge(props: { readonly state: unknown; readonly t: ChatTranslate }): ReactNode {
+  const state = cardStateOf(props.state)
+  const [icon, word] = state === 'approved' ? ['CheckCircle2', 'webApproved'] as const
+    : state === 'rejected' ? ['XCircle', 'webRejected'] as const
+      : state === 'writing' ? ['Clock', 'webWriting'] as const
+        : state === 'unknown' ? ['AlertTriangle', 'webStateUnknown'] as const : ['UserRound', 'webPending'] as const
   return (
     <span className="mw-status" data-state={state}>
       <Icon name={icon} size={14} />
@@ -194,7 +197,7 @@ export function WebCard(props: {
   readonly t: ChatTranslate
 }): ReactNode {
   const { card, t } = props
-  const state = card.state ?? 'pending'
+  const state = cardStateOf(card.state)
   const proposal = card.kind === 'propose_agent' ? proposalOf(card.proposal) : undefined
   // The core accepts a proposed ceiling above 5 EUR only from the owner: an admin is told before
   // clicking, and only « Refuser » stays offered to them.
@@ -220,20 +223,15 @@ export function WebCard(props: {
   // A fact to remember (tenth jump): the whole proposal; unreadable, « Refuser » only.
   const memory = memoryProposalOf(card)
   const memoryUnreadable = card.kind === 'propose_memory' && memory === undefined
-  const memoryRefused = memory === undefined ? undefined : memoryRefusedWords(card, memory, t)
-  const memoryWhere = (): string => {
-    if (memory === undefined) return ''
-    const { kind, id } = memory.scope
-    if (kind === 'company') return t('memoryTab_company')
-    if (kind === 'person') return shownName(id, props.names)
-    if (kind === 'agent') {
-      const agent = props.agents?.get(id)
-      return agent === undefined ? t('memoryPlaceUnknown') : `@${agent.handle}`
-    }
-    return props.channel?.id === id ? `# ${props.channel.title || props.channel.name}` : t('memoryPlaceUnknown')
-  }
+  // A note to move (tenth jump): where it goes; unreadable, « Refuser » only.
+  const move = memoryScopeProposalOf(card)
+  const moveUnreadable = card.kind === 'propose_memory_scope' && move === undefined
+  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
+    : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
+  const masked = domainsMasked(card, props.isOwner)
+  const memoryWhere = (scope: MemoryNote['scope']): string => memoryWhereOf(scope, props, t)
   const refuseOnly = unreadable || modelGone || unmountedNow.length > 0 || contextUnreadable || contextStale
-    || scheduleUnreadable || memoryUnreadable
+    || scheduleUnreadable || memoryUnreadable || moveUnreadable
   // The turn's agent asked, on behalf of the person who mentioned it and holds the rights; a field
   // the screen cannot read falls back to the person's line.
   const handle = agentHandleOf(card)
@@ -253,7 +251,9 @@ export function WebCard(props: {
     setBusy(true)
     // The sheet above is the whole proposal: only then does the page say it shows it.
     const why = decision === 'rejected' ? reason.trim() : undefined
-    setError(await (proposal === undefined && contextProposal === undefined && schedule === undefined && memory === undefined
+    const plain = proposal === undefined && contextProposal === undefined && schedule === undefined && memory === undefined
+      && move === undefined
+    setError(await (plain
       ? props.onDecide(card.id, decision, why)
       : props.onDecide(card.id, decision, why, { showsProposal: true })))
     setBusy(false)
@@ -265,7 +265,8 @@ export function WebCard(props: {
           {proposal !== undefined ? t('proposeAgentTitle', { name: proposal.name })
             // The task's title is the model's: a fixed heading here, its title inside the sheet.
             : card.kind === 'propose_schedule' ? t('proposeScheduleTitle')
-              : card.kind === 'propose_memory' ? t('proposeMemoryTitle') : card.title}
+              : card.kind === 'propose_memory' ? t('proposeMemoryTitle')
+                : card.kind === 'propose_memory_scope' ? t('proposeMemoryScopeTitle') : card.title}
         </p>
         <StatusBadge state={card.state} t={t} />
       </div>
@@ -286,8 +287,10 @@ export function WebCard(props: {
           t={t}
         />
       )}
-      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere()} t={t} />}
-      {memoryUnreadable ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
+      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere(memory.scope)} masked={masked} t={t} />}
+      {move === undefined ? undefined : <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} masked={masked} t={t} />}
+      {memoryUnreadable || moveUnreadable
+        ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
       {scheduleUnreadable ? <p className="mw-decide-error" data-testid="schedule-unreadable">{t('proposeScheduleUnreadable')}</p> : undefined}
       {contextProposal === undefined ? undefined : (
         <div className="mw-context" data-testid="context-proposal">
@@ -308,7 +311,13 @@ export function WebCard(props: {
           )}
         </div>
       )}
-      {state !== 'pending' ? (
+      {state === 'writing' ? (
+        // Approved, its note being written: no button, nothing to decide twice.
+        <p className="mw-cannot" data-testid="card-writing">{t('cardWriting')}</p>
+      ) : state === 'unknown' ? (
+        // A state this page does not know: never a button on it, and said.
+        <p className="mw-cannot" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
+      ) : state !== 'pending' ? (
         <div className="mw-decided" data-testid="chat-card-decision">
           <p>
             <b>{state === 'approved' ? t('webApproved') : t('webRejected')}</b>

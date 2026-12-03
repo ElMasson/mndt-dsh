@@ -8,6 +8,7 @@
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
 import { scheduledRunOf } from './machineActivity.tsx'
+import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
 import { fallbackWords, memoryWords, noticeWords, noticedBy } from './notice.ts'
 import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
@@ -16,8 +17,8 @@ import { helpOf } from './help.tsx'
 import { councilOf } from './council.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { ChatRefusal } from './chat.ts'
-import type { ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
+import { cardStateOf, ChatRefusal } from './chat.ts'
+import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
@@ -27,7 +28,7 @@ import { isHostDown } from './hostDown.ts'
 import { renderBrief } from './markdown.tsx'
 import { authorName, mergeThread, personName, settledTurns } from './thread.ts'
 import { clock, euros, pageLanguage } from './format.ts'
-import { DaySeparator, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
+import { DaySeparator, WebCard, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
 
 export { euros } from './format.ts'
 
@@ -42,7 +43,7 @@ export interface ThreadCard extends ApprovalRow {
   readonly channelId?: string
   readonly messageId?: string
   /** Absent on a pending card read from the page state. */
-  readonly state?: 'pending' | 'approved' | 'rejected'
+  readonly state?: CardState
   readonly decidedBy?: string
   readonly decidedAt?: string
   readonly reason?: string
@@ -223,26 +224,50 @@ export function CardView(props: {
   readonly card: ThreadCard
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
+  /** Where a memory card's note lives, in words: the channel shown and the agents known. */
+  readonly channel?: ChatChannel | undefined
+  readonly agents?: ReadonlyMap<string, ChatAgent> | undefined
+  readonly isOwner?: boolean | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { card, t } = props
-  const decided = card.state === 'approved' || card.state === 'rejected'
+  const state = cardStateOf(card.state)
+  const decided = state === 'approved' || state === 'rejected'
+  // A memory card, as in the team's look: its whole sheet shown, so « Valider » says it shows it (#195,
+  // the core refuses it otherwise); unreadable, « Refuser » only; refused by the core, greyed with why.
+  const memory = memoryProposalOf(card)
+  const move = memoryScopeProposalOf(card)
+  const memoryUnreadable = (card.kind === 'propose_memory' && memory === undefined)
+    || (card.kind === 'propose_memory_scope' && move === undefined)
+  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
+    : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
+  const masked = domainsMasked(card, props.isOwner)
   const [refusing, setRefusing] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const decide = async (decision: 'approved' | 'rejected', why?: string): Promise<void> => {
     setBusy(true)
-    setError(await props.onDecide(card.id, decision, why))
+    setError(await (memory === undefined && move === undefined
+      ? props.onDecide(card.id, decision, why)
+      : props.onDecide(card.id, decision, why, { showsProposal: true })))
     setBusy(false)
   }
   return (
-    <article className="mndt-post-card" data-kind="approval" data-state={card.state ?? 'pending'} data-testid="chat-card">
+    <article className="mndt-post-card" data-kind="approval" data-state={state} data-testid="chat-card">
       <div className="mndt-post-head">
         <span className="mndt-post-kind">{t('card')}</span>
         <span className="mndt-hint">{t('askedBy', { name: card.requestedBy })}</span>
       </div>
-      <p className="mndt-post-body">{card.title}</p>
+      {memory === undefined && move === undefined ? <p className="mndt-post-body">{card.title}</p> : undefined}
+      {memory === undefined ? undefined : (
+        <MemoryProposalSheet proposal={memory} where={memoryWhereOf(memory.scope, props, t)} masked={masked} t={t} />
+      )}
+      {move === undefined ? undefined : (
+        <MemoryScopeSheet proposal={move} where={memoryWhereOf(move.scope, props, t)} masked={masked} t={t} />
+      )}
+      {memoryUnreadable ? <span className="mndt-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</span> : undefined}
+      {state === 'pending' && memoryRefused !== undefined ? <span className="mndt-hint" data-testid="memory-refused">{memoryRefused}</span> : undefined}
       {decided ? (
         // A decided card stays where it was asked, with who decided and when; no button any more.
         <p className="mndt-post-meta" data-testid="chat-card-decision">
@@ -250,15 +275,24 @@ export function CardView(props: {
             ? t('cardApproved', { name: personName(card.decidedBy ?? ''), time: clock(card.decidedAt ?? '') })
             : t('cardRefused', { name: personName(card.decidedBy ?? ''), time: clock(card.decidedAt ?? ''), reason: card.reason ?? '' })}
         </p>
+      ) : state === 'writing' ? (
+        // Approved, its note being written: no button, nothing to decide twice.
+        <p className="mndt-post-meta" data-testid="card-writing">{t('cardWriting')}</p>
+      ) : state === 'unknown' ? (
+        <p className="mndt-post-meta" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
       ) : props.canDecide ? (
         <div className="mndt-post-actions">
-          <button type="button" className="mndt-button" data-tone="primary" disabled={busy} onClick={() => { void decide('approved') }}>{t('approve')}</button>
+          {memoryUnreadable ? undefined : (
+            <button type="button" className="mndt-button" data-tone="primary" disabled={busy || memoryRefused !== undefined} onClick={() => { void decide('approved') }}>
+              {t('approve')}
+            </button>
+          )}
           {refusing ? undefined : (
             <button type="button" className="mndt-button" disabled={busy} onClick={() => { setRefusing(true) }}>{t('refuse')}</button>
           )}
         </div>
       ) : undefined}
-      {refusing && !decided ? (
+      {refusing && state === 'pending' ? (
         <form className="mndt-row" onSubmit={(event) => { event.preventDefault(); if (reason.trim() !== '') void decide('rejected', reason.trim()) }}>
           <input className="mndt-input" aria-label={t('refuseReason')} placeholder={t('refuseReason')} value={reason} onChange={(event) => { setReason(event.target.value) }} />
           {/* The Host refuses a refusal without a reason: the page asks for it first. */}
@@ -280,6 +314,8 @@ function MessageView(props: {
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
   readonly openTrace?: ((sessionId: string) => void) | undefined
+  readonly channel?: ChatChannel | undefined
+  readonly isOwner?: boolean | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { message: m, agents, t } = props
@@ -335,7 +371,16 @@ function MessageView(props: {
         <TurnLine key={turn.id} turn={turn} agent={agents.get(turn.agentId)} openTrace={props.openTrace} t={t} />
       ))}
       {props.cards.map(card => (
-        <CardView key={card.id} card={card} canDecide={props.canDecide} onDecide={props.onDecide} t={t} />
+        <CardView
+          key={card.id}
+          card={card}
+          canDecide={props.canDecide}
+          onDecide={props.onDecide}
+          channel={props.channel}
+          agents={agents}
+          isOwner={props.isOwner}
+          t={t}
+        />
       ))}
     </div>
   )
@@ -498,6 +543,10 @@ export function ChannelThread(props: {
 
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
+  // A card asked here without a message (a personal note's card, in its person's lane alone, #195):
+  // after the thread, once, by date; never in the team channel it was born in (its channelId is the lane).
+  const loose = [...props.cards.filter(card => card.channelId === channel.id && card.messageId === undefined)]
+    .sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0))
 
   return (
     <section className="mndt-thread" aria-label={channel.kind === 'solo' ? t('lane') : `# ${channel.title || channel.name}`}>
@@ -561,9 +610,41 @@ export function ChannelThread(props: {
             canDecide={props.canDecide}
             onDecide={props.onDecide}
             openTrace={props.openTrace}
+            channel={channel}
+            isOwner={props.isOwner}
             t={t}
           />
         ))}
+        {loose.length === 0 ? undefined : (
+          <div className={web ? 'mw-feed-item' : 'mndt-post-cards'} data-testid="loose-cards">
+            {loose.map(card => (web ? (
+              <WebCard
+                key={card.id}
+                card={card}
+                canDecide={card.canDecide ?? props.canDecide}
+                onDecide={props.onDecide}
+                names={props.names}
+                mounted={props.mounted}
+                isOwner={props.isOwner}
+                offered={props.offered}
+                channel={channel}
+                agents={byAgent}
+                t={t}
+              />
+            ) : (
+              <CardView
+                key={card.id}
+                card={card}
+                canDecide={card.canDecide ?? props.canDecide}
+                onDecide={props.onDecide}
+                channel={channel}
+                agents={byAgent}
+                isOwner={props.isOwner}
+                t={t}
+              />
+            )))}
+          </div>
+        )}
       </div>
       <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} look={props.look} seed={latestSeed} />
     </section>

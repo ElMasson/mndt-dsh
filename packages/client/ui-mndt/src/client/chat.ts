@@ -7,6 +7,21 @@
  */
 
 /** An agent declared on the workbench. */
+/**
+ * A card's state as the core serves it. `writing` (tenth jump): a memory card approved, its note being
+ * written; it settles on approved, or back to pending if the write fails.
+ */
+export type CardState = 'pending' | 'approved' | 'rejected' | 'writing'
+
+/**
+ * @param raw - a card's state as served. @returns the state the screen knows: absent is pending (a card
+ * read from the page state); any other value is `unknown`, shown without a button and said as such.
+ */
+export function cardStateOf(raw: unknown): CardState | 'unknown' {
+  if (raw === undefined) return 'pending'
+  return raw === 'pending' || raw === 'approved' || raw === 'rejected' || raw === 'writing' ? raw : 'unknown'
+}
+
 export interface ChatAgent {
   readonly id: string
   /** Written `@handle` in a message. */
@@ -157,8 +172,8 @@ export interface ChatCard {
   readonly requestedAt: string
   readonly channelId?: string
   readonly messageId?: string
-  /** `pending` until a person decides it with its button. */
-  readonly state: 'pending' | 'approved' | 'rejected'
+  /** `pending` until a person decides it with its button; read through `cardStateOf`, never trusted as is. */
+  readonly state: CardState
   readonly decidedBy?: string
   readonly decidedAt?: string
   /** Why it was refused, kept in the log. */
