@@ -99,8 +99,42 @@ export function noteOf(raw: unknown): MemoryNote | undefined {
 }
 
 /** @param audience - who reads. @param t - the copy. @returns it in words. */
-export function audienceWords(audience: Audience, t: ChatTranslate): string {
-  return [t(`memoryRole_${audience.minRole}`), ...audience.domains].join(' · ')
+export function audienceWords(audience: Audience, t: ChatTranslate, masked = false): string {
+  // `masked`: a reader who lacks one of its domains does not read their names (C on #196); the owner does.
+  const domains = !masked ? audience.domains : audience.domains.length === 0 ? [] : [t('memoryDomainNotHeld')]
+  return [t(`memoryRole_${audience.minRole}`), ...domains].join(' · ')
+}
+
+/**
+ * @param card - a memory card. @param isOwner - whether the reader is the space's owner.
+ * @returns whether the audience's domain names are hidden from this reader: refused for a domain they
+ * lack, and not the owner.
+ */
+export function domainsMasked(card: object, isOwner: boolean | undefined): boolean {
+  return (card as { readonly refusedBecause?: unknown }).refusedBecause === 'domain-missing' && isOwner !== true
+}
+
+/**
+ * @param scope - where a note lives. @param here - the channel shown, the agents and the names known.
+ * @param t - the copy. @returns the place in words; one this reader does not read, without its name.
+ */
+export function memoryWhereOf(
+  scope: MemoryNote['scope'],
+  here: {
+    readonly channel?: ChatChannel | undefined
+    readonly agents?: ReadonlyMap<string, ChatAgent> | undefined
+    readonly names?: Readonly<Record<string, string>> | undefined
+  },
+  t: ChatTranslate,
+): string {
+  const { kind, id } = scope
+  if (kind === 'company') return t('memoryTab_company')
+  if (kind === 'person') return shownName(id, here.names)
+  if (kind === 'agent') {
+    const agent = here.agents?.get(id)
+    return agent === undefined ? t('memoryPlaceUnknown') : `@${agent.handle}`
+  }
+  return here.channel?.id === id ? `# ${here.channel.title || here.channel.name}` : t('memoryPlaceUnknown')
 }
 
 const SOURCES: ReadonlyMap<string, 'memoryFromMessage' | 'memoryFromMail' | 'memoryFromCall' | 'memoryFromMission'> = new Map([
@@ -192,13 +226,14 @@ const REFUSALS: Readonly<Record<string, ChatKey>> = {
 
 /**
  * @param card - a propose_memory or propose_memory_scope card. @param audience - the audience it asks for.
- * @param t - the copy.
+ * @param t - the copy. @param isOwner - the owner reads the domains' names; nobody else.
  * @returns why this reader may not validate it, as the core says; undefined when they may.
  */
-export function memoryRefusedWords(card: object, audience: Audience | undefined, t: ChatTranslate): string | undefined {
+export function memoryRefusedWords(card: object, audience: Audience | undefined, t: ChatTranslate, isOwner?: boolean): string | undefined {
   const { canApprove, refusedBecause } = card as { readonly canApprove?: unknown; readonly refusedBecause?: unknown }
   if (refusedBecause === undefined && (canApprove === undefined || canApprove === true)) return undefined
-  if (refusedBecause === 'domain-missing' && audience !== undefined && audience.domains.length > 0) {
+  // The domains' names, to the owner alone: anyone else reads « a domain you do not hold » (C on #196).
+  if (refusedBecause === 'domain-missing' && isOwner === true && audience !== undefined && audience.domains.length > 0) {
     return t('memoryDomainMissing', { domains: audience.domains.join(', ') })
   }
   // A reason the screen does not know, a future one included, blocks the same way, in the generic sentence.
@@ -231,6 +266,8 @@ export function memoryScopeProposalOf(card: object): MemoryScopeProposal | undef
 export function MemoryScopeSheet(props: {
   readonly proposal: MemoryScopeProposal
   readonly where: string
+  /** The audience's domain names hidden (`domainsMasked`). */
+  readonly masked?: boolean
   readonly t: ChatTranslate
 }): ReactNode {
   const { proposal, t } = props
@@ -238,7 +275,7 @@ export function MemoryScopeSheet(props: {
     <div className="mw-context" data-testid="memory-scope-proposal">
       <p className="mw-memory-meta">
         <span>{t('memoryMoveTo', { where: props.where })}</span>
-        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t) })}</span>}
+        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t, props.masked) })}</span>}
       </p>
     </div>
   )
@@ -248,6 +285,8 @@ export function MemoryScopeSheet(props: {
 export function MemoryProposalSheet(props: {
   readonly proposal: MemoryProposal
   readonly where: string
+  /** The audience's domain names hidden (`domainsMasked`). */
+  readonly masked?: boolean
   readonly t: ChatTranslate
 }): ReactNode {
   const { proposal, t } = props
@@ -258,7 +297,7 @@ export function MemoryProposalSheet(props: {
       <p className="mw-memory-meta">
         <span>{t('memoryField_kind', { value: t(`memoryKind_${proposal.kind}`) })}</span>
         <span>{t('memoryField_scope', { value: props.where })}</span>
-        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t) })}</span>}
+        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t, props.masked) })}</span>}
         {from === undefined ? undefined : <span>{from}</span>}
       </p>
     </div>

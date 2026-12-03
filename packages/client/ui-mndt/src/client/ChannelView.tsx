@@ -8,6 +8,7 @@
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
 import { scheduledRunOf } from './machineActivity.tsx'
+import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
 import { fallbackWords, memoryWords, noticeWords, noticedBy } from './notice.ts'
 import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
@@ -223,18 +224,33 @@ export function CardView(props: {
   readonly card: ThreadCard
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
+  /** Where a memory card's note lives, in words: the channel shown and the agents known. */
+  readonly channel?: ChatChannel | undefined
+  readonly agents?: ReadonlyMap<string, ChatAgent> | undefined
+  readonly isOwner?: boolean | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { card, t } = props
   const state = cardStateOf(card.state)
   const decided = state === 'approved' || state === 'rejected'
+  // A memory card, as in the team's look: its whole sheet shown, so « Valider » says it shows it (#195,
+  // the core refuses it otherwise); unreadable, « Refuser » only; refused by the core, greyed with why.
+  const memory = memoryProposalOf(card)
+  const move = memoryScopeProposalOf(card)
+  const memoryUnreadable = (card.kind === 'propose_memory' && memory === undefined)
+    || (card.kind === 'propose_memory_scope' && move === undefined)
+  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
+    : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
+  const masked = domainsMasked(card, props.isOwner)
   const [refusing, setRefusing] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const decide = async (decision: 'approved' | 'rejected', why?: string): Promise<void> => {
     setBusy(true)
-    setError(await props.onDecide(card.id, decision, why))
+    setError(await (memory === undefined && move === undefined
+      ? props.onDecide(card.id, decision, why)
+      : props.onDecide(card.id, decision, why, { showsProposal: true })))
     setBusy(false)
   }
   return (
@@ -243,7 +259,15 @@ export function CardView(props: {
         <span className="mndt-post-kind">{t('card')}</span>
         <span className="mndt-hint">{t('askedBy', { name: card.requestedBy })}</span>
       </div>
-      <p className="mndt-post-body">{card.title}</p>
+      {memory === undefined && move === undefined ? <p className="mndt-post-body">{card.title}</p> : undefined}
+      {memory === undefined ? undefined : (
+        <MemoryProposalSheet proposal={memory} where={memoryWhereOf(memory.scope, props, t)} masked={masked} t={t} />
+      )}
+      {move === undefined ? undefined : (
+        <MemoryScopeSheet proposal={move} where={memoryWhereOf(move.scope, props, t)} masked={masked} t={t} />
+      )}
+      {memoryUnreadable ? <span className="mndt-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</span> : undefined}
+      {state === 'pending' && memoryRefused !== undefined ? <span className="mndt-hint" data-testid="memory-refused">{memoryRefused}</span> : undefined}
       {decided ? (
         // A decided card stays where it was asked, with who decided and when; no button any more.
         <p className="mndt-post-meta" data-testid="chat-card-decision">
@@ -258,7 +282,11 @@ export function CardView(props: {
         <p className="mndt-post-meta" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
       ) : props.canDecide ? (
         <div className="mndt-post-actions">
-          <button type="button" className="mndt-button" data-tone="primary" disabled={busy} onClick={() => { void decide('approved') }}>{t('approve')}</button>
+          {memoryUnreadable ? undefined : (
+            <button type="button" className="mndt-button" data-tone="primary" disabled={busy || memoryRefused !== undefined} onClick={() => { void decide('approved') }}>
+              {t('approve')}
+            </button>
+          )}
           {refusing ? undefined : (
             <button type="button" className="mndt-button" disabled={busy} onClick={() => { setRefusing(true) }}>{t('refuse')}</button>
           )}
@@ -286,6 +314,8 @@ function MessageView(props: {
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
   readonly openTrace?: ((sessionId: string) => void) | undefined
+  readonly channel?: ChatChannel | undefined
+  readonly isOwner?: boolean | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { message: m, agents, t } = props
@@ -341,7 +371,16 @@ function MessageView(props: {
         <TurnLine key={turn.id} turn={turn} agent={agents.get(turn.agentId)} openTrace={props.openTrace} t={t} />
       ))}
       {props.cards.map(card => (
-        <CardView key={card.id} card={card} canDecide={props.canDecide} onDecide={props.onDecide} t={t} />
+        <CardView
+          key={card.id}
+          card={card}
+          canDecide={props.canDecide}
+          onDecide={props.onDecide}
+          channel={props.channel}
+          agents={agents}
+          isOwner={props.isOwner}
+          t={t}
+        />
       ))}
     </div>
   )
@@ -571,6 +610,8 @@ export function ChannelThread(props: {
             canDecide={props.canDecide}
             onDecide={props.onDecide}
             openTrace={props.openTrace}
+            channel={channel}
+            isOwner={props.isOwner}
             t={t}
           />
         ))}
@@ -590,7 +631,18 @@ export function ChannelThread(props: {
                 agents={byAgent}
                 t={t}
               />
-            ) : <CardView key={card.id} card={card} canDecide={card.canDecide ?? props.canDecide} onDecide={props.onDecide} t={t} />))}
+            ) : (
+              <CardView
+                key={card.id}
+                card={card}
+                canDecide={card.canDecide ?? props.canDecide}
+                onDecide={props.onDecide}
+                channel={channel}
+                agents={byAgent}
+                isOwner={props.isOwner}
+                t={t}
+              />
+            )))}
           </div>
         )}
       </div>

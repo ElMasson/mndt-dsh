@@ -26,13 +26,13 @@ const company = {
 const cardOf = (memoryProposal: unknown, over: Record<string, unknown> = {}): ThreadCard => ({
   id: 'apr_1', kind: 'propose_memory', title: 'TITRE DU MODELE', requestedBy: you, requestedAt: at, state: 'pending', memoryProposal, ...over,
 }) as unknown as ThreadCard
-const draw = (card: ThreadCard): ReturnType<typeof vi.fn> => {
+const draw = (card: ThreadCard, isOwner?: boolean): ReturnType<typeof vi.fn> => {
   cleanup()
   const onDecide = vi.fn(async () => undefined)
   render((
     <WebCard
       card={card} canDecide onDecide={onDecide} names={{ [you]: 'Stéphane' }} channel={channel}
-      agents={new Map([[agent.id, agent]])} t={chatFrench}
+      agents={new Map([[agent.id, agent]])} isOwner={isOwner} t={chatFrench}
     />
   ))
   return onDecide
@@ -68,9 +68,15 @@ describe('a fact an agent proposes to remember', () => {
   })
 
   it('not allowed by the core: greyed, with the reason; a reason it does not know blocks too', () => {
+    // The domains' names, to the owner alone (C on #196): anyone else reads « a domain you do not hold ».
     draw(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
     expect(validate()?.disabled).toBe(true)
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
+    expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
+    expect(screen.getByTestId('memory-proposal').textContent).toContain('lisible par : operator et plus · un domaine que vous ne détenez pas')
+    draw(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }), true)
     expect(screen.getByTestId('memory-refused').textContent).toBe('Vous n\'avez pas tous les domaines de son audience (finance).')
+    expect(screen.getByTestId('memory-proposal').textContent).toContain('finance')
     for (const over of [{ refusedBecause: 'later' }, { refusedBecause: null }, { canApprove: false }, { canApprove: 'yes' }]) {
       draw(cardOf(company, over))
       expect(validate()?.disabled).toBe(true)
@@ -118,7 +124,7 @@ describe('the core\'s reasons, each in a fixed sentence', () => {
     }
     // A domain missing, the audience's domains unknown: the bare sentence.
     draw(cardOf({ kind: 'fact', text: 'x', scope: { kind: 'person', id: you } }, { canApprove: false, refusedBecause: 'domain-missing' }))
-    expect(screen.getByTestId('memory-refused').textContent).toBe('Il vous manque un des domaines de son audience.')
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
   })
 })
 
@@ -209,5 +215,36 @@ describe('a personal note\'s card born in a team channel', () => {
       expect(screen.queryByTestId('chat-card')).toBeNull()
       expect(screen.queryByTestId('loose-cards')).toBeNull()
     }
+  })
+})
+
+describe('a memory card in the light view (C on #196)', () => {
+  const light = (card: ThreadCard): ReturnType<typeof vi.fn> => {
+    cleanup()
+    const onDecide = vi.fn(async () => undefined)
+    render(<CardView card={card} canDecide onDecide={onDecide} channel={channel} agents={new Map([[agent.id, agent]])} t={chatFrench} />)
+    return onDecide
+  }
+
+  it('the whole sheet, and « Approuver » says it shows it: never a 409 on each click', async () => {
+    const onDecide = light(cardOf(company))
+    expect(screen.getByTestId('memory-proposal').textContent).toContain('Orange paie à 60 jours.')
+    fireEvent.click(screen.getByRole('button', { name: 'Approuver' }))
+    await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_1', 'approved', undefined, { showsProposal: true }) })
+    const move = { noteId: 'mem_1', scope: { kind: 'agent', id: 'agt_1' } }
+    const moved = light({ ...cardOf(undefined), kind: 'propose_memory_scope', memoryScopeProposal: move } as unknown as ThreadCard)
+    expect(screen.getByTestId('memory-scope-proposal').textContent).toContain('Vers : @analyste')
+    fireEvent.click(screen.getByRole('button', { name: 'Approuver' }))
+    await waitFor(() => { expect(moved).toHaveBeenCalledWith('apr_1', 'approved', undefined, { showsProposal: true }) })
+  })
+
+  it('unreadable: no « Approuver »; refused by the core: greyed, with why, the names hidden', () => {
+    light(cardOf({ kind: 'rumour', text: 'x', scope: { kind: 'person', id: you } }))
+    expect(screen.getByTestId('memory-unreadable')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approuver' })).toBeNull()
+    light(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
+    expect((screen.getByRole('button', { name: 'Approuver' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
+    expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
   })
 })

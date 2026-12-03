@@ -7,7 +7,7 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
-import { MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf } from './memory.tsx'
+import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
 import type { MemoryNote } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
@@ -226,18 +226,10 @@ export function WebCard(props: {
   // A note to move (tenth jump): where it goes; unreadable, « Refuser » only.
   const move = memoryScopeProposalOf(card)
   const moveUnreadable = card.kind === 'propose_memory_scope' && move === undefined
-  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t)
-    : move !== undefined ? memoryRefusedWords(card, move.audience, t) : undefined
-  const memoryWhere = (scope: MemoryNote['scope']): string => {
-    const { kind, id } = scope
-    if (kind === 'company') return t('memoryTab_company')
-    if (kind === 'person') return shownName(id, props.names)
-    if (kind === 'agent') {
-      const agent = props.agents?.get(id)
-      return agent === undefined ? t('memoryPlaceUnknown') : `@${agent.handle}`
-    }
-    return props.channel?.id === id ? `# ${props.channel.title || props.channel.name}` : t('memoryPlaceUnknown')
-  }
+  const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
+    : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
+  const masked = domainsMasked(card, props.isOwner)
+  const memoryWhere = (scope: MemoryNote['scope']): string => memoryWhereOf(scope, props, t)
   const refuseOnly = unreadable || modelGone || unmountedNow.length > 0 || contextUnreadable || contextStale
     || scheduleUnreadable || memoryUnreadable || moveUnreadable
   // The turn's agent asked, on behalf of the person who mentioned it and holds the rights; a field
@@ -295,8 +287,8 @@ export function WebCard(props: {
           t={t}
         />
       )}
-      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere(memory.scope)} t={t} />}
-      {move === undefined ? undefined : <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} t={t} />}
+      {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere(memory.scope)} masked={masked} t={t} />}
+      {move === undefined ? undefined : <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} masked={masked} t={t} />}
       {memoryUnreadable || moveUnreadable
         ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
       {scheduleUnreadable ? <p className="mw-decide-error" data-testid="schedule-unreadable">{t('proposeScheduleUnreadable')}</p> : undefined}
