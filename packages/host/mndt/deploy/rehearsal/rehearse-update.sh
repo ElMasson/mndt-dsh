@@ -250,6 +250,9 @@ MNDT_HOME=$data python3 "$old/llm/render-llm-routes.py" --env-file "$data/model.
 for routes in $(grep -rl "id: agent-default-model" "$data" 2>/dev/null); do
   sed -i "s#config: {provider: scaleway-genapi, model: deepseek-v4.1-flash}#config: {provider: vllm-qwen, model: fake-qwen}#" "$routes"
 done
+# From the ninth the old briefing is a turn of @briefing, on its own model (the scaleway-genapi route): in the
+# rehearsal's copy, that route points at the fake model too, as fake_scaleway does for this version (B1).
+sed -i 's#baseURL: https://api.scaleway.ai/[^ ]*#baseURL: http://fakellm:8000/v1#' "$data/home/cordis.patch.yml"
 # An admin who is not the owner too: the drive checks that missions stay closed to them.
 printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
 compose_for "$old_image"
@@ -276,10 +279,17 @@ if health 80; then echo "installed: the API answers"; else echo "KO installed-ap
 # when done), the @briefing task from the ninth (POST /schedules/:id/run, 202, then its brief awaited).
 # What a reader reads of the old briefings: the briefs (up to the eighth) and the briefing missions done (from the ninth, a task's run).
 old_briefs_of() {
-  local briefs missions
+  local briefs missions tasks runs=0 channel n
   briefs=$(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
   missions=$(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/missions | jq '[.missions[]? | select(.kind == "briefing" and .status == "done")] | length' 2>/dev/null || echo 0)
-  echo $((briefs + ${missions:-0}))
+  # From the ninth: the briefing task's runs, done, as messages of the channels this reader reads (its lane).
+  tasks=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/schedules | jq -c '[.schedules[]? | select(.kind == "briefing") | .id]' 2>/dev/null || echo '[]')
+  for channel in $(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/channels | jq -r '.channels[]?.id' 2>/dev/null); do
+    n=$(curl -s -m 20 -H "x-forwarded-email: $1" "http://127.0.0.1:18080/mndt-api/channels/$channel/messages" \
+      | jq --argjson tasks "$tasks" '[.messages[]? | select(.mission.status == "done" and ((.mission.scheduleId // "") as $id | $tasks | index($id)))] | length' 2>/dev/null || echo 0)
+    runs=$((runs + ${n:-0}))
+  done
+  echo $((briefs + ${missions:-0} + runs))
 }
 old_briefing_run() {
   local answer task briefs failed
@@ -294,7 +304,7 @@ old_briefing_run() {
   [ "$answer" = 202 ] || { echo "$answer (task $task)"; return; }
   for _ in $(seq 1 150); do
     [ "$(old_briefs_of "$owner")" -gt "$briefs" ] && { echo 200; return; }
-    failed=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/missions | jq -r '[.missions[]? | select(.kind == "briefing" and .status == "failed")] | last | .error // empty' 2>/dev/null)
+    failed=$(docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); const m = (s.messages ?? []).filter(x => x.mission?.scheduleId === process.argv[1]).at(-1); if (m?.mission.status === "failed") console.log(`${m.mission.reasonKind ?? "failed"}: ${m.text ?? ""}`)' "$task" 2>/dev/null)
     [ -n "$failed" ] && { echo "202, the briefing failed: $failed (task $task)"; return; }
     sleep 2
   done
