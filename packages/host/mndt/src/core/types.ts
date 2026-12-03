@@ -497,6 +497,14 @@ export interface Turn {
    * the decision.
    */
   readonly council?: TurnCouncil
+  /**
+   * What its agent read of the team's memory (memory phase 1, PR 2): how many
+   * notes, by scope. Never their text: the turn is served to whoever reads the
+   * channel, the notes to whoever may read them.
+   */
+  readonly memoryRead?: { readonly count: number; readonly byScope: Readonly<Partial<Record<'person' | 'group' | 'company' | 'agent', number>>> }
+  /** The memory could not be read for this turn: said, never read as « nothing remembered ». */
+  readonly memoryUnavailable?: true
   readonly startedAt?: string
   readonly finishedAt?: string
 }
@@ -703,6 +711,9 @@ export interface MessageMission {
   readonly fallbackFrom?: string
   /** On a task's run launched by hand: who launched it (it still acts for the task's requester). */
   readonly launchedBy?: string
+  /** What the run read of the team's memory, by scope (never its text), or that it could not read it (memory PR 2). */
+  readonly memoryRead?: Turn['memoryRead']
+  readonly memoryUnavailable?: true
   /** As served with machineActivity, and only then: whose computer it was, the task's requester. */
   readonly actor?: string
   /** As served (servedMessage): what a task's run did on its requester's computer. */

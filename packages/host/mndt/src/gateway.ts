@@ -12,7 +12,7 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { Context } from '@deepseek-ai/cordis'
 import { instanceTimeZone, JsonFileStore, wallClock, WorkbenchService } from './core/index.ts'
 import { reconcileInterrupted } from './reconcile.ts'
-import type { ApprovalState, MissionKind } from './core/index.ts'
+import type { Agent, ApprovalState, Channel, Message, MissionKind, TurnMemory } from './core/index.ts'
 import type { Mission, PageState } from './types.ts'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 // Type-only: pulls the agents service and the session/workflow event maps.
@@ -302,6 +302,11 @@ export class WorkbenchGateway extends TypertRemoteService {
     const engine = new DshTurnRunner(ctx, this.readinessFor(ctx), this.requiredConfigured())
     // The space's models by role (roles.json beside grants.json), read at each turn.
     const modelRoles = modelRolesReader(ctx, prices)
+    // The team's memory, read by each turn and each task's run as the reader its channel gives it (memory PR 2).
+    const turnMemory = memory === undefined ? undefined : async (who: Agent, channel: Channel, asked: Message): Promise<TurnMemory> => {
+      const table = await this.grants.grants()
+      return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined))
+    }
     const turns = new TurnScheduler({
       service: this.service,
       engine,
@@ -311,6 +316,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       warn: (message) => { warnOperator(ctx, message) },
       timeZone: this.timeZoneFor(ctx),
       modelRoles,
+      ...(turnMemory === undefined ? {} : { memory: turnMemory }),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
@@ -324,6 +330,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       dataDir: dirname(this.statePath),
       timeZone: this.timeZoneFor(ctx),
       warn: (line) => { warnOperator(ctx, line) },
+      ...(turnMemory === undefined ? {} : { memory: turnMemory }),
     })
     ctx.effect(() => {
       const pass = (): void => {

@@ -49,6 +49,7 @@ prompt-cache-prefix
 route-fallback
 route-direct
 route-lifted
+memory-agent-rule
 restart-closes
 restart-closes-council
 routes-real-scaleway

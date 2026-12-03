@@ -22,7 +22,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
-import type { Agent, Channel, Message, ModelPrice, PriceGrid, Schedule, WorkbenchService, WorkbenchState } from './core/index.ts'
+import type { Agent, Channel, Message, ModelPrice, PriceGrid, Schedule, TurnMemory, WorkbenchService, WorkbenchState } from './core/index.ts'
+import { memoryFields } from './turns.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
 import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
@@ -91,6 +92,8 @@ export interface TaskSchedulerOptions {
   readonly modelRoles?: () => Promise<ModelRolesRead>
   /** By server, the reading tools of the mounted connectors (briefing-task.ts): all a briefing may call. */
   readonly readingTools?: () => ReadonlyMap<string, readonly string[]>
+  /** The team's memory a run reads, as its channel's reader (memory PR 2; turns.ts). Absent: no memory base. */
+  readonly memory?: (who: Agent, channel: Channel, asked: Message) => Promise<TurnMemory>
 }
 
 /**
@@ -343,6 +346,8 @@ export class TaskScheduler {
     let route: string | undefined
     // Whose computer its tools act on, once it runs.
     let ran: { readonly actor: string; readonly channelId: string } | undefined
+    // What the run read of the memory (counts on its published run, never texts).
+    let remembered: TurnMemory | undefined
     const keepMachine = async (): Promise<void> => {
       if (ran === undefined) return
       await settleMachineActivity(service, dataDir, { id: runId, ...ran }, { now: this.#now(), days: this.#options.captureDays, log: warn })
@@ -397,7 +402,14 @@ export class TaskScheduler {
         ? undefined
         : new Map([...mounted].filter(([server]) => server === 'workbench_facts' || agent.connectors.includes(server)))
       const note = read === undefined || read.has('workbench_facts') ? '' : `\n\n${NO_FACTS_NOTE}`
-      const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills)}${note}\n\n${dateLine(started, timeZone)}`
+      // The team's memory, as the reader of its channel (its requester's lane, or no one in a team channel).
+      if (this.#options.memory !== undefined) {
+        remembered = await this.#options.memory(agent, channel, asked).catch((error: unknown) => {
+          warn(`mndt memory: task ${id} could not read the memory (${error instanceof Error ? error.name : 'error'})`)
+          return { unavailable: true as const }
+        })
+      }
+      const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills, [], remembered)}${note}\n\n${dateLine(started, timeZone)}`
       // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
       release = reserveSpend(agent.id, schedule.eurPerRun)
       ran = { actor: schedule.requestedBy, channelId: channel.id }
@@ -427,6 +439,7 @@ export class TaskScheduler {
       await service.publishScheduleRun(id, {
         runId,
         ...launched,
+        ...memoryFields(remembered),
         text: text === '' ? NO_RUN_TEXT : text,
         status: text === '' ? 'failed' : 'done',
         startedAt,
@@ -444,7 +457,7 @@ export class TaskScheduler {
       // The engine's or a provider's words go to the operator's log; the destination reads the host's sentence.
       const failed = turnFailure(error, warn, `task ${id} (run ${runId})`)
       await keepMachine()
-      await service.publishScheduleRun(id, { runId, ...launched, text: failed.reason, status: 'failed', startedAt, reasonKind: failed.kind })
+      await service.publishScheduleRun(id, { runId, ...launched, ...memoryFields(remembered), text: failed.reason, status: 'failed', startedAt, reasonKind: failed.kind })
     } finally {
       release()
     }

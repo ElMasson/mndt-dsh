@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryStore, SPACE_PREAMBLE, spentThisMonth, WorkbenchService } from '../src/core/index.ts'
-import type { Message, PriceGrid, Schedule, ScheduleProposal } from '../src/core/index.ts'
+import type { Message, PriceGrid, Schedule, ScheduleProposal, TurnMemory } from '../src/core/index.ts'
 import { createMndtApi, scheduleSpentThisMonth } from '../src/api.ts'
 import type { GrantSource } from '../src/policy.ts'
 import { CUT_BY_RESTART_TEXT, MAX_PARALLEL_RUNS, NO_RUN_TEXT, slotsOf, TaskScheduler } from '../src/task-runs.ts'
@@ -687,5 +687,35 @@ describe('what is served, and to whom', () => {
       const events = ((await get(reader, '/events')).body as { events?: { subject: string; detail?: string }[] }).events ?? []
       expect(events.some(event => event.subject === task.id || event.detail === lane.id), reader).toBe(false)
     }
+  })
+})
+
+describe('a task\'s run reads the team\'s memory (memory PR 2)', () => {
+  const runWith = async (memory: (who: { handle: string }, channel: { id: string }) => Promise<TurnMemory>) => {
+    const b = await bench()
+    const asked: string[] = []
+    const tasks = new TaskScheduler({
+      service: b.service, engine: b.engine, prices: PRICES, grants: b.grants, dataDir: '/tmp/mndt-task-runs', timeZone: ZONE,
+      warn: () => undefined, now: () => reunion(26, 8, 2),
+      memory: async (who, channel) => { asked.push(`${who.handle} ${channel.id}`); return memory(who, channel) },
+    })
+    await b.approve()
+    await tasks.tick()
+    await tasks.settled()
+    return { b, asked, published: (await b.runsIn(b.channel.id))[0] }
+  }
+
+  it('as its channel\'s reader; the prompt carries the notes, the run keeps how many it read, never what', async () => {
+    const { b, asked, published } = await runWith(async () => ({ notes: [{ kind: 'fact', scope: 'group', text: 'Facture 42 payée.' }] }))
+    expect(asked).toEqual([`compta ${b.channel.id}`])
+    expect(b.engine.runs[0]?.prompt).toContain('Facture 42 payée.')
+    expect(published?.mission?.memoryRead).toEqual({ count: 1, byScope: { group: 1 } })
+    expect(JSON.stringify(published?.mission)).not.toContain('Facture 42 payée.')
+  })
+
+  it('a memory that cannot be read: said in the prompt and on the run, which still runs', async () => {
+    const { b, published } = await runWith(async () => { throw new Error('down') })
+    expect(b.engine.runs[0]?.prompt).toContain('indisponible pour ce tour')
+    expect([published?.mission?.status, published?.mission?.memoryUnavailable]).toEqual(['done', true])
   })
 })
