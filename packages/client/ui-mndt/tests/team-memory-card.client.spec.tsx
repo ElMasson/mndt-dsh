@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatAgent, ChatChannel } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
+import { CardView, ChannelThread } from '../src/client/ChannelView.tsx'
 import type { ThreadCard } from '../src/client/ChannelView.tsx'
 import { memoryProposalOf, memoryScopeProposalOf } from '../src/client/memory.tsx'
+import { createMockChat } from '../src/client/mockChat.ts'
 import { WebCard } from '../src/client/TeamFeed.tsx'
 
 afterEach(cleanup)
@@ -151,5 +153,61 @@ describe('a note an agent proposes to move', () => {
     draw(moveOf({ noteId: 'mem_1' }))
     expect(screen.getByTestId('memory-unreadable')).toBeTruthy()
     expect(validate()).toBeNull()
+  })
+})
+
+describe('a memory card being written (`writing`, #195)', () => {
+  it('approved, its note being written: said, and no button in either look', () => {
+    draw(cardOf(company, { state: 'writing', canDecide: true, decidedBy: you, decidedAt: at }))
+    const card = screen.getByTestId('chat-card')
+    expect(card.getAttribute('data-state')).toBe('writing')
+    expect(card.textContent).toContain('En cours d\'écriture')
+    expect(screen.getByTestId('card-writing').textContent).toBe('Validée : la note s\'écrit dans la mémoire.')
+    expect(card.textContent).not.toContain('Rejetée')
+    expect(within(card).queryAllByRole('button')).toHaveLength(0)
+    cleanup()
+    render(<CardView card={cardOf(company, { state: 'writing' })} canDecide onDecide={vi.fn()} t={chatFrench} />)
+    expect(screen.getByTestId('card-writing')).toBeTruthy()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('a state this page does not know: said, never a button, never « rejected »', () => {
+    for (const odd of ['archived', 7, null]) {
+      draw(cardOf(company, { state: odd, canDecide: true }))
+      const card = screen.getByTestId('chat-card')
+      expect(card.getAttribute('data-state')).toBe('unknown')
+      expect(card.textContent).toContain('État inconnu')
+      expect(card.textContent).not.toContain('Rejetée')
+      expect(within(card).queryAllByRole('button')).toHaveLength(0)
+      cleanup()
+      render(<CardView card={cardOf(company, { state: odd })} canDecide onDecide={vi.fn()} t={chatFrench} />)
+      expect(screen.getByTestId('card-state-unknown')).toBeTruthy()
+      expect(screen.queryAllByRole('button')).toHaveLength(0)
+    }
+  })
+})
+
+describe('a personal note\'s card born in a team channel', () => {
+  const lane: ChatChannel = { ...channel, id: 'lane_1', name: 'lane', title: '', kind: 'solo' }
+  const mine = { kind: 'fact', text: 'Je préfère le matin', scope: { kind: 'person', id: you } }
+  const personal = cardOf(mine, { channelId: 'lane_1', canDecide: true })
+  const thread = async (where: ChatChannel, look?: 'mndt-web'): Promise<void> => {
+    cleanup()
+    const chat = createMockChat({ you, agents: [], channels: [channel, lane], messages: [] }, () => Date.parse(at))
+    render((
+      <ChannelThread chat={chat} channel={where} agents={[]} cards={[personal]} canDecide onDecide={vi.fn()} t={chatFrench} look={look} />
+    ))
+    await screen.findByTestId('chat-thread')
+  }
+
+  it('shows once, in the person\'s lane, in either look; never in the team channel', async () => {
+    for (const look of [undefined, 'mndt-web'] as const) {
+      await thread(lane, look)
+      await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(1) })
+      expect(within(screen.getByTestId('loose-cards')).getByTestId('chat-card')).toBeTruthy()
+      await thread(channel, look)
+      expect(screen.queryByTestId('chat-card')).toBeNull()
+      expect(screen.queryByTestId('loose-cards')).toBeNull()
+    }
   })
 })

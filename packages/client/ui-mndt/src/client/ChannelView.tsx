@@ -16,8 +16,8 @@ import { helpOf } from './help.tsx'
 import { councilOf } from './council.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { ChatRefusal } from './chat.ts'
-import type { ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
+import { cardStateOf, ChatRefusal } from './chat.ts'
+import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
@@ -27,7 +27,7 @@ import { isHostDown } from './hostDown.ts'
 import { renderBrief } from './markdown.tsx'
 import { authorName, mergeThread, personName, settledTurns } from './thread.ts'
 import { clock, euros, pageLanguage } from './format.ts'
-import { DaySeparator, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
+import { DaySeparator, WebCard, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
 
 export { euros } from './format.ts'
 
@@ -42,7 +42,7 @@ export interface ThreadCard extends ApprovalRow {
   readonly channelId?: string
   readonly messageId?: string
   /** Absent on a pending card read from the page state. */
-  readonly state?: 'pending' | 'approved' | 'rejected'
+  readonly state?: CardState
   readonly decidedBy?: string
   readonly decidedAt?: string
   readonly reason?: string
@@ -226,7 +226,8 @@ export function CardView(props: {
   readonly t: ChatTranslate
 }): ReactNode {
   const { card, t } = props
-  const decided = card.state === 'approved' || card.state === 'rejected'
+  const state = cardStateOf(card.state)
+  const decided = state === 'approved' || state === 'rejected'
   const [refusing, setRefusing] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -237,7 +238,7 @@ export function CardView(props: {
     setBusy(false)
   }
   return (
-    <article className="mndt-post-card" data-kind="approval" data-state={card.state ?? 'pending'} data-testid="chat-card">
+    <article className="mndt-post-card" data-kind="approval" data-state={state} data-testid="chat-card">
       <div className="mndt-post-head">
         <span className="mndt-post-kind">{t('card')}</span>
         <span className="mndt-hint">{t('askedBy', { name: card.requestedBy })}</span>
@@ -250,6 +251,11 @@ export function CardView(props: {
             ? t('cardApproved', { name: personName(card.decidedBy ?? ''), time: clock(card.decidedAt ?? '') })
             : t('cardRefused', { name: personName(card.decidedBy ?? ''), time: clock(card.decidedAt ?? ''), reason: card.reason ?? '' })}
         </p>
+      ) : state === 'writing' ? (
+        // Approved, its note being written: no button, nothing to decide twice.
+        <p className="mndt-post-meta" data-testid="card-writing">{t('cardWriting')}</p>
+      ) : state === 'unknown' ? (
+        <p className="mndt-post-meta" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
       ) : props.canDecide ? (
         <div className="mndt-post-actions">
           <button type="button" className="mndt-button" data-tone="primary" disabled={busy} onClick={() => { void decide('approved') }}>{t('approve')}</button>
@@ -258,7 +264,7 @@ export function CardView(props: {
           )}
         </div>
       ) : undefined}
-      {refusing && !decided ? (
+      {refusing && state === 'pending' ? (
         <form className="mndt-row" onSubmit={(event) => { event.preventDefault(); if (reason.trim() !== '') void decide('rejected', reason.trim()) }}>
           <input className="mndt-input" aria-label={t('refuseReason')} placeholder={t('refuseReason')} value={reason} onChange={(event) => { setReason(event.target.value) }} />
           {/* The Host refuses a refusal without a reason: the page asks for it first. */}
@@ -498,6 +504,10 @@ export function ChannelThread(props: {
 
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
+  // A card asked here without a message (a personal note's card, in its person's lane alone, #195):
+  // after the thread, once, by date; never in the team channel it was born in (its channelId is the lane).
+  const loose = [...props.cards.filter(card => card.channelId === channel.id && card.messageId === undefined)]
+    .sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0))
 
   return (
     <section className="mndt-thread" aria-label={channel.kind === 'solo' ? t('lane') : `# ${channel.title || channel.name}`}>
@@ -564,6 +574,25 @@ export function ChannelThread(props: {
             t={t}
           />
         ))}
+        {loose.length === 0 ? undefined : (
+          <div className={web ? 'mw-feed-item' : 'mndt-post-cards'} data-testid="loose-cards">
+            {loose.map(card => (web ? (
+              <WebCard
+                key={card.id}
+                card={card}
+                canDecide={card.canDecide ?? props.canDecide}
+                onDecide={props.onDecide}
+                names={props.names}
+                mounted={props.mounted}
+                isOwner={props.isOwner}
+                offered={props.offered}
+                channel={channel}
+                agents={byAgent}
+                t={t}
+              />
+            ) : <CardView key={card.id} card={card} canDecide={card.canDecide ?? props.canDecide} onDecide={props.onDecide} t={t} />))}
+          </div>
+        )}
       </div>
       <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} look={props.look} seed={latestSeed} />
     </section>

@@ -14,6 +14,7 @@ import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from
 import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
+import { cardStateOf } from './chat.ts'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import { ADMIN_CEILING_EUR, AgentSheetView, proposalOf } from './TeamAgentForm.tsx'
 import type { ChatTranslate } from './chatLocales.ts'
@@ -158,11 +159,12 @@ export function agentHandleOf(card: ThreadCard): string | undefined {
 }
 
 /** The verdict of a card, coloured as mndt-web colours it. */
-function StatusBadge(props: { readonly state: ThreadCard['state']; readonly t: ChatTranslate }): ReactNode {
-  const state = props.state ?? 'pending'
-  const [icon, word] = state === 'approved'
-    ? ['CheckCircle2', 'webApproved'] as const
-    : state === 'rejected' ? ['XCircle', 'webRejected'] as const : ['UserRound', 'webPending'] as const
+function StatusBadge(props: { readonly state: unknown; readonly t: ChatTranslate }): ReactNode {
+  const state = cardStateOf(props.state)
+  const [icon, word] = state === 'approved' ? ['CheckCircle2', 'webApproved'] as const
+    : state === 'rejected' ? ['XCircle', 'webRejected'] as const
+      : state === 'writing' ? ['Clock', 'webWriting'] as const
+        : state === 'unknown' ? ['AlertTriangle', 'webStateUnknown'] as const : ['UserRound', 'webPending'] as const
   return (
     <span className="mw-status" data-state={state}>
       <Icon name={icon} size={14} />
@@ -195,7 +197,7 @@ export function WebCard(props: {
   readonly t: ChatTranslate
 }): ReactNode {
   const { card, t } = props
-  const state = card.state ?? 'pending'
+  const state = cardStateOf(card.state)
   const proposal = card.kind === 'propose_agent' ? proposalOf(card.proposal) : undefined
   // The core accepts a proposed ceiling above 5 EUR only from the owner: an admin is told before
   // clicking, and only « Refuser » stays offered to them.
@@ -317,7 +319,13 @@ export function WebCard(props: {
           )}
         </div>
       )}
-      {state !== 'pending' ? (
+      {state === 'writing' ? (
+        // Approved, its note being written: no button, nothing to decide twice.
+        <p className="mw-cannot" data-testid="card-writing">{t('cardWriting')}</p>
+      ) : state === 'unknown' ? (
+        // A state this page does not know: never a button on it, and said.
+        <p className="mw-cannot" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
+      ) : state !== 'pending' ? (
         <div className="mw-decided" data-testid="chat-card-decision">
           <p>
             <b>{state === 'approved' ? t('webApproved') : t('webRejected')}</b>
