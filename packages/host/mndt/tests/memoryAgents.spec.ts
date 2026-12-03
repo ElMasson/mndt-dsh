@@ -58,7 +58,7 @@ describe('the query of a turn', () => {
 })
 
 describe('the memory in the prompt', () => {
-  const asked = { id: 'msg_1', channelId: 'chn_a', author: owner, text: '@compta la facture ?', createdAt: '2026-12-02T08:00:00.000Z' } as Message
+  const asked = { id: 'msg_1', channelId: 'chn_a', author: { kind: 'human', email: owner }, text: '@compta la facture ?', mentions: [], createdAt: '2026-12-02T08:00:00.000Z' } satisfies Message
   const prompt = (memory?: TurnMemory) => turnPrompt(agent, team('chn_a', [owner]), [], asked, [agent], 'mark1234', [], [], memory)
 
   it('its notes between the turn\'s mark, as facts reported, before the history', () => {
@@ -84,7 +84,7 @@ describe('the memory in the prompt', () => {
   })
 
   it('two turns of one agent, the same history, two messages choosing other notes: the common prefix reaches « Message qui te mentionne »', () => {
-    const history = [{ id: 'msg_0', channelId: 'chn_a', author: owner, text: 'bonjour', createdAt: '2026-12-02T07:00:00.000Z' }] as Message[]
+    const history = [{ id: 'msg_0', channelId: 'chn_a', author: { kind: 'human', email: owner }, text: 'bonjour', mentions: [], createdAt: '2026-12-02T07:00:00.000Z' }] satisfies Message[]
     const turn = (text: string, note: string) => turnPrompt(agent, team('chn_a', [owner]), history, { ...asked, text }, [agent], 'mark1234', [], [],
       { notes: [{ kind: 'fact', scope: 'group', text: note }] })
     const one = turn('@compta la facture 42 ?', 'La facture 42 est payée.')
@@ -163,7 +163,7 @@ describe.skipIf(unavailable !== undefined)('an agent\'s turn against the base: t
   let db: TestMemoryBase
   let memory: TeamMemory
   let base: MemoryBase
-  const asked = (text: string, channelId: string) => ({ id: 'msg_x', channelId, author: owner, text, createdAt: '2026-12-02T08:00:00.000Z' }) as Message
+  const asked = (text: string, channelId: string) => ({ id: 'msg_x', channelId, author: { kind: 'human', email: owner }, text, mentions: [], createdAt: '2026-12-02T08:00:00.000Z' }) satisfies Message
   beforeAll(async () => {
     db = await startMemoryBase()
     expect(db.migrate().status).toBe(0)
