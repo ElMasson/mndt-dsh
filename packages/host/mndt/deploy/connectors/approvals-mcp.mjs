@@ -81,14 +81,30 @@ const KINDS = ['send-email', 'publish', 'spend', 'delete']
  * @returns the tools to list.
  */
 async function listedTools() {
-  const mounted = await call('/connectors', { signal: AbortSignal.timeout(1500) })
+  const answer = await call('/connectors', { signal: AbortSignal.timeout(1500) }).catch(() => undefined)
+  // The memory's cards are offered only where the space has a memory base: a tool that
+  // could only refuse has no place in every prompt (03/12). No answer: not offered.
+  const offered = answer?.memory === true ? tools : tools.filter(tool => !MEMORY_CARDS.has(tool.name))
+  const mounted = Promise.resolve(answer)
     // An answer without the list says nothing: the tools as written, never « none ».
-    .then(body => (!Array.isArray(body.connectors) ? undefined : body.connectors
+    .then(body => (body === undefined || !Array.isArray(body.connectors) ? undefined : body.connectors
       .filter(row => row !== null && typeof row === 'object' && row.enabled === true && typeof row.server === 'string')
       .map(row => row.server)))
     // Sorted, each once: the same connectors make the same schema, byte for byte (one cache prefix).
     .then(servers => (servers === undefined ? undefined : [...new Set(servers)].sort()))
     .catch(() => undefined)
+  return withMounted(offered, await mounted)
+}
+
+/** The memory's cards: offered only where the space has a memory base. */
+const MEMORY_CARDS = new Set(['propose_memory', 'propose_memory_scope'])
+
+/**
+ * @param offered - the tools this space is offered. @param mounted - its mounted connectors, if known.
+ * @returns them, propose_agent naming the mounted connectors as its only values.
+ */
+function withMounted(offered, mounted) {
+  const tools = offered
   if (mounted === undefined) return tools
   return tools.map((tool) => {
     if (tool.name !== 'propose_agent') return tool

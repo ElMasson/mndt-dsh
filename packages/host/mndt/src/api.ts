@@ -2339,7 +2339,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
       if (request.method === 'GET' && path === '/connectors') {
         const mounted = options.connectors === undefined ? [] : await options.connectors()
-        return respond(200, { connectors: mounted })
+        // Whether the space has a memory base: the approvals connector offers the memory's cards then alone.
+        return respond(200, { connectors: mounted, memory: options.memory !== undefined })
       }
 
       if (path === '/agents' || path.startsWith('/agents/') || path === '/channels' || path.startsWith('/channels/')) {
