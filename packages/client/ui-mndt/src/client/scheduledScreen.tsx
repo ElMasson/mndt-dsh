@@ -164,6 +164,8 @@ export function ScheduledScreen(props: {
   })
   // The briefing is one task once migrated: never two lines of it, whatever is served during the change.
   const briefed = tasks.some(task => task.briefing)
+  // `auto_briefing` is the contract (A1's migration removes it from the registry): this is only a
+  // defence while both are served during the change, never a rule on a name the model writes.
   const shown = rows?.filter(row => !(briefed && row.id === 'auto_briefing'))
   return (
     <section className="mw-screen" data-testid="team-scheduled">

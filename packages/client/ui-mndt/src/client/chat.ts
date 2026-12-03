@@ -29,6 +29,9 @@ export interface ChatAgent {
   readonly routeUnreachable?: unknown
 }
 
+/** Whose a note is: a person's, a channel's, the company's, an agent's. */
+export type MemoryScope = 'person' | 'group' | 'company' | 'agent'
+
 /** Which tasks to read: a channel's, an agent's, or every one the reader may read (`{}`). */
 export type ScheduleQuery = { readonly channelId: string } | { readonly agentId: string } | Record<string, never>
 
@@ -165,6 +168,11 @@ export interface ChatCard {
   readonly proposal?: unknown
   /** What a propose_context card proposes (`{ text, baseVersion }`, #109), read through `contextProposalOf`. */
   readonly contextProposal?: unknown
+  /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
+  readonly memoryProposal?: unknown
+  /** Whether this reader may validate it, and why not, as the core says. */
+  readonly canApprove?: unknown
+  readonly refusedBecause?: unknown
   /** The mission that asked for it, when one did (such a card belongs to no channel). */
   readonly missionId?: string
   /** The agent whose turn asked for it; `requestedBy` stays the person accountable for the turn. */
@@ -274,6 +282,25 @@ export interface ChatFace {
    * (`GET /machines/members`, rights.write), never what another's shows. Optional: the team page only.
    */
   machine?(): Promise<unknown>
+  /**
+   * The notes this reader may read in a scope (`GET /memory`, tenth jump), as served: read note by
+   * note by the page. Optional: the team page only.
+   */
+  /** Erase a note for good (`DELETE /memory/:id`, owner). */
+  eraseMemory?(id: string): Promise<void>
+  /** The space's domains and who has which (tenth jump, owner), as served: read by domains.tsx. */
+  domains?(): Promise<unknown>
+  addDomain?(id: string): Promise<void>
+  domainImpact?(id: string): Promise<unknown>
+  removeDomain?(id: string): Promise<void>
+  memberDomains?(): Promise<unknown>
+  setMemberDomains?(subject: string, change: { readonly domains: readonly string[]; readonly version: number }): Promise<void>
+  memory?(query: {
+    readonly scope: MemoryScope
+    readonly channelId?: string
+    readonly agentId?: string
+    readonly q?: string
+  }): Promise<unknown>
   startMachine?(): Promise<unknown>
   stopMachine?(): Promise<unknown>
   machineMembers?(): Promise<unknown>

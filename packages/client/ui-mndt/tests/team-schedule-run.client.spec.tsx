@@ -177,3 +177,29 @@ describe('the morning briefing\'s task', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Le briefing du matin se suspend, il ne se supprime pas.')
   })
 })
+
+describe('C on #187', () => {
+  it('a member who is not the owner sees neither automations nor « Derniers passages »', async () => {
+    const automations = vi.fn(async () => ({ items: [{ id: 'auto_x', name: 'Autre', at: '07:30', enabled: true }] }))
+    render((
+      <ScheduledScreen
+        api={{ automations } as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations={false}
+        missions={[{ id: 'm', kind: 'briefing', prompt: 'x', status: 'done', createdBy: you, createdAt: at }]}
+        tasks={{ face: faceOf(task()), agents: [], where: () => 'ma lane' }}
+      />
+    ))
+    await screen.findByTestId('schedule-row')
+    expect(automations).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('scheduled-row')).toBeNull()
+    expect(screen.queryByText('Derniers passages')).toBeNull()
+    expect(screen.queryByText('Chargement…')).toBeNull()
+  })
+
+  it('a refusal of a code the page does not know reads the generic sentence, never the served text', async () => {
+    await draw({ schedules: async () => [task()], runSchedule: async () => { throw new ChatRefusal('sk-live 10.0.0.4 boom', 409, 'quota-exploded') } })
+    click()
+    const said = (await screen.findByRole('alert')).textContent ?? ''
+    expect(said).toBe('Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.')
+    expect(document.body.textContent).not.toMatch(/sk-live|10\.0\.0\.4|quota/u)
+  })
+})

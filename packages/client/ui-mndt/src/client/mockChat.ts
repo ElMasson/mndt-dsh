@@ -59,6 +59,8 @@ export interface MockSeed {
   readonly skills?: readonly ChatSkill[]
   /** Scheduled tasks as the core serves them (A1's names); the double keeps their `can` as given. */
   readonly schedules?: readonly Record<string, unknown>[]
+  /** The memory's notes as the core would serve them; absent, the double serves no memory route. */
+  readonly memory?: readonly Record<string, unknown>[]
   readonly mounted?: readonly MountedConnector[]
 }
 
@@ -93,6 +95,7 @@ export function createMockChat(
   )
   const channels = new Map(seed.channels.map(c => [c.id, c]))
   const skills = new Map((seed.skills ?? []).map(k => [k.slug, k]))
+  const memory = new Map((seed.memory ?? []).map(n => [String(n.id), n]))
   const schedules = new Map((seed.schedules ?? []).map(s => [String(s.id), s]))
   const scheduleOfId = (id: string): Record<string, unknown> => {
     const row = schedules.get(id)
@@ -373,6 +376,14 @@ export function createMockChat(
         return agent
       })
     },
+    ...(seed.memory === undefined ? {} : {
+      memory(query: { readonly scope: string; readonly q?: string }) {
+        return settle(() => ({
+          notes: [...memory.values()].filter(n => (n.scope as { kind?: string } | undefined)?.kind === query.scope
+            && (query.q === undefined || String(n.text).toLowerCase().includes(query.q.toLowerCase()))),
+        }))
+      },
+    }),
     schedules(query) {
       return settle(() => [...schedules.values()].filter((s) => {
         const d = s.destination as { kind?: string; channelId?: string; member?: string } | undefined

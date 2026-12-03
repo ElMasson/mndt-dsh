@@ -1,0 +1,395 @@
+/**
+ * The space's memory (tenth jump, on the names of `ecran_memoire_B_27-11.md`, validated 27/11): four
+ * tabs, one per scope, a search the core runs, and on a company's note its audience. The screen never
+ * infers a scope nor an audience: it shows what the core serves to this reader, drops what it cannot
+ * read and any note of another scope than the one asked for. A note's text is plain text.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { ChatRefusal } from './chat.ts'
+import type { ChatAgent, ChatChannel, ChatFace, MemoryScope } from './chat.ts'
+import type { ChatTranslate } from './chatLocales.ts'
+import { when } from './format.ts'
+import { Icon } from './Icons.tsx'
+import type { IconName } from './Icons.tsx'
+import { shownName } from './TeamFeed.tsx'
+
+export const ROLES = ['viewer', 'operator', 'admin', 'owner'] as const
+/** Who reads a company's note. */
+export interface Audience { readonly minRole: (typeof ROLES)[number]; readonly domains: readonly string[] }
+
+/** A note as the page reads it. */
+export interface MemoryNote {
+  readonly id: string
+  readonly scope: { readonly kind: MemoryScope; readonly id: string }
+  readonly kind: 'fact' | 'decision' | 'preference' | undefined
+  readonly text: string
+  readonly createdBy: string
+  readonly createdAt: string
+  readonly audience?: Audience
+  readonly source?: { readonly kind: string; readonly at?: string }
+  readonly replaces: boolean
+  /** This reader may erase it for good (the owner), as the core says. */
+  readonly canErase: boolean
+}
+
+const SCOPES: readonly MemoryScope[] = ['person', 'group', 'company', 'agent']
+const KINDS = ['fact', 'decision', 'preference'] as const
+/** A domain's name, as the core holds it. */
+export const DOMAIN = /^[a-z0-9][a-z0-9-]{0,31}$/u
+
+/** @param value - anything. @returns it when it is an object. */
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/** @param value - anything. @returns it when it is a text that says something. */
+export function textOf(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+/** @param raw - an audience as served. @returns it, or undefined: an unknown role or domain is unreadable. */
+export function audienceOf(raw: unknown): Audience | undefined {
+  const a = recordOf(raw)
+  const minRole = ROLES.find(role => role === a?.minRole)
+  const domains: unknown = a?.domains
+  if (minRole === undefined || !Array.isArray(domains)) return undefined
+  const read = domains.filter((d): d is string => typeof d === 'string' && DOMAIN.test(d))
+  return read.length === domains.length ? { minRole, domains: read } : undefined
+}
+
+/**
+ * The longest note: the core's own bound (POST /memory refuses beyond it). A note served longer is cut
+ * to it, never laid out whole; a proposal longer is unreadable (approved only as read whole).
+ */
+export const NOTE_TEXT_MAX = 4000
+
+/** @param raw - a scope as served. @returns it, or undefined. */
+export function scopeOf(raw: unknown): MemoryNote['scope'] | undefined {
+  const s = recordOf(raw)
+  const kind = SCOPES.find(k => k === s?.kind)
+  const id = textOf(s?.id)
+  return kind === undefined || id === undefined ? undefined : { kind, id }
+}
+
+/** @param raw - a note as served. @returns it, or undefined when a field it needs cannot be read. */
+export function noteOf(raw: unknown): MemoryNote | undefined {
+  const n = recordOf(raw)
+  const id = textOf(n?.id)
+  const scope = scopeOf(n?.scope)
+  const text = textOf(n?.text)?.slice(0, NOTE_TEXT_MAX)
+  const createdBy = textOf(n?.createdBy)
+  const createdAt = textOf(n?.createdAt)
+  if (n === undefined || id === undefined || scope === undefined || text === undefined || createdBy === undefined
+    || createdAt === undefined || Number.isNaN(Date.parse(createdAt))) return undefined
+  const audience = audienceOf(n.audience)
+  const source = recordOf(n.source)
+  const sourceKind = textOf(source?.kind)
+  const sourceAt = textOf(source?.at)
+  return {
+    id, scope, text, createdBy, createdAt,
+    kind: KINDS.find(k => k === n.kind),
+    replaces: textOf(n.supersedes) !== undefined,
+    canErase: n.canErase === true,
+    ...(audience === undefined ? {} : { audience }),
+    ...(sourceKind === undefined ? {} : {
+      source: { kind: sourceKind, ...(sourceAt === undefined || Number.isNaN(Date.parse(sourceAt)) ? {} : { at: sourceAt }) },
+    }),
+  }
+}
+
+/** @param audience - who reads. @param t - the copy. @returns it in words. */
+export function audienceWords(audience: Audience, t: ChatTranslate): string {
+  return [t(`memoryRole_${audience.minRole}`), ...audience.domains].join(' · ')
+}
+
+const SOURCES: ReadonlyMap<string, 'memoryFromMessage' | 'memoryFromMail' | 'memoryFromCall' | 'memoryFromMission'> = new Map([
+  ['message', 'memoryFromMessage'], ['mail', 'memoryFromMail'], ['call', 'memoryFromCall'], ['mission', 'memoryFromMission'],
+] as const)
+
+/** @param source - where a note comes from. @param t - the copy. @returns it in words, or undefined. */
+export function sourceWords(source: MemoryNote['source'], t: ChatTranslate): string | undefined {
+  const key = source === undefined ? undefined : SOURCES.get(source.kind)
+  return key === undefined ? undefined : `${t(key)}${source?.at === undefined ? '' : ` (${when(source.at)})`}`
+}
+
+/** One note. */
+export function MemoryCard(props: {
+  readonly note: MemoryNote
+  readonly names?: Readonly<Record<string, string>> | undefined
+  readonly children?: ReactNode
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { note, t } = props
+  const from = sourceWords(note.source, t)
+  return (
+    <article className="mw-memory-card" data-testid="memory-note" data-id={note.id}>
+      <p className="mw-memory-text">{note.text}</p>
+      <p className="mw-memory-meta">
+        <span className="mw-chip">{t(note.kind === undefined ? 'memoryKind_other' : `memoryKind_${note.kind}`)}</span>
+        <span>{t('memoryKeptBy', { name: shownName(note.createdBy, props.names), date: when(note.createdAt) })}</span>
+        {from === undefined ? undefined : <span data-testid="memory-source">{from}</span>}
+        {note.replaces ? <span>{t('memoryReplaces')}</span> : undefined}
+      </p>
+      {note.scope.kind !== 'company' ? undefined : (
+        // Never read as « everyone » for want of an audience: an unreadable one is said.
+        <p className="mw-memory-meta" data-testid="memory-audience">
+          {note.audience === undefined ? t('memoryAudienceUnknown') : t('memoryAudience', { who: audienceWords(note.audience, t) })}
+        </p>
+      )}
+      {props.children}
+    </article>
+  )
+}
+
+/** A fact an agent proposes to remember (`propose_memory`), as the page reads it. */
+export interface MemoryProposal {
+  readonly kind: (typeof KINDS)[number]
+  readonly text: string
+  readonly scope: MemoryNote['scope']
+  readonly audience?: Audience
+  readonly source?: NonNullable<MemoryNote['source']>
+}
+
+/**
+ * @param card - a card. @returns what it proposes to remember, or undefined: a field that is present is
+ * never dropped, so what is validated is never less than what the core holds; a company's note
+ * without a readable audience is unreadable.
+ */
+export function memoryProposalOf(card: { readonly kind: string }): MemoryProposal | undefined {
+  if (card.kind !== 'propose_memory') return undefined
+  const p = recordOf((card as { readonly memoryProposal?: unknown }).memoryProposal)
+  const kind = KINDS.find(k => k === p?.kind)
+  const text = textOf(p?.text)
+  const scope = scopeOf(p?.scope)
+  if (p === undefined || kind === undefined || text === undefined || text.length > NOTE_TEXT_MAX || scope === undefined) return undefined
+  const audience = p.audience === undefined ? undefined : audienceOf(p.audience)
+  // An audience belongs to a company's note, and only to it.
+  if ((scope.kind === 'company') !== (audience !== undefined) || (p.audience !== undefined && audience === undefined)) return undefined
+  if (p.source === undefined) return { kind, text, scope, ...(audience === undefined ? {} : { audience }) }
+  const raw = recordOf(p.source)
+  const from = textOf(raw?.kind)
+  const at = raw?.at === undefined ? undefined : textOf(raw.at)
+  if (from === undefined || !SOURCES.has(from)) return undefined
+  if (raw?.at !== undefined && (at === undefined || Number.isNaN(Date.parse(at)))) return undefined
+  return {
+    kind, text, scope, ...(audience === undefined ? {} : { audience }),
+    source: { kind: from, ...(at === undefined ? {} : { at }) },
+  }
+}
+
+/**
+ * @param card - a propose_memory card. @param proposal - what it proposes. @param t - the copy.
+ * @returns why this reader may not validate it, as the core says; undefined when they may.
+ */
+export function memoryRefusedWords(card: object, proposal: MemoryProposal, t: ChatTranslate): string | undefined {
+  const { canApprove, refusedBecause } = card as { readonly canApprove?: unknown; readonly refusedBecause?: unknown }
+  if (refusedBecause === 'domain-missing' && proposal.audience !== undefined && proposal.audience.domains.length > 0) {
+    return t('memoryDomainMissing', { domains: proposal.audience.domains.join(', ') })
+  }
+  // Any other reason, a future one included, blocks the same way.
+  return refusedBecause !== undefined || (canApprove !== undefined && canApprove !== true) ? t('memoryNotYours') : undefined
+}
+
+/** The whole proposal, read-only, so one click validates what was read. */
+export function MemoryProposalSheet(props: {
+  readonly proposal: MemoryProposal
+  readonly where: string
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { proposal, t } = props
+  const from = sourceWords(proposal.source, t)
+  return (
+    <div className="mw-context" data-testid="memory-proposal">
+      <p className="mw-memory-text" data-testid="memory-proposed">{proposal.text}</p>
+      <p className="mw-memory-meta">
+        <span>{t('memoryField_kind', { value: t(`memoryKind_${proposal.kind}`) })}</span>
+        <span>{t('memoryField_scope', { value: props.where })}</span>
+        {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t) })}</span>}
+        {from === undefined ? undefined : <span>{from}</span>}
+      </p>
+    </div>
+  )
+}
+
+/** Erase a note for good: folded, then confirmed in place. No undo, and none promised. */
+function EraseNote(props: {
+  readonly erase: () => Promise<void>
+  readonly days: number | undefined
+  readonly onErased: () => void
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { t } = props
+  const [step, setStep] = useState<'closed' | 'open' | 'confirm'>('closed')
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState(false)
+  const inFlight = useRef(false)
+  const erase = async (): Promise<void> => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    setRefused(false)
+    try {
+      await props.erase()
+      props.onErased()
+    } catch {
+      setRefused(true)
+    }
+    inFlight.current = false
+    setBusy(false)
+  }
+  if (step === 'closed') {
+    return <button type="button" className="mw-text-button" aria-label={t('memoryMore')} onClick={() => { setStep('open') }}>…</button>
+  }
+  if (step === 'open') {
+    return (
+      <div className="mw-ctx-actions">
+        <button type="button" className="mw-text-button" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
+        <button type="button" className="mw-text-button" onClick={() => { setStep('closed') }}>{t('cancel')}</button>
+      </div>
+    )
+  }
+  return (
+    <div data-testid="memory-erase-confirm">
+      <p className="mw-ctx-small">
+        {t('memoryEraseAsk')}
+        {' '}{props.days === undefined ? t('memoryEraseBackups') : t(props.days === 1 ? 'memoryEraseDay' : 'memoryEraseDays', { n: props.days })}
+      </p>
+      {refused ? <p className="mw-ctx-error" role="alert">{t('memoryEraseRefused')}</p> : undefined}
+      <div className="mw-ctx-actions">
+        <button type="button" className="mw-text-button" data-tone="danger" disabled={busy} onClick={() => { void erase() }}>{t('memoryErase')}</button>
+        <button type="button" className="mw-text-button" disabled={busy} onClick={() => { setStep('closed') }}>{t('cancel')}</button>
+      </div>
+    </div>
+  )
+}
+
+const TABS: readonly { readonly scope: MemoryScope; readonly icon: IconName }[] = [
+  { scope: 'person', icon: 'Lock' }, { scope: 'group', icon: 'Hash' }, { scope: 'company', icon: 'Building2' }, { scope: 'agent', icon: 'Bot' },
+]
+
+/** The memory place: four tabs, a search; `fallback` where the core serves no memory yet. */
+export function MemoryScreen(props: {
+  readonly face: Pick<ChatFace, 'memory' | 'eraseMemory'>
+  readonly channels: readonly ChatChannel[]
+  readonly agents: readonly ChatAgent[]
+  readonly names?: Readonly<Record<string, string>> | undefined
+  readonly title: string
+  readonly fallback: ReactNode
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { face, t } = props
+  const [scope, setScope] = useState<MemoryScope>('person')
+  const [typed, setTyped] = useState('')
+  const [q, setQ] = useState('')
+  const [notes, setNotes] = useState<readonly MemoryNote[] | undefined>(undefined)
+  const [state, setState] = useState<'ok' | 'failed' | 'absent'>('ok')
+  const [days, setDays] = useState<number | undefined>(undefined)
+  const [erased, setErased] = useState(false)
+  useEffect(() => {
+    if (!erased) return
+    const timer = setTimeout(() => { setErased(false) }, 5000)
+    return () => { clearTimeout(timer) }
+  }, [erased])
+  const asked = useRef(0)
+  const load = useCallback(async (): Promise<void> => {
+    if (face.memory === undefined) return
+    asked.current += 1
+    const mine = asked.current
+    try {
+      const raw = recordOf(await face.memory({ scope, ...(q === '' ? {} : { q }) }))
+      // An older answer never replaces the tab shown now.
+      if (mine !== asked.current) return
+      // A host without the memory base serves the former shape alone (`memories`): the former view.
+      if (raw !== undefined && !('notes' in raw) && Array.isArray(raw.memories)) {
+        setState('absent')
+        return
+      }
+      const rows: unknown = raw?.notes
+      if (!Array.isArray(rows)) throw new Error('unreadable memory')
+      setNotes(rows.map(noteOf).filter((n): n is MemoryNote => n !== undefined && n.scope.kind === scope))
+      const kept: unknown = raw?.eraseRetentionDays
+      setDays(typeof kept === 'number' && Number.isInteger(kept) && kept > 0 ? kept : undefined)
+      setState('ok')
+    } catch (failure) {
+      if (mine !== asked.current) return
+      setNotes(undefined)
+      setState(failure instanceof ChatRefusal && failure.status === 404 ? 'absent' : 'failed')
+    }
+  }, [face, scope, q])
+  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const timer = setTimeout(() => { setQ(typed.trim().slice(0, 200)) }, 300)
+    return () => { clearTimeout(timer) }
+  }, [typed])
+  if (face.memory === undefined || state === 'absent') return props.fallback
+  const placeOf = (note: MemoryNote): string | undefined => {
+    if (scope === 'group') {
+      const channel = props.channels.find(c => c.id === note.scope.id)
+      return channel === undefined ? t('memoryPlaceUnknown') : `# ${channel.title || channel.name}`
+    }
+    if (scope !== 'agent') return undefined
+    const agent = props.agents.find(a => a.id === note.scope.id)
+    return agent === undefined ? t('memoryPlaceUnknown') : `@${agent.handle}`
+  }
+  const places = new Map<string | undefined, MemoryNote[]>()
+  for (const note of notes ?? []) places.set(placeOf(note), [...places.get(placeOf(note)) ?? [], note])
+  return (
+    <section className="mw-screen" data-testid="team-memory">
+      <h1 className="mw-title">{props.title}</h1>
+      <p className="mw-intro">{t('memoryIntro')}</p>
+      <div className="mw-pills" role="tablist" aria-label={t('memoryTabs')}>
+        {TABS.map(tab => (
+          <button
+            key={tab.scope}
+            type="button"
+            role="tab"
+            className="mw-pill"
+            aria-selected={tab.scope === scope}
+            aria-pressed={tab.scope === scope}
+            onClick={() => { if (tab.scope !== scope) { setNotes(undefined); setScope(tab.scope) } }}
+          >
+            <Icon name={tab.icon} size={14} /> {t(`memoryTab_${tab.scope}`)}
+          </button>
+        ))}
+      </div>
+      <input
+        type="search"
+        className="mw-input"
+        value={typed}
+        maxLength={200}
+        placeholder={t('memorySearch')}
+        aria-label={t('memorySearch')}
+        onChange={(event) => { setTyped(event.target.value) }}
+      />
+      <div role="tabpanel" aria-label={t(`memoryTab_${scope}`)} className="mw-memory-column">
+        {erased ? <p className="mw-ctx-small" role="status" data-testid="memory-erased">{t('memoryErased')}</p> : undefined}
+        {state === 'failed' ? <p className="mw-empty" role="alert">{t('memoryUnreadable')}</p> : undefined}
+        {state === 'ok' && notes === undefined ? <p className="mw-empty">{t('memoryLoading')}</p> : undefined}
+        {notes?.length === 0 ? <p className="mw-memory-none">{t(q === '' ? 'memoryNone' : 'memoryNoneFound')}</p> : undefined}
+        {[...places].map(([place, rows]) => (
+          <section key={place ?? ''} className="mw-memory-column" aria-label={place}>
+            {place === undefined ? undefined : <h2 className="mw-memory-title">{place}</h2>}
+            {rows.map(note => (
+              <MemoryCard key={note.id} note={note} names={props.names} t={t}>
+                {!note.canErase || face.eraseMemory === undefined ? undefined : (
+                  <EraseNote
+                    erase={() => face.eraseMemory?.(note.id) ?? Promise.resolve()}
+                    days={days}
+                    onErased={() => {
+                      setErased(true)
+                      // Gone at once here too; the list read again confirms it.
+                      setNotes(held => held?.filter(n => n.id !== note.id))
+                      void load()
+                    }}
+                    t={t}
+                  />
+                )}
+              </MemoryCard>
+            ))}
+          </section>
+        ))}
+      </div>
+    </section>
+  )
+}

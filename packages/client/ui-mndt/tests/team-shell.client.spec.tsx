@@ -130,7 +130,7 @@ function face(page: PageStateRow): MndtFace {
     get: (_target, key) => {
       if (key === 'state') return async () => page
       if (key === 'members') return async () => []
-      if (key === 'search') return async () => []
+      if (key === 'search') return async () => ({ hits: [], memoryUnavailable: false })
       return refusal
     },
   }) as MndtFace
@@ -158,6 +158,22 @@ describe('the page in the team frame', () => {
     expect(screen.getByTestId('team-pending').textContent).toContain('Rien ne requiert votre attention pour le moment.')
     fireEvent.click(within(nav).getByRole('button', { name: 'Mémoire' }))
     expect(screen.getByTestId('team-memory').textContent).toContain('Rien n\'est encore mémorisé.')
+  })
+
+  it('a memory base that does not answer is said as an outage, never as an empty memory', async () => {
+    render(<CollabPage api={face(state({ memories: [], memoryUnavailable: true }))} team={{}} />)
+    fireEvent.click(within(await screen.findByTestId('side-nav')).getByRole('button', { name: 'Mémoire' }))
+    const memory = screen.getByTestId('team-memory')
+    expect(within(memory).getByTestId('memory-unavailable').textContent).toContain('La mémoire ne répond pas pour l\'instant')
+    expect(memory.textContent).not.toContain('Rien n\'est encore mémorisé.')
+    expect(memory.querySelectorAll('.mw-memory-column').length).toBe(0)
+  })
+
+  it('a note longer than the core allows is cut at 4000 characters, never laid out whole', async () => {
+    const memories = [{ ...state().memories[0]!, id: 'mem_long', text: 'x'.repeat(5000) }]
+    render(<CollabPage api={face(state({ memories }))} team={{}} />)
+    fireEvent.click(within(await screen.findByTestId('side-nav')).getByRole('button', { name: 'Mémoire' }))
+    expect(screen.getByTestId('team-memory-card').querySelector('.mw-memory-text')?.textContent?.length).toBe(4000)
   })
 
   it('Mémoire shows what the team remembers', async () => {
@@ -418,9 +434,10 @@ describe('Agents and Réglages, as mndt-web draws them', () => {
     const page = state()
     const refusal = new Proxy({}, {
       get: (_t, key) => key === 'state' ? async () => page
-        : key === 'members' || key === 'search' ? async () => []
-          : key === 'automations' ? async () => { throw new FaceRefusal('not found', 404) }
-            : async () => { throw new Error('non utilise') },
+        : key === 'members' ? async () => []
+          : key === 'search' ? async () => ({ hits: [], memoryUnavailable: false })
+            : key === 'automations' ? async () => { throw new FaceRefusal('not found', 404) }
+              : async () => { throw new Error('non utilise') },
     }) as MndtFace
     render(<CollabPage api={refusal} tc={chatFrench} team={{ owner: true }} />)
     fireEvent.click(within(await screen.findByTestId('side-nav')).getByRole('button', { name: 'Tâches planifiées' }))

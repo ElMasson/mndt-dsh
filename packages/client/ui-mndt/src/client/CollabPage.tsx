@@ -6,6 +6,8 @@
  * A channel is a perimeter of responsibility (the team, one mandate, the system),
  * every post is typed, and the approval card is the only place a decision is made.
  */
+import { DomainsScreen, catalogueOf } from './domains.tsx'
+import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
@@ -184,7 +186,7 @@ export interface TeamFrame {
 }
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
-type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings'
+type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains'
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
@@ -211,18 +213,29 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [search, setSearch] = useState<string | undefined>(undefined)
   const [searchIndex, setSearchIndex] = useState(0)
   const [serverHits, setServerHits] = useState<readonly SearchRow[]>([])
+  // The core searched without the memory: its notes are missing from the hits, and that is said.
+  const [searchMemoryOff, setSearchMemoryOff] = useState(false)
 
   useEffect(() => {
     const needle = (search ?? '').trim()
     if (needle.length < 2) {
       setServerHits([])
+      setSearchMemoryOff(false)
       return
     }
     let cancelled = false
     const timer = window.setTimeout(() => {
       api.search(needle)
-        .then((hits) => { if (!cancelled) setServerHits(hits) })
-        .catch(() => { if (!cancelled) setServerHits([]) })
+        .then((answer) => {
+          if (cancelled) return
+          setServerHits(answer.hits)
+          setSearchMemoryOff(answer.memoryUnavailable)
+        })
+        .catch(() => {
+          if (cancelled) return
+          setServerHits([])
+          setSearchMemoryOff(false)
+        })
     }, 200)
     return () => {
       cancelled = true
@@ -541,6 +554,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
+  // The tile shows only where the core serves the domains (tenth jump).
+  const [domainsOn, setDomainsOn] = useState(false)
+  useEffect(() => {
+    if (chat?.domains === undefined || team?.owner !== true || view !== 'settings') return
+    void chat.domains().then((raw) => { setDomainsOn(catalogueOf(raw) !== undefined) }, () => { setDomainsOn(false) })
+  }, [chat, team?.owner, view])
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   const [readsTasks, setReadsTasks] = useState(false)
@@ -1835,30 +1854,43 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             </section>
           )}
           {view !== 'memory' ? undefined : (
-            <section className="mw-screen" data-testid="team-memory">
-              <h1 className="mw-title">{t('shell.memory')}</h1>
-              <p className="mw-intro">{t('shell.memory-intro')}</p>
-              <div className="mw-memory-columns">
-                {MEMORY_COLUMNS.map((column) => {
-                  const notes = state.memories.filter(memory => memory.scope === column.scope)
-                  return (
-                    <section key={column.scope} className="mw-memory-column" aria-label={t(column.title)}>
-                      <h2 className="mw-memory-title"><Icon name={column.icon} />{t(column.title)}</h2>
-                      <p className="mw-memory-help">{t(column.help)}</p>
-                      {notes.length === 0 ? <p className="mw-memory-none">{t('shell.memory-none')}</p> : notes.map(memory => (
-                        <article key={memory.id} className="mw-memory-card" data-testid="team-memory-card">
-                          <p className="mw-memory-text">{memory.text}</p>
-                          <p className="mw-memory-meta">
-                            <span className="mw-chip">{t(kindOf(memory.kind))}</span>
-                            {t('shell.memory-kept-by', { name: shownName(memory.createdBy, team.names) })}
-                          </p>
-                        </article>
-                      ))}
-                    </section>
-                  )
-                })}
-              </div>
-            </section>
+            <MemoryScreen
+              face={chat ?? {}}
+              channels={chatChannels ?? []}
+              agents={chatAgents}
+              names={team.names}
+              title={t('shell.memory')}
+              t={tc}
+              fallback={(
+                <section className="mw-screen" data-testid="team-memory">
+                  <h1 className="mw-title">{t('shell.memory')}</h1>
+                  <p className="mw-intro">{t('shell.memory-intro')}</p>
+                  {/* The base did not answer: no column, never an empty memory (« Rien de retenu ») where it is unread. */}
+                  {state.memoryUnavailable === true ? <p className="mw-empty" role="alert" data-testid="memory-unavailable">{t('shell.memory-unavailable')}</p> : (
+                    <div className="mw-memory-columns">
+                      {MEMORY_COLUMNS.map((column) => {
+                        const notes = state.memories.filter(memory => memory.scope === column.scope)
+                        return (
+                          <section key={column.scope} className="mw-memory-column" aria-label={t(column.title)}>
+                            <h2 className="mw-memory-title"><Icon name={column.icon} />{t(column.title)}</h2>
+                            <p className="mw-memory-help">{t(column.help)}</p>
+                            {notes.length === 0 ? <p className="mw-memory-none">{t('shell.memory-none')}</p> : notes.map(memory => (
+                              <article key={memory.id} className="mw-memory-card" data-testid="team-memory-card">
+                                <p className="mw-memory-text">{memory.text.slice(0, NOTE_TEXT_MAX)}</p>
+                                <p className="mw-memory-meta">
+                                  <span className="mw-chip">{t(kindOf(memory.kind))}</span>
+                                  {t('shell.memory-kept-by', { name: shownName(memory.createdBy, team.names) })}
+                                </p>
+                              </article>
+                            ))}
+                          </section>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+            />
           )}
           {view !== 'channels' ? undefined : (
             <section className="mw-screen" data-testid="team-channels">
@@ -2031,6 +2063,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               t={tc}
             />
           )}
+          {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
+            <DomainsScreen face={chat} names={team.names} t={tc} />
+          )}
           {view !== 'settings' ? undefined : (
             <section className="mw-screen" data-testid="team-settings">
               <h1 className="mw-title">{t('shell.settings')}</h1>
@@ -2046,6 +2081,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     <button type="button" className="mw-tile mw-tile-link" onClick={() => { setView('admin') }}>
                       <span className="mw-tile-title"><Icon name="UserCog" className="mw-slate" />{t('ui.administration')}</span>
                       <span className="mw-tile-text">{t('shell.settings-admin')}</span>
+                    </button>
+                  </li>
+                )}
+                {team.owner !== true || !domainsOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-domains" onClick={() => { setView('domains') }}>
+                      <span className="mw-tile-title"><Icon name="Lock" className="mw-slate" />{tc('domainsTitle')}</span>
+                      <span className="mw-tile-text">{tc('domainsTile')}</span>
                     </button>
                   </li>
                 )}
@@ -2079,6 +2122,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               }}
             />
             <div className="mndt-search-results">
+              {searchMemoryOff && search.trim() !== ''
+                ? <p className="mndt-empty" role="status" data-testid="search-memory-unavailable">{t('shell.search-memory-unavailable')}</p>
+                : undefined}
               {searchHits.length === 0 ? <p className="mndt-empty">{search.trim() === '' ? t('ui.tapez-un-mot-pour-chercher') : t('ui.aucun-resultat')}</p> : undefined}
               {searchHits.map((hit, index) => (
                 <button

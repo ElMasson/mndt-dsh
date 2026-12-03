@@ -9,7 +9,7 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import { fileGrants } from '../src/grants.ts'
@@ -82,6 +82,11 @@ const relance: Automation = {
 
 describe('GET /automations', () => {
   it('serves when each starts next, the instance\'s zone, and the scheduler\'s last pass', async () => {
+    // At 07:00 at La Réunion: the next 09:00 is today's, whatever the hour the suite runs at (it failed
+    // between 09:00 and 09:15, inside the catch-up window, where the next run is « now »). Only Date is frozen.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-26T03:00:00.000Z'))
+    onTestFinished(() => { vi.useRealTimers() })
     const { api, automationsPath } = teamApi({ schedulerAt: '2026-11-26T07:30:00.000Z' })
     await writeAutomations(automationsPath, [relance, { ...relance, id: 'auto_off', enabled: false }])
     const answer = await api({ method: 'GET', path: '/automations', headers: as(owner) })
@@ -90,8 +95,7 @@ describe('GET /automations', () => {
     expect(body.schedulerAt).toBe('2026-11-26T07:30:00.000Z')
     const next = body.items.find(item => item.id === 'auto_relance')?.nextRunAt ?? ''
     // 09:00 at La Réunion is 05:00 UTC.
-    expect(next).toMatch(/T05:00:00\.000Z$/)
-    expect(Date.parse(next)).toBeGreaterThan(Date.now() - (15 * 60_000))
+    expect(next).toBe('2026-11-26T05:00:00.000Z')
     expect(body.items.find(item => item.id === 'auto_off')?.nextRunAt).toBeUndefined()
   })
 
