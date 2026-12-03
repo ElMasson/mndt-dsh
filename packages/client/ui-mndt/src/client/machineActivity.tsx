@@ -42,8 +42,14 @@ function addressOf(raw: unknown): string | undefined {
   }
 }
 
-/** What a run did on a computer, as served: a turn, or the scheduled run a message publishes. */
-export interface MachineRun { readonly actor?: unknown; readonly machineActivity?: unknown }
+/** A run as served: a turn, or the scheduled run a message publishes; what it did on a computer and with the memory. */
+export interface MachineRun {
+  readonly actor?: unknown
+  readonly machineActivity?: unknown
+  /** Read by `memoryWords` (#191). */
+  readonly memoryRead?: unknown
+  readonly memoryUnavailable?: unknown
+}
 
 /** @param m - a message. @returns the scheduled run it publishes; a mission run by hand shows no activity. */
 export function scheduledRunOf(m: ChatMessage): MachineRun | undefined {

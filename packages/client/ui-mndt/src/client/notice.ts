@@ -67,3 +67,37 @@ export function fallbackWords(raw: unknown, t: ChatTranslate): string | undefine
   if (routes.length === 0) return undefined
   return t(routes.length === 1 ? 'routeFallback' : 'routesFallback', { routes: routes.join(', ') })
 }
+
+const MEMORY_SCOPES = ['person', 'group', 'company', 'agent'] as const
+type MemoryScopeKey = 'memoryReadScope_person' | 'memoryReadScope_group' | 'memoryReadScope_company' | 'memoryReadScope_agent'
+
+/** @param n - anything. @returns it when it is a count. */
+function countOf(n: unknown): number | undefined {
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10_000 ? n : undefined
+}
+
+/**
+ * What a run did with the memory (#191), said in fixed sentences: a turn, or a scheduled run.
+ * @param run - `memoryRead` ({ count, byScope }) and `memoryUnavailable` as served.
+ * @param t - the copy.
+ * @returns the sentence and whether it warns; undefined when there is nothing to say (no base, or no
+ * note fitted). The memory unread is never said as « nothing read »; both served, the outage wins.
+ */
+export function memoryWords(
+  run: { readonly memoryRead?: unknown; readonly memoryUnavailable?: unknown },
+  t: ChatTranslate,
+): { readonly text: string; readonly warns: boolean } | undefined {
+  if (run.memoryUnavailable === true) return { text: t('memoryWasUnavailable'), warns: true }
+  const read = typeof run.memoryRead === 'object' && run.memoryRead !== null ? run.memoryRead as Record<string, unknown> : undefined
+  const count = countOf(read?.count)
+  if (count === undefined || count === 0) return undefined
+  const byScope = typeof read?.byScope === 'object' && read.byScope !== null ? read.byScope as Record<string, unknown> : {}
+  const parts = MEMORY_SCOPES.flatMap((scope) => {
+    const n = Object.hasOwn(byScope, scope) ? countOf(byScope[scope]) : undefined
+    return n === undefined || n === 0 ? [] : [`${n} ${t(`memoryReadScope_${scope}` satisfies MemoryScopeKey)}`]
+  })
+  // The breakdown is said only when it adds up: otherwise the count alone.
+  const whole = parts.length > 0 && MEMORY_SCOPES.reduce((sum, s) => sum + (countOf(byScope[s]) ?? 0), 0) === count
+  const head = t(count === 1 ? 'memoryReadOne' : 'memoryReadMany', { n: count })
+  return { text: whole ? t('memoryReadSplit', { head, parts: parts.join(', ') }) : t('memoryReadAlone', { head }), warns: false }
+}
