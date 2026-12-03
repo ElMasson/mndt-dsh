@@ -281,11 +281,18 @@ export class WorkbenchGateway extends TypertRemoteService {
     // routes say it is unavailable, never empty, and the rest of the space runs.
     // Configured but unusable (no password, no slug): unavailable and said, never
     // a silent fallback to state.json (C on #189).
-    // The proof that the plugin loaded, in the operator's log: the rehearsals require
-    // it, so a failed import no longer hides behind a 502 (the tenth jump's lesson).
-    warnOperator(ctx, `host-mndt: loaded, memory schema ${SCHEMA_VERSION ?? 'none'}`)
     const warnMemory = (line: string): void => { warnOperator(ctx, line) }
-    const memory = TeamMemory.fromEnv(process.env, warnMemory)
+    let memory: TeamMemory | undefined
+    try {
+      memory = TeamMemory.fromEnv(process.env, warnMemory)
+    } catch (error: unknown) {
+      warnOperator(ctx, `host-mndt: failed, the memory could not be built (${error instanceof Error ? error.name : 'error'})`)
+      throw error
+    }
+    // The proof that the plugin loaded, in the operator's log, once its memory is built:
+    // the rehearsals require it (plugin-loaded), so a failed load no longer hides behind
+    // a 502 (the tenth jump's lesson). Its time lets them tell this start from an older one.
+    warnOperator(ctx, `host-mndt: loaded, memory schema ${SCHEMA_VERSION ?? 'none'}, at ${new Date().toISOString()}`)
     if (memory !== undefined) {
       reconciled
         .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))

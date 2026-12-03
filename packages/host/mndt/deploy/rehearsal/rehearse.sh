@@ -449,11 +449,13 @@ fi
 # and no failed import. A failed import otherwise showed only as a 502.
 schema_shipped=$(ls "$deploy/memory/migrations" | grep -E '^[0-9]{3}-' | sort | tail -1 | cut -c1-3 | sed 's/^0*//')
 loaded_log=$(mktemp)
+loaded_start=$(docker inspect -f '{{.State.StartedAt}}' $project-workbench 2>/dev/null)
 for _ in $(seq 1 30); do
-  docker exec $project-workbench sh -c 'cat "${DSH_MNDT_WEB_LOG:-/state/web.log}" 2>/dev/null' > "$loaded_log"
-  grep -aq 'host-mndt: loaded\|failed to import' "$loaded_log" && break; sleep 2
+  # The log drive.mjs reads too: the team tenant's, emptied at each start (the previous kept as .1).
+  docker exec $project-workbench sh -c 'cat "${DSH_MNDT_WEB_LOG:-/run/mndt-launch/web.log}" 2>/dev/null' > "$loaded_log"
+  grep -aq 'host-mndt: loaded\|host-mndt: failed\|failed to import' "$loaded_log" && break; sleep 2
 done
-plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}"; rm -f "$loaded_log"
+plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}" "$loaded_start"; rm -f "$loaded_log"
 
 # The memory, as the workbench sees it: the one-shot migration container exited 0
 # with its schema, and the API serves the notes (the base waited for, state.json's
