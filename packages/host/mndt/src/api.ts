@@ -34,9 +34,9 @@ import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
-import { addDomain, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
+import { addDomain, DOMAINS_SENTENCES, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
-import { MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, writerFor } from './memory/cards.ts'
+import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, REFUSED_SENTENCES, writerFor } from './memory/cards.ts'
 import type { MemoryScopeKind } from './memory/base.ts'
 import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
@@ -327,7 +327,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
   const domainsRefusal = (error: unknown): MndtApiResponse => {
     if (!(error instanceof DomainsRefusal)) throw error
     const status = error.code === 'domains-changed' ? 409 : error.code === 'unknown-member' ? 404 : error.code === 'unreadable' ? 503 : 400
-    return respond(status, { error: error.message, code: error.code })
+    return respond(status, { error: DOMAINS_SENTENCES[error.code], code: error.code })
   }
   /** @param memory - the space's memory. @returns its base when ready, else the refusal: said, never an empty memory. */
   const memoryBase = (memory: TeamMemory): { base: NonNullable<ReturnType<TeamMemory['ready']>> } | { refused: MndtApiResponse } => {
@@ -1283,7 +1283,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             const table = await grants.grants()
             const right = await memoryCardRight(memory, await memoryReaderOf(options.memory as TeamMemory, identity),
               table.ok ? roleOf(table.grants, identity) : undefined, approval)
-              .catch(() => ({ canApprove: false, refusedBecause: MEMORY_UNAVAILABLE }))
+              .catch(() => ({ canApprove: false, refusedBecause: 'memory-unavailable' as const }))
             const why = right.refusedBecause === undefined ? {} : { refusedBecause: right.refusedBecause }
             return { ...approval, canDecide: right.canApprove, canApprove: right.canApprove, ...why }
           }))
@@ -1450,7 +1450,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (kind === 'propose_memory') memoryProposal = memoryProposalOf(input.memory, turnScope)
             else memoryScopeProposal = memoryScopeProposalOf(input.memory, turnScope)
           } catch (error) {
-            if (error instanceof MemoryCardRefusal) return respond(400, { error: error.message, code: 'memory-card-invalid' })
+            if (error instanceof MemoryCardRefusal) return respond(400, { error: CARD_REFUSALS[error.code], code: 'memory-card-invalid', field: error.code })
             throw error
           }
         }
@@ -1501,13 +1501,15 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const right = await memoryCardRight(available.base, reader, role, card).catch((error: unknown) => { throw error })
           // Rejecting: whoever could approve it, or a decider (rights.write).
           if (input.decision === 'rejected' && !right.canApprove && !(table.ok && can(table.grants, identity, 'rights.write').allowed)) {
-            return respond(403, { error: right.refusedBecause ?? 'cette carte n’est pas la vôtre', code: 'not-allowed' })
+            return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
           }
           if (input.decision === 'approved') {
             if (request.headers?.['x-mndt-shows-proposal'] !== '1') {
               return respond(409, { error: 'this card proposes a note: approve it from a screen that shows the whole proposal (x-mndt-shows-proposal)', code: 'shows-proposal-required' })
             }
-            if (!right.canApprove) return respond(403, { error: right.refusedBecause ?? 'cette note sort de vos droits', code: 'not-allowed' })
+            if (!right.canApprove) {
+              return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
+            }
             try {
               if (card.memoryProposal !== undefined) {
                 const proposal = card.memoryProposal

@@ -199,31 +199,25 @@ const tools = [
   },
   {
     name: 'propose_memory',
-    description: 'Propose a note for the team\'s memory, as a card a person approves. Writes nothing: approval keeps exactly this note, for that scope.',
+    description: 'Propose a note for the team memory; a person approves. Writes nothing.',
     inputSchema: {
       type: 'object',
       properties: {
         kind: { type: 'string', enum: ['fact', 'decision', 'preference'] },
-        text: { type: 'string', description: 'The note, ≤ 4 000 chars, one fact or decision' },
-        scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'], description: 'person: the one who asked you; group: this channel; agent: you; company: everyone, by role' },
-        minRole: { type: 'string', enum: ['viewer', 'operator', 'admin', 'owner'], description: 'company only: who may read it (required for company)' },
-        domains: { type: 'array', items: { type: 'string' }, description: 'company only: domains one of which a reader must hold' },
-        source: { type: 'string', enum: ['message', 'mail', 'call', 'mission'], description: 'Where it comes from' },
+        text: { type: 'string' },
+        scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] },
+        minRole: { type: 'string', enum: ['viewer', 'operator', 'admin', 'owner'], description: 'company only' },
+        domains: { type: 'array', items: { type: 'string' } },
       },
       required: ['kind', 'text', 'scope'],
     },
   },
   {
     name: 'propose_memory_scope',
-    description: 'Propose to move a note of the memory to another scope, as a card its author approves. Moves nothing yet.',
+    description: 'Propose moving a note; its author approves. Moves nothing.',
     inputSchema: {
       type: 'object',
-      properties: {
-        noteId: { type: 'string' },
-        scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] },
-        minRole: { type: 'string', enum: ['viewer', 'operator', 'admin', 'owner'], description: 'company only (required for company)' },
-        domains: { type: 'array', items: { type: 'string' } },
-      },
+      properties: { noteId: { type: 'string' }, scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] }, minRole: { type: 'string' } },
       required: ['noteId', 'scope'],
     },
   },
@@ -315,7 +309,7 @@ async function run(name, args) {
   }
   if (name === 'propose_memory' || name === 'propose_memory_scope') {
     const memory = {}
-    for (const key of ['kind', 'text', 'scope', 'minRole', 'domains', 'source', 'noteId']) {
+    for (const key of ['kind', 'text', 'scope', 'minRole', 'domains', 'noteId']) {
       if (args[key] !== undefined) memory[key] = args[key]
     }
     const body = await call('/approvals', { method: 'POST', body: JSON.stringify({ kind: name, payload: {}, memory }) })

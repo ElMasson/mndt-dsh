@@ -10,13 +10,44 @@ import type { MemoryAudience, MemoryProposal, MemoryScopeProposal, MemoryScopeRe
 import type { MemoryBase, MemoryReader } from './base.ts'
 import { DOMAIN_ID } from './domains.ts'
 
+/** Why a memory card was refused as asked, by code: its sentence is the host's (CARD_REFUSALS), never an error's own text. */
+export type CardRefusalCode = 'kind' | 'text' | 'scope' | 'min-role' | 'domains' | 'asker' | 'note-id'
+
+/** The host's sentence for each refusal of a card as asked. */
+export const CARD_REFUSALS: Readonly<Record<CardRefusalCode, string>> = {
+  kind: 'le genre est fact, decision ou preference',
+  text: 'le texte fait de 1 à 4 000 caractères',
+  scope: 'la portée est person, group, agent ou company',
+  'min-role': 'une note de l’entreprise dit qui peut la lire (minRole)',
+  domains: 'des domaines invalides',
+  asker: 'une note personnelle se propose en répondant à une personne',
+  'note-id': 'la note à déplacer est nommée par son id',
+}
+
 /** Why a memory card was refused as asked. */
 export class MemoryCardRefusal extends Error {
-  /** @param message - the host's sentence. */
-  constructor(message: string) {
-    super(message)
+  readonly code: CardRefusalCode
+  /** @param code - its code. */
+  constructor(code: CardRefusalCode) {
+    super(CARD_REFUSALS[code])
     this.name = 'MemoryCardRefusal'
+    this.code = code
   }
+}
+
+/** Why a person may not approve a memory card (B's refusedBecause): stable codes, the screen's to say. */
+export type RefusedBecause = 'person-only' | 'member-only' | 'owner-or-admin' | 'role-too-low' | 'domain-missing' | 'author-only' | 'note-gone' | 'memory-unavailable'
+
+/** The host's sentence for each, in the routes' errors alone. */
+export const REFUSED_SENTENCES: Readonly<Record<RefusedBecause, string>> = {
+  'person-only': 'une note personnelle s’approuve par la personne elle-même',
+  'member-only': 'seul un membre du canal l’approuve',
+  'owner-or-admin': 'la mémoire d’un agent s’approuve par un owner ou un admin',
+  'role-too-low': 'votre rôle ne permet pas d’approuver cette note pour ces lecteurs',
+  'domain-missing': 'il vous manque un des domaines de cette note',
+  'author-only': 'seul l’auteur d’une note la déplace',
+  'note-gone': 'cette note n’existe plus, ou vous ne la lisez pas',
+  'memory-unavailable': 'la mémoire est indisponible',
 }
 
 /** The turn a card is asked from: the host's, never the request's. */
@@ -40,26 +71,26 @@ const SOURCES = new Set(['message', 'mail', 'call', 'mission'])
  */
 function scopeOf(raw: Record<string, unknown>, turn: CardTurn): { scope: MemoryScopeRef; audience?: MemoryAudience } {
   if (raw.scope === 'person') {
-    if (turn.asker === undefined) throw new MemoryCardRefusal('une note personnelle se propose en répondant à une personne')
+    if (turn.asker === undefined) throw new MemoryCardRefusal('asker')
     return { scope: { kind: 'person', id: turn.asker } }
   }
   if (raw.scope === 'group') return { scope: { kind: 'group', id: turn.channelId } }
   if (raw.scope === 'agent') return { scope: { kind: 'agent', id: turn.agentId } }
   if (raw.scope === 'company') {
-    if (typeof raw.minRole !== 'string' || !ROLES.has(raw.minRole)) throw new MemoryCardRefusal('une note de l’entreprise dit qui peut la lire (minRole)')
+    if (typeof raw.minRole !== 'string' || !ROLES.has(raw.minRole)) throw new MemoryCardRefusal('min-role')
     const domains = raw.domains === undefined ? [] : raw.domains
-    if (!Array.isArray(domains) || domains.some(id => typeof id !== 'string' || !DOMAIN_ID.test(id))) throw new MemoryCardRefusal('des domaines invalides')
+    if (!Array.isArray(domains) || domains.some(id => typeof id !== 'string' || !DOMAIN_ID.test(id))) throw new MemoryCardRefusal('domains')
     return { scope: { kind: 'company', id: turn.company }, audience: { minRole: raw.minRole as MemoryAudience['minRole'], domains: [...new Set(domains as string[])].sort() } }
   }
-  throw new MemoryCardRefusal('la portée est person, group, agent ou company')
+  throw new MemoryCardRefusal('scope')
 }
 
 /** @param raw - the agent's propose_memory. @param turn - its turn. @returns the proposal, checked. */
 export function memoryProposalOf(raw: unknown, turn: CardTurn): MemoryProposal {
   const input = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
-  if (typeof input.kind !== 'string' || !KINDS.has(input.kind)) throw new MemoryCardRefusal('le genre est fact, decision ou preference')
+  if (typeof input.kind !== 'string' || !KINDS.has(input.kind)) throw new MemoryCardRefusal('kind')
   const text = typeof input.text === 'string' ? input.text.trim() : ''
-  if (text === '' || text.length > 4000) throw new MemoryCardRefusal('le texte fait de 1 à 4 000 caractères')
+  if (text === '' || text.length > 4000) throw new MemoryCardRefusal('text')
   return {
     kind: input.kind as MemoryProposal['kind'], text, ...scopeOf(input, turn),
     ...(typeof input.source === 'string' && SOURCES.has(input.source) ? { source: { kind: input.source as 'message' } } : {}),
@@ -69,50 +100,46 @@ export function memoryProposalOf(raw: unknown, turn: CardTurn): MemoryProposal {
 /** @param raw - the agent's propose_memory_scope. @param turn - its turn. @returns the proposal, checked. */
 export function memoryScopeProposalOf(raw: unknown, turn: CardTurn): MemoryScopeProposal {
   const input = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
-  if (typeof input.noteId !== 'string' || input.noteId.trim() === '') throw new MemoryCardRefusal('la note à déplacer est nommée par son id')
+  if (typeof input.noteId !== 'string' || input.noteId.trim() === '') throw new MemoryCardRefusal('note-id')
   return { noteId: input.noteId.trim(), ...scopeOf(input, turn) }
 }
 
 /** What a reader may do with a memory card. */
 export interface MemoryCardRight {
   readonly canApprove: boolean
-  readonly refusedBecause?: string
+  readonly refusedBecause?: RefusedBecause
 }
 
-/**
- * @param reader - the person, as the base reads them. @param role - their role.
- * @param scope - the note's scope. @param audience - its audience.
- * @returns why they could not write it, in the host's words (the base has the last word).
- */
-function whyNot(reader: MemoryReader, scope: MemoryScopeRef, audience: MemoryAudience | undefined): string {
-  if (scope.kind === 'person') return 'une note personnelle s’approuve par la personne elle-même'
-  if (scope.kind === 'group') return 'seul un membre du canal l’approuve'
-  if (scope.kind === 'agent') return 'la mémoire d’un agent s’approuve par un owner ou un admin'
-  const rank = (role: string | undefined) => ['viewer', 'operator', 'admin', 'owner'].indexOf(role ?? '')
-  if (rank(reader.role) < rank(audience?.minRole)) return 'votre rôle ne couvre pas qui pourra la lire'
-  return 'il vous manque un des domaines de cette note'
-}
+const DECIDERS = new Set<Role | undefined>(['owner', 'admin'])
 
 /**
  * @param base - the memory base. @param reader - the person. @param role - their role.
- * @param card - the card's proposal. @returns whether they may approve it, and why not.
+ * @param card - the card's proposal.
+ * @returns whether they may approve it, and why not (a stable code). A personal note: the
+ * person alone; a channel's: a member; an agent's: an owner or an admin; a company note:
+ * an owner or an admin alone (C, 03/12: never a viewer writing what everyone reads), its
+ * audience within their own role and domains. The base has the last word (writable()).
  */
 export async function memoryCardRight(
   base: MemoryBase, reader: MemoryReader, role: Role | undefined,
   card: { readonly memoryProposal?: MemoryProposal; readonly memoryScopeProposal?: MemoryScopeProposal },
 ): Promise<MemoryCardRight> {
   const target = card.memoryProposal ?? card.memoryScopeProposal
-  if (target === undefined) return { canApprove: false, refusedBecause: 'cette carte ne propose rien' }
-  // An agent's memory: an owner or an admin approves it, reading as that agent.
-  const writer: MemoryReader = target.scope.kind === 'agent' && (role === 'owner' || role === 'admin') ? { ...reader, agent: target.scope.id } : reader
+  if (target === undefined) return { canApprove: false, refusedBecause: 'note-gone' }
+  if (target.scope.kind === 'company' && !DECIDERS.has(role)) return { canApprove: false, refusedBecause: 'role-too-low' }
+  if (target.scope.kind === 'agent' && !DECIDERS.has(role)) return { canApprove: false, refusedBecause: 'owner-or-admin' }
+  const writer = writerFor(reader, role, target.scope)
   if (card.memoryScopeProposal !== undefined) {
     const note = await base.note(writer, card.memoryScopeProposal.noteId)
-    if (note === undefined) return { canApprove: false, refusedBecause: 'cette note n’existe plus, ou vous ne la lisez pas' }
-    if (note.createdBy !== reader.actor) return { canApprove: false, refusedBecause: 'seul l’auteur d’une note la déplace' }
+    if (note === undefined) return { canApprove: false, refusedBecause: 'note-gone' }
+    if (note.createdBy !== reader.actor) return { canApprove: false, refusedBecause: 'author-only' }
   }
   const draft = { scope: target.scope, ...(target.audience === undefined ? {} : { audience: target.audience }), createdBy: reader.actor }
   if (await base.canWrite(writer, draft)) return { canApprove: true }
-  return { canApprove: false, refusedBecause: whyNot(writer, target.scope, target.audience) }
+  if (target.scope.kind === 'person') return { canApprove: false, refusedBecause: 'person-only' }
+  if (target.scope.kind === 'group') return { canApprove: false, refusedBecause: 'member-only' }
+  const rank = (value: string | undefined) => ['viewer', 'operator', 'admin', 'owner'].indexOf(value ?? '')
+  return { canApprove: false, refusedBecause: rank(writer.role) < rank(target.audience?.minRole) ? 'role-too-low' : 'domain-missing' }
 }
 
 /** @param reader - the approver. @param role - their role. @param scope - the note's. @returns the reader they write as. */

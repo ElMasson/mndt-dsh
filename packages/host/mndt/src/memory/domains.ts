@@ -26,6 +26,15 @@ export interface MemberDomains {
   readonly version: number
 }
 
+/** The host's sentence for each refusal of the domains (served by code, never an error's own text). */
+export const DOMAINS_SENTENCES: Readonly<Record<DomainsRefusal['code'], string>> = {
+  unreadable: 'le fichier des rôles ou des domaines ne se lit pas',
+  invalid: 'il faut la liste des domaines et la version lue ; un domaine : minuscules, chiffres et tirets, 32 caractères au plus',
+  'unknown-member': 'cette personne n’a pas de rôle dans l’équipe',
+  'unknown-domain': 'un de ces domaines n’existe pas dans l’espace',
+  'domains-changed': 'ses domaines ont changé depuis votre lecture : relisez-les',
+}
+
 /** Why a change of domains did not apply. */
 export class DomainsRefusal extends Error {
   readonly code: 'unreadable' | 'invalid' | 'unknown-member' | 'unknown-domain' | 'domains-changed'

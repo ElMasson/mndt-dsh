@@ -91,7 +91,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
 
   it('a personal note: the person approves it, in their name; another may not, and is told why; the screen must show it', async () => {
     const card = (await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })).body.approval as Card
-    expect(await cardOf('viewer', card.id)).toMatchObject({ canApprove: false, canDecide: false, refusedBecause: 'une note personnelle s’approuve par la personne elle-même' })
+    expect(await cardOf('viewer', card.id)).toMatchObject({ canApprove: false, canDecide: false, refusedBecause: 'person-only' })
     expect(await cardOf('operator', card.id)).toMatchObject({ canApprove: true, canDecide: true })
     expect((await call('POST', `/approvals/${card.id}/decide`, 'viewer', { decision: 'approved' }, SHOWS)).status).toBe(403)
     expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' })).body).toMatchObject({ code: 'shows-proposal-required' })
@@ -103,12 +103,14 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
 
   it('a company note above someone\'s role: they are told why; an owner approves it; the agent\'s memory is an owner\'s or an admin\'s', async () => {
     const company = (await propose({ kind: 'decision', text: 'Les marges restent entre admins.', scope: 'company', minRole: 'admin' })).body.approval as Card
-    expect(await cardOf('operator', company.id)).toMatchObject({ canApprove: false, refusedBecause: 'votre rôle ne couvre pas qui pourra la lire' })
+    // A company note: an owner or an admin alone approves it (never a viewer writing what everyone reads).
+    expect(await cardOf('operator', company.id)).toMatchObject({ canApprove: false, refusedBecause: 'role-too-low' })
+    expect(await cardOf('viewer', company.id)).toMatchObject({ canApprove: false, refusedBecause: 'role-too-low' })
     expect((await call('POST', `/approvals/${company.id}/decide`, 'owner', { decision: 'approved' }, SHOWS)).status).toBe(200)
     expect((await texts('owner')).map(note => note.text)).toContain('Les marges restent entre admins.')
     expect((await texts('operator')).map(note => note.text)).not.toContain('Les marges restent entre admins.')
     const agentCard = (await propose({ kind: 'preference', text: 'Compta répond en euros.', scope: 'agent' })).body.approval as Card
-    expect(await cardOf('operator', agentCard.id)).toMatchObject({ canApprove: false, refusedBecause: 'la mémoire d’un agent s’approuve par un owner ou un admin' })
+    expect(await cardOf('operator', agentCard.id)).toMatchObject({ canApprove: false, refusedBecause: 'owner-or-admin' })
     expect((await call('POST', `/approvals/${agentCard.id}/decide`, 'owner', { decision: 'approved' }, SHOWS)).status).toBe(200)
     expect((await memory.ready()?.notes({ actor: '', agent: agentId }))?.map(note => note.text)).toEqual(['Compta répond en euros.'])
   })

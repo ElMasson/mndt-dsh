@@ -137,12 +137,13 @@ test('asks propose_agent for instructions in three sections, in order: Rôle, Ob
 test('the card tools stay short, and each says what it does not do', async () => {
   // Their schemas go out with every call of every turn: 4 225 characters
   // before 24/11 (45 % of a « bonjour »), 2 782 after; 3 439 with
-  // propose_schedule (25/11, +656). The long explanations belong in the
-  // server's refusals, not in the schema.
+  // propose_schedule (25/11, +656); 4 258 with propose_memory and
+  // propose_memory_scope (03/12, +819, their descriptions cut to one line). The
+  // long explanations belong in the server's refusals, not in the schema.
   const harness = await start(false)
   const tools = (harness.messages().find(message => message.id === 2)?.result?.tools ?? []) as { name: string; description?: string }[]
-  expect(tools.length).toBe(7)
-  expect(JSON.stringify(tools).length).toBeLessThan(3500)
+  expect(tools.length).toBe(9)
+  expect(JSON.stringify(tools).length).toBeLessThan(4300)
   const said = (name: string): string => tools.find(tool => tool.name === name)?.description ?? ''
   // The safety rules stay, word for word.
   expect(said('request_approval')).toContain('Executes nothing')
@@ -153,6 +154,8 @@ test('the card tools stay short, and each says what it does not do', async () =>
   expect(said('ask_peers')).toContain('end your turn in one sentence')
   expect(said('propose_schedule')).toContain('Runs nothing')
   expect(said('propose_schedule')).toContain('owner or admin approves')
+  expect(said('propose_memory')).toContain('Writes nothing')
+  expect(said('propose_memory_scope')).toContain('Moves nothing')
   // What a proposed agent leaves to a person: the server does not check it, the schema must say it.
   const instructions = JSON.stringify(tools.find(tool => tool.name === 'propose_agent'))
   for (const word of ['## Ne décide pas', 'sending', 'paying', 'deciding for the team']) expect(instructions).toContain(word)
