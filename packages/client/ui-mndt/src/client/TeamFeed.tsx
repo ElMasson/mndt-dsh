@@ -9,7 +9,7 @@
  */
 import { MemoryProposalSheet, memoryProposalOf, memoryRefusedWords } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
-import { fallbackWords, noticeWords, playedModel, routesLeft } from './notice.ts'
+import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -403,6 +403,15 @@ interface PublishedMission {
   readonly servers: readonly string[]
 }
 
+/** What a run did with the memory (#191): a count read, or the outage, said; nothing else. */
+function MemoryUse(props: { readonly run: Parameters<typeof memoryWords>[0]; readonly t: ChatTranslate }): ReactNode {
+  const said = memoryWords(props.run, props.t)
+  if (said === undefined) return undefined
+  return said.warns
+    ? <p className="mw-turn-unchecked" role="note" data-testid="memory-unavailable-turn">{said.text}</p>
+    : <p className="mw-ctx-small mw-ctx-muted" data-testid="memory-read">{said.text}</p>
+}
+
 /**
  * The mission a system message publishes (a briefing's report in its owner's lane), read defensively.
  * Absent: an ordinary system message. Present but unreadable: still a model's text, never the host's.
@@ -564,6 +573,7 @@ export function WebMessage(props: {
       {published?.fallbackFrom === undefined ? undefined : (
         <p className="mw-ctx-small mw-ctx-muted" data-testid="mission-fallback">{fallbackWords(published.fallbackFrom, t)}</p>
       )}
+      {scheduledRun === undefined ? undefined : <MemoryUse run={scheduledRun} t={t} />}
       {scheduledRun === undefined ? undefined : <MachineActivity run={scheduledRun} you={props.you} names={props.names} t={t} />}
       {/* Not verified, and why: said under the answer, which stays valid and is not greyed. */}
       {noticeWords(m, t) === undefined ? undefined : (
@@ -594,6 +604,7 @@ export function WebMessage(props: {
             {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</p>
             )}
+            <MemoryUse run={turn} t={t} />
             <MachineActivity run={turn} you={props.you} names={props.names} t={t} />
             {machinesWereBusy(turn) ? <p className="mw-turn-unchecked" role="note" data-testid="machines-busy">{t('machinesWereBusy')}</p> : undefined}
             {council === undefined ? undefined : (

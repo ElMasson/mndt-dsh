@@ -109,6 +109,10 @@ export interface ChatTurn {
   readonly actor?: unknown
   /** What it did on its actor's computer, as served to this reader (#180): read by `actionsOf`. */
   readonly machineActivity?: unknown
+  /** How many memory notes it read, by scope (#191): read by `memoryWords`. Never ids nor texts. */
+  readonly memoryRead?: unknown
+  /** `true`: the memory could not be read for it, and it ran without (#191): read by `memoryWords`. */
+  readonly memoryUnavailable?: unknown
   /** The tools refused during it, by kind: read by `machinesWereBusy`. */
   readonly toolRefusals?: unknown
   /** The model that answered (« provider/model »), for a turn of one call (#178): read by `playedModel`. */

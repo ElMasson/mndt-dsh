@@ -7,7 +7,8 @@
  * whether a turn runs or is refused, what it cost. A message never decides anything; a card is
  * decided only through its button. A refusal is shown with the Host's reason, never as emptiness.
  */
-import { fallbackWords, noticeWords, noticedBy } from './notice.ts'
+import { scheduledRunOf } from './machineActivity.tsx'
+import { fallbackWords, memoryWords, noticeWords, noticedBy } from './notice.ts'
 import { routeDown } from './agentRoute.ts'
 import type { TurnHelp } from './help.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
@@ -200,6 +201,12 @@ function TurnLine(props: {
       {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
         <span className="mndt-hint" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</span>
       )}
+      {/* The memory, as in the team's look: a count read, or the outage. */}
+      {memoryWords(turn, t) === undefined ? undefined : (
+        <span className="mndt-hint" data-testid={memoryWords(turn, t)?.warns === true ? 'memory-unavailable-turn' : 'memory-read'}>
+          {memoryWords(turn, t)?.text}
+        </span>
+      )}
       {turn.sessionId === undefined ? undefined : props.openTrace === undefined ? (
         <code className="mndt-hint">{t('traceId', { id: turn.sessionId })}</code>
       ) : (
@@ -317,6 +324,13 @@ function MessageView(props: {
       {fallbackWords(publishedMissionOf(m)?.fallbackFrom, t) === undefined ? undefined : (
         <p className="mndt-hint" data-testid="mission-fallback">{fallbackWords(publishedMissionOf(m)?.fallbackFrom, t)}</p>
       )}
+      {(() => {
+        const run = scheduledRunOf(m)
+        const said = run === undefined ? undefined : memoryWords(run, t)
+        return said === undefined ? undefined : (
+          <p className="mndt-hint" role={said.warns ? 'note' : undefined} data-testid={said.warns ? 'memory-unavailable-turn' : 'memory-read'}>{said.text}</p>
+        )
+      })()}
       {(m.turns ?? []).map(turn => (
         <TurnLine key={turn.id} turn={turn} agent={agents.get(turn.agentId)} openTrace={props.openTrace} t={t} />
       ))}
