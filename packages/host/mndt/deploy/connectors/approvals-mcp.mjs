@@ -81,14 +81,30 @@ const KINDS = ['send-email', 'publish', 'spend', 'delete']
  * @returns the tools to list.
  */
 async function listedTools() {
-  const mounted = await call('/connectors', { signal: AbortSignal.timeout(1500) })
+  const answer = await call('/connectors', { signal: AbortSignal.timeout(1500) }).catch(() => undefined)
+  // The memory's cards are offered only where the space has a memory base: a tool that
+  // could only refuse has no place in every prompt (03/12). No answer: not offered.
+  const offered = answer?.memory === true ? tools : tools.filter(tool => !MEMORY_CARDS.has(tool.name))
+  const mounted = Promise.resolve(answer)
     // An answer without the list says nothing: the tools as written, never « none ».
-    .then(body => (!Array.isArray(body.connectors) ? undefined : body.connectors
+    .then(body => (body === undefined || !Array.isArray(body.connectors) ? undefined : body.connectors
       .filter(row => row !== null && typeof row === 'object' && row.enabled === true && typeof row.server === 'string')
       .map(row => row.server)))
     // Sorted, each once: the same connectors make the same schema, byte for byte (one cache prefix).
     .then(servers => (servers === undefined ? undefined : [...new Set(servers)].sort()))
     .catch(() => undefined)
+  return withMounted(offered, await mounted)
+}
+
+/** The memory's cards: offered only where the space has a memory base. */
+const MEMORY_CARDS = new Set(['propose_memory', 'propose_memory_scope'])
+
+/**
+ * @param offered - the tools this space is offered. @param mounted - its mounted connectors, if known.
+ * @returns them, propose_agent naming the mounted connectors as its only values.
+ */
+function withMounted(offered, mounted) {
+  const tools = offered
   if (mounted === undefined) return tools
   return tools.map((tool) => {
     if (tool.name !== 'propose_agent') return tool
@@ -198,6 +214,30 @@ const tools = [
     },
   },
   {
+    name: 'propose_memory',
+    description: 'Propose a note for the team memory; a person approves. Writes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['fact', 'decision', 'preference'] },
+        text: { type: 'string' },
+        scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] },
+        minRole: { type: 'string', enum: ['viewer', 'operator', 'admin', 'owner'], description: 'company only' },
+        domains: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['kind', 'text', 'scope'],
+    },
+  },
+  {
+    name: 'propose_memory_scope',
+    description: 'Propose moving a note; its author approves. Moves nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: { noteId: { type: 'string' }, scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] }, minRole: { type: 'string' } },
+      required: ['noteId', 'scope'],
+    },
+  },
+  {
     name: 'ask_peers',
     description: 'Ask one or two agents of this channel for advice when blocked. Then end your turn in one sentence: you are run again with their advices.',
     inputSchema: {
@@ -282,6 +322,14 @@ async function run(name, args) {
       body: JSON.stringify({ kind: 'propose_schedule', payload: {}, schedule }),
     })
     return `pending approval ${body.approval.id} (propose_schedule): ${body.approval.title}. An owner or an admin must approve it; nothing is scheduled yet.`
+  }
+  if (name === 'propose_memory' || name === 'propose_memory_scope') {
+    const memory = {}
+    for (const key of ['kind', 'text', 'scope', 'minRole', 'domains', 'noteId']) {
+      if (args[key] !== undefined) memory[key] = args[key]
+    }
+    const body = await call('/approvals', { method: 'POST', body: JSON.stringify({ kind: name, payload: {}, memory }) })
+    return `pending approval ${body.approval.id} (${name}): ${body.approval.title}. A person must approve it; the memory did not change.`
   }
   if (name === 'ask_peers') {
     const body = await call('/help', {

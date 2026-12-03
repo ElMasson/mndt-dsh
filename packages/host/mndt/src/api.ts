@@ -34,8 +34,11 @@ import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
+import { addDomain, DOMAINS_SENTENCES, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
+import type { MemberDomains } from './memory/domains.ts'
+import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, REFUSED_SENTENCES, writerFor } from './memory/cards.ts'
 import type { MemoryScopeKind } from './memory/base.ts'
-import { legacy, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
+import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
 import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent } from './visibility.ts'
 import type { Reader } from './visibility.ts'
@@ -45,7 +48,7 @@ import type { PageState } from './types.ts'
 import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
-import type { Channel } from './core/index.ts'
+import type { Channel, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
 
 /** One request as the handler sees it. */
 export interface MndtApiRequest {
@@ -146,6 +149,18 @@ export interface MndtApiOptions {
    * no longer served. Absent, the notes stay in state.json, as before.
    */
   readonly memory?: TeamMemory
+  /**
+   * How many days the memory's backups are kept (MNDT_MEMORY_BACKUP_DAYS, 1 to 30;
+   * default 7): an erased note may live on in a backup until then, said to the
+   * reader as eraseRetentionDays.
+   */
+  readonly memoryBackupDays?: number
+  /**
+   * The domains' files (memory PR 3): the catalog (domains.json) and the role file
+   * that carries each member's (grants.json). Absent (a remote authority, or no
+   * role file): the domains are not this deployment's to keep, said (no-domains).
+   */
+  readonly domainsFiles?: { readonly catalog: string; readonly grants: string }
   readonly identity: IdentityOptions
   readonly grants: GrantSource
   /** Mounted connectors, when the host can enumerate them. */
@@ -297,9 +312,22 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * The memory base's reader for a person: their role, the channels they are a
    * member of. @param memory - the base. @param identity - the person.
    */
+  /** @param person - someone of the team. @returns their domains (grants.json), none when the space keeps none. */
+  const domainsOfMembers = async (): Promise<(person: string) => readonly string[]> => {
+    if (options.domainsFiles === undefined) return () => []
+    const held = await membersDomains(options.domainsFiles.grants).catch(() => new Map<string, MemberDomains>())
+    return person => held.get(person.trim().toLowerCase())?.domains ?? []
+  }
   const memoryReaderOf = async (memory: TeamMemory, identity: string) => {
     const table = await grants.grants()
-    return memory.readerFor(identity, table.ok ? roleOf(table.grants, identity) : undefined, (await service.snapshot()).channels ?? [])
+    return memory.readerFor(identity, table.ok ? roleOf(table.grants, identity) : undefined, (await service.snapshot()).channels ?? [],
+      (await domainsOfMembers())(identity))
+  }
+  /** @param error - what a change of domains answered. @returns its status and the host's sentence. */
+  const domainsRefusal = (error: unknown): MndtApiResponse => {
+    if (!(error instanceof DomainsRefusal)) throw error
+    const status = error.code === 'domains-changed' || error.code === 'removed' ? 409 : error.code === 'unknown-member' ? 404 : error.code === 'unreadable' ? 503 : 400
+    return respond(status, { error: DOMAINS_SENTENCES[error.code], code: error.code })
   }
   /** @param memory - the space's memory. @returns its base when ready, else the refusal: said, never an empty memory. */
   const memoryBase = (memory: TeamMemory): { base: NonNullable<ReturnType<TeamMemory['ready']>> } | { refused: MndtApiResponse } => {
@@ -323,6 +351,75 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     return respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' })
   }
 
+
+  /**
+   * Write the note of a memory card in `writing` (its approval decided): in the name
+   * of who approved it, its id the card's, so a second attempt finds the note rather
+   * than writing another. Written: the card is approved. Refused, or the base down:
+   * the card goes back to pending with the refusal said. If even that fails, the card
+   * stays in `writing` and the next read replays it (C on #195): never an orphan.
+   * One attempt per card at a time (one worker).
+   * @param card - the card, writing. @returns the card as it ends, and the refusal to serve, if any.
+   */
+  const finishing = new Map<string, Promise<{ approval?: Approval; refused?: MndtApiResponse }>>()
+  const finishMemoryCard = (card: Approval): Promise<{ approval?: Approval; refused?: MndtApiResponse }> => {
+    const running = finishing.get(card.id)
+    if (running !== undefined) return running
+    const attempt = writeCardNote(card).finally(() => finishing.delete(card.id))
+    finishing.set(card.id, attempt)
+    return attempt
+  }
+  const writeCardNote = async (card: Approval): Promise<{ approval?: Approval; refused?: MndtApiResponse }> => {
+    const memory = options.memory
+    const identity = card.decidedBy ?? ''
+    const noteId = `mem_${card.id}`.slice(0, 64)
+    const reopen = async (code: string, refused: MndtApiResponse) => {
+      const approval = await service.reopenApproval(card.id, identity, code).catch(() => undefined)
+      return approval === undefined ? { refused } : { approval, refused }
+    }
+    if (memory === undefined) return reopen('memory-unavailable', respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' }))
+    try {
+      const available = memoryBase(memory)
+      if ('refused' in available) return await reopen('memory-unavailable', available.refused)
+      const table = await grants.grants()
+      const role = table.ok ? roleOf(table.grants, identity) : undefined
+      const reader = await memoryReaderOf(memory, identity)
+      const target = card.memoryProposal ?? card.memoryScopeProposal
+      if (target === undefined) return await reopen('not-found', respond(404, { error: 'note introuvable', code: 'not-found' }))
+      const writer = writerFor(reader, role, target.scope)
+      // Already written, this very note (a write whose card could not follow): the card follows now.
+      // Another note under that id is not this one: the write below is refused by the base.
+      const found = await available.base.note(writer, noteId)
+      const same = found !== undefined && found.createdBy === identity.trim().toLowerCase()
+        && found.scope.kind === target.scope.kind && found.scope.id === target.scope.id
+        && (card.memoryProposal === undefined || found.text === card.memoryProposal.text)
+      if (!same) {
+        if (card.memoryProposal !== undefined) {
+          const proposal = card.memoryProposal
+          await available.base.write(writer, {
+            id: noteId, scope: proposal.scope, ...(proposal.audience === undefined ? {} : { audience: proposal.audience }),
+            kind: proposal.kind, text: proposal.text, createdBy: identity,
+            ...(proposal.source === undefined ? {} : { source: proposal.source }),
+          })
+        } else if (card.memoryScopeProposal !== undefined) {
+          const move = card.memoryScopeProposal
+          const moved = await available.base.replace(writer, move.noteId,
+            { id: noteId, scope: move.scope, ...(move.audience === undefined ? {} : { audience: move.audience }) })
+          if (moved === undefined) return await reopen('not-found', respond(404, { error: 'note introuvable', code: 'not-found' }))
+        }
+      }
+    } catch (error) {
+      const refused = memoryRefusal(error, 'a memory card')
+      return reopen(error instanceof MemoryRefusal ? error.code : 'memory-unavailable', refused)
+    }
+    const approval = await service.noteApproval(card.id, noteId).catch(() => undefined)
+    return approval === undefined ? { refused: respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' }) } : { approval }
+  }
+  /** Replay every memory card left in `writing` (a restart, a failure on the way): at a read of the cards. */
+  const replayWritingCards = async (): Promise<void> => {
+    const writing = (await service.snapshot()).approvals.filter(approval => approval.state === 'writing')
+    await Promise.all(writing.map(finishMemoryCard))
+  }
 
   /**
    * The same reader, resolved from a given state: a decision checks it inside
@@ -1238,6 +1335,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
       if (request.method === 'GET' && path === '/approvals') {
         const state = (request.query?.state ?? 'pending') as ApprovalState | 'all'
+        await replayWritingCards()
         // A card is read where it was asked (visibility.ts). `canDecide` says, for
         // the reader, whether the card is theirs to decide; `mine=1` keeps exactly
         // those, pending: the « À traiter » queue.
@@ -1246,7 +1344,20 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const visible = (await service.listApprovals(state))
           .filter(approval => canReadApproval(reader, approval))
           .map(approval => servedCard(reader, { ...approval, canDecide: reader.decider && approval.state === 'pending', ...cardRuns(approval, snapshot) }, snapshot))
-        const approvals = request.query?.mine === '1' ? visible.filter(approval => approval.canDecide) : visible
+        // A memory card is decided by whoever the base lets write its note (B's canApprove), not by role.
+        const memory = options.memory?.ready()
+        const withMemory = memory === undefined || options.memory === undefined
+          ? visible
+          : await Promise.all(visible.map(async (approval) => {
+            if ((approval.kind !== 'propose_memory' && approval.kind !== 'propose_memory_scope') || approval.state !== 'pending') return approval
+            const table = await grants.grants()
+            const right = await memoryCardRight(memory, await memoryReaderOf(options.memory as TeamMemory, identity),
+              table.ok ? roleOf(table.grants, identity) : undefined, approval)
+              .catch(() => ({ canApprove: false, refusedBecause: 'memory-unavailable' as const }))
+            const why = right.refusedBecause === undefined ? {} : { refusedBecause: right.refusedBecause }
+            return { ...approval, canDecide: right.canApprove, canApprove: right.canApprove, ...why }
+          }))
+        const approvals = request.query?.mine === '1' ? withMemory.filter(approval => approval.canDecide) : withMemory
         return respond(200, { approvals })
       }
 
@@ -1320,7 +1431,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const input = parseBody(request.body)
         const kind = input.kind
         if (kind !== 'send-email' && kind !== 'publish' && kind !== 'spend' && kind !== 'delete' && kind !== 'propose_agent' && kind !== 'propose_context'
-          && kind !== 'propose_schedule') {
+          && kind !== 'propose_schedule' && kind !== 'propose_memory' && kind !== 'propose_memory_scope') {
           return respond(400, { error: `unknown approval kind: ${String(kind)}` })
         }
         // A propose_agent card carries the agent to create: the fields of POST /agents,
@@ -1396,19 +1507,44 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             throw error
           }
         }
+        // A memory card: from a channel turn, its scope the host's (the turn's asker, channel, agent, the company).
+        let memoryProposal: MemoryProposal | undefined
+        let memoryScopeProposal: MemoryScopeProposal | undefined
+        if (kind === 'propose_memory' || kind === 'propose_memory_scope') {
+          if (options.memory === undefined) return respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' })
+          if (thread === undefined) return respond(400, { error: `a ${kind} card is asked from a channel turn` })
+          const asked = ((await service.messages(thread.channelId)).find(m => m.id === thread.messageId))?.author
+          const asker = typeof asked === 'object' && asked !== null && 'email' in asked && typeof asked.email === 'string' ? asked.email.trim().toLowerCase() : undefined
+          const turnScope = { asker, channelId: thread.channelId, agentId: thread.agent.id, company: options.memory.company }
+          try {
+            if (kind === 'propose_memory') memoryProposal = memoryProposalOf(input.memory, turnScope)
+            else memoryScopeProposal = memoryScopeProposalOf(input.memory, turnScope)
+          } catch (error) {
+            if (error instanceof MemoryCardRefusal) return respond(400, { error: CARD_REFUSALS[error.code], code: 'memory-card-invalid', field: error.code })
+            throw error
+          }
+        }
+        // A personal note's card: in its person's lane, never in a team channel where others would read its text.
+        const personalLane = memoryProposal?.scope.kind === 'person' ? (await service.laneOf(memoryProposal.scope.id)).id : undefined
         const asked = service.requestApproval({
           kind,
           title: typeof input.title === 'string' && input.title.trim() !== ''
             ? input.title
-            : proposal !== undefined ? `Créer l'agent ${proposal.name}` : kind === 'propose_context' ? 'Contexte du canal' : kind === 'propose_schedule' ? 'Tâche' : '',
+            : proposal !== undefined ? `Créer l'agent ${proposal.name}` : kind === 'propose_context' ? 'Contexte du canal' : kind === 'propose_schedule' ? 'Tâche'
+              : memoryProposal !== undefined ? `Mémoire : ${memoryProposal.text.slice(0, 60)}` : memoryScopeProposal !== undefined ? 'Déplacer une note' : '',
           payload: typeof input.payload === 'object' && input.payload !== null ? input.payload : {},
           requestedBy: identity,
           ...(typeof input.missionId === 'string' ? { missionId: input.missionId } : {}),
-          // The turn's agent, from the running turn itself: never what a request says.
-          ...(thread === undefined ? {} : { channelId: thread.channelId, messageId: thread.messageId, requestedByAgent: thread.agent }),
+          // The turn's agent, from the running turn itself: never what a request says. A card for someone's
+          // personal note goes to their lane alone, never in the channel's thread (C on #195).
+          ...(thread === undefined ? {} : personalLane !== undefined
+            ? { channelId: personalLane, requestedByAgent: thread.agent }
+            : { channelId: thread.channelId, messageId: thread.messageId, requestedByAgent: thread.agent }),
           ...(proposal === undefined ? {} : { proposal }),
           ...(contextProposal === undefined ? {} : { contextProposal }),
           ...(scheduleProposal === undefined ? {} : { scheduleProposal }),
+          ...(memoryProposal === undefined ? {} : { memoryProposal }),
+          ...(memoryScopeProposal === undefined ? {} : { memoryScopeProposal }),
         })
         // A card refused as asked (an invalid proposal, no title) is the caller's mistake.
         try {
@@ -1425,6 +1561,50 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // may (visibility.ts). Unreadable reads as absent, never as forbidden.
         const card = (await service.snapshot()).approvals.find(candidate => candidate.id === id)
         if (card === undefined || !canReadApproval(await readerOf(identity), card)) return respond(404, { error: `no approval ${id}` })
+        // A memory card: decided by whoever the base lets write its note, in their own name (B's canApprove).
+        if (card.kind === 'propose_memory' || card.kind === 'propose_memory_scope') {
+          const memory = options.memory
+          if (memory === undefined) return respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' })
+          const available = memoryBase(memory)
+          if ('refused' in available) return available.refused
+          const input = parseBody(request.body)
+          if (input.decision !== 'approved' && input.decision !== 'rejected') return respond(400, { error: 'decision must be approved or rejected' })
+          if (card.state === 'writing') await finishMemoryCard(card)
+          if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+          const table = await grants.grants()
+          const role = table.ok ? roleOf(table.grants, identity) : undefined
+          const reader = await memoryReaderOf(memory, identity)
+          const right = await memoryCardRight(available.base, reader, role, card).catch((error: unknown) => { throw error })
+          // Rejecting: whoever could approve it, or a decider (rights.write).
+          if (input.decision === 'rejected' && !right.canApprove && !(table.ok && can(table.grants, identity, 'rights.write').allowed)) {
+            return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
+          }
+          if (input.decision === 'approved') {
+            if (request.headers?.['x-mndt-shows-proposal'] !== '1') {
+              return respond(409, { error: 'this card proposes a note: approve it from a screen that shows the whole proposal (x-mndt-shows-proposal)', code: 'shows-proposal-required' })
+            }
+            if (!right.canApprove) {
+              return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
+            }
+          }
+          const readable = (state: WorkbenchState, approval: Approval): boolean =>
+            canReadApproval(readerIn(state, table, identity), approval)
+          // The card's transition first, inside the state's own write (a card no longer pending is refused):
+          // two approvals at once make one decision, then one note (C on #195). Approved, it is first
+          // `writing`: decided, its note to write; replayed until it is written or the card pending again.
+          let decided: Approval
+          try {
+            const decision = input.decision === 'approved' ? 'writing' : 'rejected'
+            decided = await service.decideApproval(id, identity, decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
+          } catch (error) {
+            if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
+            if (isRefusal(error) && /already/.test((error as Error).message)) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+            throw error
+          }
+          if (input.decision === 'rejected') return respond(200, { approval: decided })
+          const ended = await finishMemoryCard(decided)
+          return ended.refused ?? respond(200, { approval: ended.approval })
+        }
         const denied = await authorise(identity, 'rights.write')
         if (denied !== undefined) return denied
         const input = parseBody(request.body)
@@ -1589,7 +1769,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         const rows = read.filter(row => (channelId === undefined || (row.scope.kind === 'group' && row.scope.id === channelId))
           && (agentId === undefined || (row.scope.kind === 'agent' && row.scope.id === agentId)))
-        return respond(200, { notes: rows.map(servedNote), memories: legacy(rows) })
+        // Who may erase a note: an owner, any note (the DELETE's own guard, B's canErase).
+        const table = await grants.grants()
+        const canErase = table.ok && roleOf(table.grants, identity) === 'owner'
+        return respond(200, {
+          notes: rows.map(row => ({ ...servedNote(row), canErase })),
+          memories: legacy(rows),
+          eraseRetentionDays: options.memoryBackupDays ?? MEMORY_BACKUP_DAYS_DEFAULT,
+        })
       }
 
       if (request.method === 'GET' && path === '/memory') {
@@ -2078,7 +2265,74 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const table = await grants.grants()
         if (!table.ok) return unreadableGrants(table.reason)
         const canAdmin = can(table.grants, identity, 'rights.write').allowed
-        return respond(200, { members: table.grants, canAdmin })
+        if (options.domainsFiles === undefined) return respond(200, { members: table.grants, canAdmin })
+        // Each line with its domains and the version a change must name (memory PR 3).
+        const held = await membersDomains(options.domainsFiles.grants).catch(() => new Map<string, MemberDomains>())
+        return respond(200, {
+          members: table.grants.map((grant) => {
+            const mine = held.get(grant.subject.trim().toLowerCase())
+            return { ...grant, domains: mine?.domains ?? [], domainsVersion: mine?.version ?? 0 }
+          }),
+          canAdmin,
+        })
+      }
+
+      // The domains (memory PR 3): the catalog, who holds each, and a member's own.
+      if (path === '/domains' || path.startsWith('/domains/') || /^\/members\/[^/]+\/domains$/.test(path)) {
+        const reading = request.method === 'GET' && path === '/domains'
+        const denied = await authorise(identity, reading ? 'rights.read' : 'rights.write')
+        if (denied !== undefined) return denied
+        const files = options.domainsFiles
+        if (files === undefined) return respond(503, { error: 'les domaines ne sont pas tenus par cet espace (rôles hors fichier)', code: 'no-domains' })
+        try {
+          if (reading) {
+            const catalog = await readCatalog(files.catalog)
+            const held = await membersDomains(files.grants)
+            return respond(200, {
+              domains: catalog.map(domain => ({
+                ...domain, members: [...held].filter(([, mine]) => mine.domains.includes(domain.id)).map(([subject]) => subject).sort(),
+              })),
+              suggestions: SUGGESTED_DOMAINS.filter(suggested => !catalog.some(domain => domain.id === suggested.id)),
+            })
+          }
+          if (request.method === 'POST' && path === '/domains') {
+            const input = parseBody(request.body)
+            return respond(201, { domains: await addDomain(files.catalog, { id: input.id, label: input.label }) })
+          }
+          const impact = /^\/domains\/([^/]+)\/impact$/.exec(path)
+          if (request.method === 'GET' && impact !== null) {
+            // How many company notes this domain gates, at the reader's own level (their role, the domain
+            // assumed held): an admin does not count the notes kept for the owners (C on #195).
+            const id = impact[1] ?? ''
+            const base = options.memory?.ready()
+            if (base === undefined) return respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' })
+            const table = await grants.grants()
+            const readerRole = table.ok ? roleOf(table.grants, identity) : undefined
+            const notes = await base.notes({ actor: identity, domains: [id], ...(readerRole === undefined ? {} : { role: readerRole }) }, { scope: 'company', limit: 500 })
+            return respond(200, { notes: notes.filter(note => note.audience?.domains.includes(id)).length })
+          }
+          const removed = /^\/domains\/([^/]+)$/.exec(path)
+          if (request.method === 'DELETE' && removed !== null) {
+            return (await removeDomain(files.catalog, files.grants, removed[1] ?? ''))
+              ? respond(200, { removed: removed[1] })
+              : respond(404, { error: `no domain ${removed[1] ?? ''}`, code: 'not-found' })
+          }
+          const member = /^\/members\/([^/]+)\/domains$/.exec(path)
+          if (request.method === 'POST' && member !== null) {
+            const input = parseBody(request.body)
+            let subject: string
+            try {
+              subject = decodeURIComponent(member[1] ?? '')
+            } catch {
+              return respond(400, { error: DOMAINS_SENTENCES.invalid, code: 'invalid' })
+            }
+            const set = await setMemberDomains(files.grants, files.catalog, subject, input.domains, input.version)
+            return respond(200, { domains: set.domains, domainsVersion: set.version })
+          }
+          return respond(404, { error: `no route ${request.method} ${path}` })
+        } catch (error) {
+          return error instanceof DomainsRefusal ? domainsRefusal(error) : memoryRefusal(error, 'the domains')
+        }
       }
 
       if (request.method === 'POST' && (path === '/members/grant' || path === '/members/revoke')) {
@@ -2162,7 +2416,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
       if (request.method === 'GET' && path === '/connectors') {
         const mounted = options.connectors === undefined ? [] : await options.connectors()
-        return respond(200, { connectors: mounted })
+        // Whether the space has a memory base: the approvals connector offers the memory's cards then alone.
+        return respond(200, { connectors: mounted, memory: options.memory !== undefined })
       }
 
       if (path === '/agents' || path.startsWith('/agents/') || path === '/channels' || path.startsWith('/channels/')) {

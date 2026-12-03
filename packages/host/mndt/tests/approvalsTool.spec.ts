@@ -43,7 +43,8 @@ afterEach(() => {
  * Start a fake product API and the tool server in front of it.
  * @returns the port of the fake API, the requests it received and a caller.
  */
-async function start(allowDecide: boolean): Promise<{ received: Received[]; send: (message: unknown) => void; messages: () => Message[] }> {
+type Harness = { received: Received[]; send: (message: unknown) => void; messages: () => Message[] }
+async function start(allowDecide: boolean, memory = false): Promise<Harness> {
   const received: Received[] = []
   const fake = createServer((request, response) => {
     let body = ''
@@ -51,6 +52,11 @@ async function start(allowDecide: boolean): Promise<{ received: Received[]; send
     request.on('end', () => {
       received.push({ method: request.method ?? 'GET', path: request.url ?? '/', body })
       response.writeHead(request.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' })
+      // Whether the space has a memory base (GET /connectors): its cards are offered then alone.
+      if ((request.url ?? '') === '/connectors') {
+        response.end(JSON.stringify({ memory }))
+        return
+      }
       if ((request.url ?? '').startsWith('/approvals') && request.method === 'POST' && !request.url?.includes('/decide')) {
         response.end(JSON.stringify({ approval: { id: 'apr_test', kind: 'send-email', title: 'test', state: 'pending' } }))
         return
@@ -137,12 +143,21 @@ test('asks propose_agent for instructions in three sections, in order: Rôle, Ob
 test('the card tools stay short, and each says what it does not do', async () => {
   // Their schemas go out with every call of every turn: 4 225 characters
   // before 24/11 (45 % of a « bonjour »), 2 782 after; 3 439 with
-  // propose_schedule (25/11, +656). The long explanations belong in the
-  // server's refusals, not in the schema.
-  const harness = await start(false)
+  // propose_schedule (25/11, +656); 4 258 with propose_memory and
+  // propose_memory_scope (03/12, +819, their descriptions cut to one line). The
+  // long explanations belong in the server's refusals, not in the schema.
+  // Without a memory base: the cards of before, within their budget of before.
+  const without = await start(false)
+  const plain = (without.messages().find(message => message.id === 2)?.result?.tools ?? []) as { name: string }[]
+  expect([plain.length, plain.some(tool => tool.name.startsWith('propose_memory'))]).toEqual([7, false])
+  expect(JSON.stringify(plain).length).toBeLessThan(3500)
+  child?.kill()
+  server?.close()
+  // With one: the memory's two cards too, within 4 300 (they stay in the cached prefix).
+  const harness = await start(false, true)
   const tools = (harness.messages().find(message => message.id === 2)?.result?.tools ?? []) as { name: string; description?: string }[]
-  expect(tools.length).toBe(7)
-  expect(JSON.stringify(tools).length).toBeLessThan(3500)
+  expect(tools.length).toBe(9)
+  expect(JSON.stringify(tools).length).toBeLessThan(4300)
   const said = (name: string): string => tools.find(tool => tool.name === name)?.description ?? ''
   // The safety rules stay, word for word.
   expect(said('request_approval')).toContain('Executes nothing')
@@ -153,6 +168,8 @@ test('the card tools stay short, and each says what it does not do', async () =>
   expect(said('ask_peers')).toContain('end your turn in one sentence')
   expect(said('propose_schedule')).toContain('Runs nothing')
   expect(said('propose_schedule')).toContain('owner or admin approves')
+  expect(said('propose_memory')).toContain('Writes nothing')
+  expect(said('propose_memory_scope')).toContain('Moves nothing')
   // What a proposed agent leaves to a person: the server does not check it, the schema must say it.
   const instructions = JSON.stringify(tools.find(tool => tool.name === 'propose_agent'))
   for (const word of ['## Ne décide pas', 'sending', 'paying', 'deciding for the team']) expect(instructions).toContain(word)

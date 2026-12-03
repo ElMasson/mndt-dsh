@@ -25,8 +25,11 @@ export interface ToolsRegistryLike {
  * server is ready from its first tool.
  */
 export const REQUIRED_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  approvals: ['request_approval', 'propose_agent', 'propose_context', 'propose_schedule', 'ask_peers', 'list_pending_approvals', 'read_approval'],
+  approvals: ['request_approval', 'propose_agent', 'propose_context', 'propose_schedule', 'propose_memory', 'propose_memory_scope', 'ask_peers', 'list_pending_approvals', 'read_approval'],
 }
+
+/** The memory's cards: required, and offered, only where the space has a memory base (03/12). */
+export const MEMORY_CARD_TOOLS: ReadonlySet<string> = new Set(['propose_memory', 'propose_memory_scope'])
 
 /** How long a turn waits at most for its servers' tools, in milliseconds. */
 export const TOOLS_READY_TIMEOUT_MS = 45_000
@@ -56,19 +59,24 @@ export class ToolsReadiness {
     onChange: (listener: () => void) => () => void,
     warn: (message: string) => void,
     timeoutMs: number = TOOLS_READY_TIMEOUT_MS,
+    memoryCards = false,
   ) {
     this.#registry = registry
     this.#onChange = onChange
     this.#warn = warn
     this.#timeoutMs = timeoutMs
+    this.#memoryCards = memoryCards
   }
+
+  /** Whether the space has a memory base: its cards are then required of the approvals server too. */
+  readonly #memoryCards: boolean
 
   /** @param server - a server. @returns whether its tools are registered now (all of them for REQUIRED_TOOLS, one otherwise). */
   #registered(server: string): boolean {
     const registry = this.#registry()
     if (registry === undefined || typeof registry.schemas !== 'function') return true
     const names = registry.schemas().map(tool => tool.name)
-    const expected = REQUIRED_TOOLS[server]
+    const expected = REQUIRED_TOOLS[server]?.filter(tool => this.#memoryCards || !MEMORY_CARD_TOOLS.has(tool))
     if (expected !== undefined) return expected.every(tool => names.includes(`mcp__${server}__${tool}`))
     return names.some(name => mcpServerOf(name) === server)
   }

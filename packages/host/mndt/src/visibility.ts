@@ -63,6 +63,9 @@ export function canReadMission(reader: Reader, item: { readonly visibility?: 'te
  * @returns whether the reader may see this card at all (title and payload included).
  */
 export function canReadApproval(reader: Reader, approval: Approval): boolean {
+  // A card for someone's personal note: theirs alone, never a channel's nor a decider's from outside
+  // (its text is personal data; C on #195). It is filed in their lane.
+  if (approval.memoryProposal?.scope.kind === 'person') return approval.memoryProposal.scope.id === reader.identity.trim().toLowerCase()
   if (approval.channelId !== undefined) {
     if (reader.channels.has(approval.channelId)) return true
     // A card nobody in its channel may decide rises to the deciders: the card,

@@ -107,3 +107,20 @@ describe('a server configured for the space', () => {
     expect(configured('workbench_facts')).toBe(false)
   })
 })
+
+describe('the memory\'s cards are required only where the space has a memory base', () => {
+  const registry = (names: string[]) => () => ({ schemas: () => names.map(name => ({ name })) })
+  const without = REQUIRED_TOOLS.approvals!.filter(tool => !tool.startsWith('propose_memory')).map(tool => `mcp__approvals__${tool}`)
+
+  it('without a base: the approvals are ready without them', async () => {
+    const ready = new ToolsReadiness(registry(without), () => () => undefined, () => undefined, 50)
+    expect((await ready.waitFor(['approvals'])).missing).toEqual([])
+  })
+
+  it('with a base: the approvals wait for them', async () => {
+    const ready = new ToolsReadiness(registry(without), () => () => undefined, () => undefined, 50, true)
+    expect((await ready.waitFor(['approvals'])).missing).toEqual(['approvals'])
+    const all = new ToolsReadiness(registry([...without, 'mcp__approvals__propose_memory', 'mcp__approvals__propose_memory_scope']), () => () => undefined, () => undefined, 50, true)
+    expect((await all.waitFor(['approvals'])).missing).toEqual([])
+  })
+})

@@ -43,7 +43,7 @@ import type {
   WorkbenchState,
 } from './types.ts'
 import type { WorkbenchStore } from './store.ts'
-import type { MachineActivity, Mandate, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
+import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
@@ -117,6 +117,9 @@ export interface ApprovalRequest {
   readonly requestedByAgent?: { readonly id: string; readonly handle: string }
   /** A propose_schedule card's task, checked by checkedScheduleProposal (its agent and destination the host's). */
   readonly scheduleProposal?: ScheduleProposal
+  /** A memory card's proposal (memory PR 3): checked by the API, which resolves its scope from the turn. */
+  readonly memoryProposal?: MemoryProposal
+  readonly memoryScopeProposal?: MemoryScopeProposal
 }
 
 /** What creating an agent needs. */
@@ -981,6 +984,8 @@ export class WorkbenchService {
         ? {}
         : { requestedByAgent: { id: request.requestedByAgent.id, handle: request.requestedByAgent.handle } }),
       ...(request.scheduleProposal === undefined || request.kind !== 'propose_schedule' ? {} : { scheduleProposal: request.scheduleProposal }),
+      ...(request.memoryProposal === undefined || request.kind !== 'propose_memory' ? {} : { memoryProposal: request.memoryProposal }),
+      ...(request.memoryScopeProposal === undefined || request.kind !== 'propose_memory_scope' ? {} : { memoryScopeProposal: request.memoryScopeProposal }),
     }
     return this.#write((state) => {
       if (approval.kind === 'propose_schedule' && approval.scheduleProposal !== undefined) {
@@ -1091,6 +1096,48 @@ export class WorkbenchService {
    * @param role - their role.
    * @returns the approved card and the agent.
    */
+  /**
+   * Put a memory card back to pending, when the note its approval was to write
+   * could not be written (the base refused it, or did not answer): never an approved
+   * card without its note. Only the card its actor approved a moment ago.
+   * @param id - the card. @param actor - who approved it.
+   * @returns the card, pending again.
+   */
+  reopenApproval(id: string, actor: string, refused: string): Promise<Approval> {
+    return this.#write((state) => {
+      const approval = state.approvals.find(candidate => candidate.id === id)
+      if (approval === undefined || approval.state !== 'writing' || approval.decidedBy !== actor.trim()) {
+        throw new Refusal(`approval ${id} cannot be reopened`)
+      }
+      const { decidedBy: _by, decidedAt: _at, ...rest } = approval
+      const next: Approval = { ...rest, state: 'pending', noteRefused: refused }
+      return {
+        state: { ...state, approvals: state.approvals.map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at: this.#at(), actor: actor.trim(), action: 'approval.reopened', subject: id, detail: refused },
+        value: next,
+      }
+    })
+  }
+
+  /**
+   * A memory card whose note is written: approved at last, with its note.
+   * @param id - a memory card, writing. @param noteId - the note its approval wrote. @returns the card, approved.
+   */
+  noteApproval(id: string, noteId: string): Promise<Approval> {
+    return this.#write((state) => {
+      const approval = state.approvals.find(candidate => candidate.id === id)
+      if (approval === undefined) throw new Refusal(`no approval ${id}`)
+      if (approval.state !== 'writing') throw new Refusal(`approval ${id} is already ${approval.state}`)
+      const next: Approval = { ...approval, state: 'approved', noteId }
+      const approvals = state.approvals.map(candidate => (candidate.id === id ? next : candidate))
+      return {
+        state: { ...state, approvals },
+        event: { at: this.#at(), actor: approval.decidedBy ?? '', action: 'approval.approved', subject: id, detail: `note ${noteId}` },
+        value: next,
+      }
+    })
+  }
+
   /**
    * Approve a propose_schedule card: the task it carries is created, active,
    * exactly as proposed. Its agent must still be active and in its destination.
@@ -1647,7 +1694,7 @@ export class WorkbenchService {
     readable?: (state: WorkbenchState, approval: Approval) => boolean,
   ): Promise<Approval> {
     if (actor.trim() === '') return Promise.reject(new Refusal('a decision needs an actor'))
-    if (decision !== 'approved' && decision !== 'rejected') return Promise.reject(new Refusal('cannot decide that'))
+    if (decision !== 'approved' && decision !== 'rejected' && decision !== 'writing') return Promise.reject(new Refusal('cannot decide that'))
     const rejection = reason?.trim()
     if (decision === 'rejected' && (rejection === undefined || rejection === '')) return Promise.reject(new Refusal('a rejection needs a reason'))
     return this.#write((state) => {
@@ -1655,9 +1702,12 @@ export class WorkbenchService {
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
       if (readable !== undefined && !readable(state, approval)) throw new UnreadableApproval(id)
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
+      // `writing` is a memory card's approval alone: decided, its note to write.
+      if (decision === 'writing' && approval.kind !== 'propose_memory' && approval.kind !== 'propose_memory_scope') throw new Refusal('cannot decide that')
       const at = this.#at()
+      const { noteRefused: _refused, ...undecided } = approval
       const next: Approval = {
-        ...approval,
+        ...undecided,
         state: decision,
         decidedBy: actor.trim(),
         decidedAt: at,

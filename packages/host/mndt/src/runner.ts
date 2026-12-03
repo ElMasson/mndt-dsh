@@ -22,7 +22,7 @@ import { eurOf, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey }
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
 import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, readingPolicy, scopeToolPolicy } from './tool-policy.ts'
-import { ToolsReadiness } from './tools-ready.ts'
+import { ToolsReadiness, TOOLS_READY_TIMEOUT_MS } from './tools-ready.ts'
 import type { ToolsRegistryLike } from './tools-ready.ts'
 import type { PolicyHostLike, ToolPolicy } from './tool-policy.ts'
 import { clearOperatorWarning, warnOperator, warnOperatorOnce } from './operator-log.ts'
@@ -90,6 +90,9 @@ export function toolsReadinessOf(ctx: Context): ToolsReadiness {
     () => ctx.get('tools') as ToolsRegistryLike | undefined,
     listener => ctx.on('tools/change' as never, listener as never),
     (message) => { warnOperator(ctx, message) },
+    TOOLS_READY_TIMEOUT_MS,
+    // A space with a memory base (MNDT_MEMORY_HOST, as TeamMemory.fromEnv reads it) is offered the memory's cards.
+    (process.env.MNDT_MEMORY_HOST ?? '') !== '',
   )
 }
 

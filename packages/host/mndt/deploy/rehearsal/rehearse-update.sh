@@ -200,7 +200,11 @@ memory_secrets() { # <create-tenant.sh>
   local conf=$root/etc/mndt/datanalysis memory_image
   [ -f "$conf/memory_owner" ] || return 0
   memory_image=$(sed -n 's/^memory_image=//p' "$1")
-  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app >/dev/null
+  docker run --rm -v "$conf:/c" --entrypoint chown "$memory_image" 999:999 /c/memory_super /c/memory_owner /c/memory_app /c/memory_backup >/dev/null
+  # The backups' folder too: memory-backup writes it as 999.
+  local backups=$root/data/mndt/datanalysis/memory-backups
+  [ -d "$backups" ] && docker run --rm -v "$backups:/b" --entrypoint sh "$memory_image" -c 'chown 999:999 /b && chmod 700 /b' >/dev/null
+  return 0
 }
 tenant() { # <deploy dir>
   MNDT_ROOT=$root bash "$1/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
@@ -208,7 +212,7 @@ tenant() { # <deploy dir>
     && memory_secrets "$1/create-tenant.sh"
 }
 compose_for() { # <image>
-  sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+  sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
       -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
       -e "s#image: mndt-workbench:local#image: $1#" \
       -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \

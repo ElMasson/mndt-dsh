@@ -46,6 +46,21 @@ export interface LegacyNote {
   readonly createdAt: string
 }
 
+/** How many days the memory's backups are kept when the space says nothing (MNDT_MEMORY_BACKUP_DAYS). */
+export const MEMORY_BACKUP_DAYS_DEFAULT = 7
+
+/**
+ * @param value - MNDT_MEMORY_BACKUP_DAYS. @param warn - the operator's log.
+ * @returns the days, 1 to 30; empty: 7; anything else: 7, said.
+ */
+export function memoryBackupDays(value: string | undefined, warn: (line: string) => void): number {
+  if (value === undefined || value.trim() === '') return MEMORY_BACKUP_DAYS_DEFAULT
+  const days = Number(value)
+  if (Number.isInteger(days) && days >= 1 && days <= 30) return days
+  warn(`mndt memory: MNDT_MEMORY_BACKUP_DAYS « ${value} » is not 1 to 30 days; the backups are kept ${MEMORY_BACKUP_DAYS_DEFAULT} days`)
+  return MEMORY_BACKUP_DAYS_DEFAULT
+}
+
 /** What the screen says when the memory cannot be read (never the base's own words). */
 export const MEMORY_UNAVAILABLE = 'la mémoire est indisponible'
 
@@ -167,9 +182,10 @@ export class TeamMemory {
 
   /**
    * @param identity - the person. @param role - their role, if any. @param channels - the space's channels.
-   * @returns them as the base reads them: their channels are those they are a member of; no domain yet (memory PR 3).
+   * @param domains - their domains (grants.json).
+   * @returns them as the base reads them: their channels are those they are a member of, their domains.
    */
-  readerFor(identity: string, role: Role | undefined, channels: readonly Channel[]): MemoryReader {
+  readerFor(identity: string, role: Role | undefined, channels: readonly Channel[], domains: readonly string[] = []): MemoryReader {
     const actor = identity.trim().toLowerCase()
     return {
       actor,
@@ -179,7 +195,7 @@ export class TeamMemory {
       groups: channels
         .filter(channel => ITEM.test(channel.id) && channel.members.some(member => member.trim().toLowerCase() === actor))
         .map(channel => channel.id),
-      domains: [],
+      domains: domains.filter(domain => ITEM.test(domain)),
     }
   }
 
@@ -206,10 +222,13 @@ export class TeamMemory {
    * @param who - the agent. @param channel - where it runs. @param asked - the message.
    * @param roleOf - a person's role. @returns the notes, or that the memory is unavailable.
    */
-  async forTurn(who: Agent, channel: Channel, asked: Message, roleOf: (person: string) => Role | undefined): Promise<TurnMemory> {
+  async forTurn(
+    who: Agent, channel: Channel, asked: Message, roleOf: (person: string) => Role | undefined,
+    domainsOf: (person: string) => readonly string[] = () => [],
+  ): Promise<TurnMemory> {
     const base = this.ready()
     if (base === undefined) return { unavailable: true }
-    const reader = agentReader(who, channel, roleOf)
+    const reader = agentReader(who, channel, roleOf, domainsOf)
     const words = turnQuery(asked.text)
     let rows = words === '' ? [] : await base.notes(reader, { q: words, limit: MEMORY_NOTES })
     if (rows.length === 0) rows = await base.notes(reader, { limit: 5 })

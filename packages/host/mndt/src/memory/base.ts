@@ -226,6 +226,51 @@ export class MemoryBase {
     }
   }
 
+  /** @param reader - who reads. @param id - a note. @returns it, when valid and theirs to read; else undefined. */
+  async note(reader: MemoryReader, id: string): Promise<MemoryRow | undefined> {
+    const row = await this.as(reader, async client => (await client.query('SELECT * FROM note WHERE id = $1 AND valid_to IS NULL', [id])).rows[0])
+    return row === undefined ? undefined : noteOf(row as Record<string, unknown>)
+  }
+
+  /**
+   * Whether the reader could write this note, as the base's own rule says
+   * (writable(): readable to them, in their name, never a domain they lack), without
+   * writing it: who may approve a memory card (B's canApprove).
+   * @param reader - who would write it. @param draft - the note.
+   */
+  canWrite(reader: MemoryReader, draft: Pick<MemoryDraft, 'scope' | 'audience' | 'createdBy'>): Promise<boolean> {
+    return this.as(reader, async client => (await client.query<{ ok: boolean }>('SELECT writable($1, $2, $3, $4, $5) AS ok', [
+      draft.scope.kind, draft.scope.id, draft.audience?.minRole ?? 'viewer', draft.audience?.domains ?? [], draft.createdBy.trim().toLowerCase(),
+    ])).rows[0]?.ok === true)
+  }
+
+  /**
+   * Move a note: a new note under the new scope, the old one invalidated
+   * (superseded_by), in one transaction, under the base's rules: the old one is
+   * invalidated by its author alone, and the new one written where they may write.
+   * @param reader - its author. @param id - the note. @param target - the new note's id, scope, audience.
+   * @returns the new note, or undefined when the reader reads no valid note of that id.
+   */
+  async replace(reader: MemoryReader, id: string, target: Pick<MemoryDraft, 'id' | 'scope' | 'audience'>): Promise<MemoryRow | undefined> {
+    try {
+      return await this.as(reader, async (client) => {
+        const old = (await client.query('SELECT * FROM note WHERE id = $1 AND valid_to IS NULL', [id])).rows[0] as Record<string, unknown> | undefined
+        if (old === undefined) return undefined
+        const row = await client.query(
+          `INSERT INTO note (id, scope_kind, scope_id, min_role, domains, kind, text, source, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          [target.id, target.scope.kind, target.scope.id, target.audience?.minRole ?? 'viewer', target.audience?.domains ?? [],
+            old.kind, old.text, old.source === null ? null : JSON.stringify(old.source), reader.actor.trim().toLowerCase()],
+        )
+        const moved = await client.query('UPDATE note SET valid_to = now(), superseded_by = $2 WHERE id = $1', [id, target.id])
+        if (moved.rowCount !== 1) throw new MemoryRefusal('not-allowed', 'cette note sort de vos droits')
+        return noteOf(row.rows[0] as Record<string, unknown>)
+      })
+    } catch (error) {
+      throw refusalOf(error)
+    }
+  }
+
   /** @param reader - an owner. @returns the ids erased so far (never their content). */
   erasedIds(reader: MemoryReader): Promise<string[]> {
     return this.as(reader, async client => (await client.query<{ note_id: string }>('SELECT note_id FROM erasure ORDER BY note_id')).rows.map(row => row.note_id))
