@@ -274,26 +274,35 @@ if health 80; then echo "installed: the API answers"; else echo "KO installed-ap
 # visibility team): after the update it must no longer reach a non-owner.
 # The old version's briefing, run by the owner: an automation up to the eighth (auto_briefing, answered
 # when done), the @briefing task from the ninth (POST /schedules/:id/run, 202, then its brief awaited).
+# What a reader reads of the old briefings: the briefs (up to the eighth) and the briefing missions done (from the ninth, a task's run).
+old_briefs_of() {
+  local briefs missions
+  briefs=$(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+  missions=$(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/missions | jq '[.missions[]? | select(.kind == "briefing" and .status == "done")] | length' 2>/dev/null || echo 0)
+  echo $((briefs + ${missions:-0}))
+}
 old_briefing_run() {
-  local answer task briefs
+  local answer task briefs failed
   answer=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
     http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
   [ "$answer" != 404 ] && { echo "$answer"; return; }
   task=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/schedules | jq -r '[.schedules[]? | select(.kind == "briefing")][0].id // empty')
   [ -n "$task" ] || { echo "404 (no automation, no briefing task)"; return; }
-  briefs=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+  briefs=$(old_briefs_of "$owner")
   answer=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
     "http://127.0.0.1:18080/mndt-api/schedules/$task/run")
   [ "$answer" = 202 ] || { echo "$answer (task $task)"; return; }
-  for _ in $(seq 1 100); do
-    [ "$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)" -gt "$briefs" ] && { echo 200; return; }
+  for _ in $(seq 1 150); do
+    [ "$(old_briefs_of "$owner")" -gt "$briefs" ] && { echo 200; return; }
+    failed=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/missions | jq -r '[.missions[]? | select(.kind == "briefing" and .status == "failed")] | last | .error // empty' 2>/dev/null)
+    [ -n "$failed" ] && { echo "202, the briefing failed: $failed (task $task)"; return; }
     sleep 2
   done
-  echo "202, no brief after 200 s (task $task)"
+  echo "202, no briefing done after 300 s (task $task)"
 }
 old_run=$(old_briefing_run)
-old_seen=$(curl -s -m 20 -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
-old_own=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+old_seen=$(old_briefs_of "$viewer")
+old_own=$(old_briefs_of "$owner")
 echo "old briefing run by the owner: $old_run; briefs on the old version: the viewer reads $old_seen, the owner $old_own"
 # The starting point this rehearsal needs: an old shared brief the team reads
 # (the update must stop serving it). Without it, the update proves nothing.
@@ -315,8 +324,8 @@ if [ "$old_own" = 0 ] && echo "$old_failed" | grep -q 'outils indisponibles : wo
   if health 80; then echo "the old version restarted with the facts"; else echo "KO old-restart  the old version does not come back"; exit 1; fi
   sleep 20
   old_run=$(old_briefing_run)
-  old_seen=$(curl -s -m 20 -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
-  old_own=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+  old_seen=$(old_briefs_of "$viewer")
+  old_own=$(old_briefs_of "$owner")
   echo "old briefing run again, with the facts: $old_run; the viewer reads $old_seen, the owner $old_own"
 else
   echo "OK  old-briefing-facts  the old version's briefing needed no facts server (briefs read by the owner: $old_own)"
