@@ -77,3 +77,9 @@ web-token-gone
 workbench-alive
 roles-installed
 briefing-after-update
+memory-secrets
+memory-migrated
+memory-notes-copied
+memory-notes-scopes
+memory-notes-once
+memory-dump-notes
