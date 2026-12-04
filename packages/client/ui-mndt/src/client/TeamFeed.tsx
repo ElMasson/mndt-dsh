@@ -27,6 +27,8 @@ import { PendingQuestion } from './pendingQuestion.tsx'
 import { CouncilThread, councilOf } from './council.tsx'
 import { coordinatedTurn, turnSteps } from './coordination.tsx'
 import { Icon } from './Icons.tsx'
+import { RoleProposalSheet, roleProposalBlock, roleProposalOf, roleProposalTitle } from './roles.tsx'
+import type { Role } from './roles.tsx'
 import { renderBrief } from './markdown.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
 import { ScheduleSheet, scheduleProposalOf } from './schedule.tsx'
@@ -188,6 +190,8 @@ export function WebCard(props: {
   readonly isOwner?: boolean | undefined
   /** The models the core offers (`GET /models`); undefined while unknown. */
   readonly offered?: readonly OfferedModel[] | undefined
+  /** The tenant's roles (B6), to show a proposed role's gap and name an agent's role; undefined while unknown. */
+  readonly roles?: readonly Role[] | undefined
   /** The card's channel as the reader sees it, for a proposed context: its context now. */
   readonly channel?: ChatChannel | undefined
   /** The card was asked for after the agent read its peers' help. */
@@ -230,8 +234,14 @@ export function WebCard(props: {
     : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
   const masked = domainsMasked(card, props.isOwner)
   const memoryWhere = (scope: MemoryNote['scope']): string => memoryWhereOf(scope, props, t)
-  const refuseOnly = unreadable || modelGone || unmountedNow.length > 0 || contextUnreadable || contextStale
-    || scheduleUnreadable || memoryUnreadable || moveUnreadable
+  // A proposed role (B6): the whole role, and its gap with the version in force; unreadable, unknown
+  // or changed since, « Refuser » only, and why. A proposed agent's role must be in the catalogue.
+  const roleProposal = card.kind === 'propose_role' ? roleProposalOf(card.roleProposal) : undefined
+  const roleBlocked = card.kind === 'propose_role' && roleProposalBlock(roleProposal, props.roles) !== undefined
+  const agentRole = proposal?.role === undefined ? undefined : props.roles?.find(r => r.id === proposal.role)
+  const agentRoleUnknown = proposal?.role !== undefined && agentRole === undefined
+  const refuseOnly = roleBlocked || agentRoleUnknown || unreadable || modelGone || unmountedNow.length > 0
+    || contextUnreadable || contextStale || scheduleUnreadable || memoryUnreadable || moveUnreadable
   // The turn's agent asked, on behalf of the person who mentioned it and holds the rights; a field
   // the screen cannot read falls back to the person's line.
   const handle = agentHandleOf(card)
@@ -252,7 +262,7 @@ export function WebCard(props: {
     // The sheet above is the whole proposal: only then does the page say it shows it.
     const why = decision === 'rejected' ? reason.trim() : undefined
     const plain = proposal === undefined && contextProposal === undefined && schedule === undefined && memory === undefined
-      && move === undefined
+      && move === undefined && roleProposal === undefined
     setError(await (plain
       ? props.onDecide(card.id, decision, why)
       : props.onDecide(card.id, decision, why, { showsProposal: true })))
@@ -262,11 +272,12 @@ export function WebCard(props: {
     <article className="mw-card-box" data-testid="chat-card" data-state={state}>
       <div className="mw-card-head">
         <p className="mw-card-title">
-          {proposal !== undefined ? t('proposeAgentTitle', { name: proposal.name })
+          {card.kind === 'propose_role' ? roleProposalTitle(roleProposal, props.roles, t)
+            : proposal !== undefined ? t('proposeAgentTitle', { name: proposal.name })
             // The task's title is the model's: a fixed heading here, its title inside the sheet.
-            : card.kind === 'propose_schedule' ? t('proposeScheduleTitle')
-              : card.kind === 'propose_memory' ? t('proposeMemoryTitle')
-                : card.kind === 'propose_memory_scope' ? t('proposeMemoryScopeTitle') : card.title}
+              : card.kind === 'propose_schedule' ? t('proposeScheduleTitle')
+                : card.kind === 'propose_memory' ? t('proposeMemoryTitle')
+                  : card.kind === 'propose_memory_scope' ? t('proposeMemoryScopeTitle') : card.title}
         </p>
         <StatusBadge state={card.state} t={t} />
       </div>
@@ -275,7 +286,11 @@ export function WebCard(props: {
         {props.fromHelp === true ? <span className="mw-chip mw-help-chip" data-testid="card-from-help">{t('helpFromHelp')}</span> : undefined}
       </p>
       {/* An agent proposes an agent: the whole sheet, read-only, so one click validates what was read. */}
-      {proposal === undefined ? undefined : <AgentSheetView proposal={proposal} mounted={props.mounted ?? []} t={t} />}
+      {proposal === undefined ? undefined : (
+        <AgentSheetView proposal={proposal} mounted={props.mounted ?? []} roleName={agentRole?.name} t={t} />
+      )}
+      {agentRoleUnknown ? <p className="mw-decide-error" data-testid="proposal-role-unknown">{t('agentRoleUnknown')}</p> : undefined}
+      {card.kind === 'propose_role' ? <RoleProposalSheet proposal={roleProposal} roles={props.roles} t={t} /> : undefined}
       {schedule === undefined ? undefined : (
         <ScheduleSheet
           proposal={schedule}
@@ -485,6 +500,7 @@ export function WebMessage(props: {
   readonly names?: Readonly<Record<string, string>> | undefined
   readonly mounted?: readonly MountedConnector[] | undefined
   readonly isOwner?: boolean | undefined
+  readonly roles?: readonly Role[] | undefined
   /** Whether the reader's answer to an agent counts (workflows.write). */
   readonly canAnswer?: boolean | undefined
   /** Post a person's answer to an agent's question, as a reply to it. */
@@ -660,6 +676,7 @@ export function WebMessage(props: {
           mounted={props.mounted}
           isOwner={props.isOwner}
           offered={props.offered}
+          roles={props.roles}
           channel={props.channel}
           fromHelp={fromHelp}
           agents={agents}

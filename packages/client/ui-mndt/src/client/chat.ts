@@ -40,6 +40,8 @@ export interface ChatAgent {
   /** The space's skills it reads, by slug. */
   readonly skills?: readonly string[]
   readonly retiredAt?: string
+  /** The role it carries (B6), by id: read as a string only, its name from the catalogue. */
+  readonly role?: unknown
   /** Its model route does not answer (served only while it lasts): read by `routeDown`. */
   readonly routeUnreachable?: unknown
 }
@@ -189,6 +191,8 @@ export interface ChatCard {
   readonly contextProposal?: unknown
   /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
   readonly memoryProposal?: unknown
+  /** What a propose_role card proposes (B6), read through `roleProposalOf`, never trusted as is. */
+  readonly roleProposal?: unknown
   /** Whether this reader may validate it, and why not, as the core says. */
   readonly canApprove?: unknown
   readonly refusedBecause?: unknown
@@ -314,6 +318,12 @@ export interface ChatFace {
   removeDomain?(id: string): Promise<void>
   memberDomains?(): Promise<unknown>
   setMemberDomains?(subject: string, change: { readonly domains: readonly string[]; readonly version: number }): Promise<void>
+  /** The tenant's roles (`GET /roles`, B6), as served: read by roles.tsx. Optional: absent, no tile. */
+  roles?(): Promise<unknown>
+  /** The starting templates the core offers (`GET /roles/templates`); may be empty. */
+  roleTemplates?(): Promise<unknown>
+  /** Ask the core to put a `propose_role` card from a template in the reader's lane (creates nothing). */
+  proposeRoleTemplate?(templateId: string): Promise<void>
   memory?(query: {
     readonly scope: MemoryScope
     readonly channelId?: string
@@ -346,6 +356,8 @@ export interface AgentInput {
   readonly eurPerMonth?: number
   /** The space's skills the agent reads, by slug: three at most. */
   readonly skills?: readonly string[]
+  /** The role it would carry (B6), by id in the tenant's catalogue. */
+  readonly role?: string
 }
 
 /** A reusable skill of the space (`GET /skills`): read by every member, written by owners and admins. */

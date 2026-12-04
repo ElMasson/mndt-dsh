@@ -22,6 +22,7 @@ import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
+import type { Role } from './roles.tsx'
 import { completeMention, mentionAt, mentionChoices } from './mention.ts'
 import type { MentionQuery } from './mention.ts'
 import { isHostDown } from './hostDown.ts'
@@ -51,6 +52,8 @@ export interface ThreadCard extends ApprovalRow {
   readonly canDecide?: boolean
   /** What the card proposes to declare, when an agent proposes an agent. */
   readonly proposal?: unknown
+  /** What a propose_role card proposes (B6), read through `roleProposalOf`. */
+  readonly roleProposal?: unknown
   /** What a propose_context card proposes (`{ text, baseVersion }`, #109), read through `contextProposalOf`. */
   readonly contextProposal?: unknown
   /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
@@ -239,6 +242,8 @@ export function CardView(props: {
   const move = memoryScopeProposalOf(card)
   const memoryUnreadable = (card.kind === 'propose_memory' && memory === undefined)
     || (card.kind === 'propose_memory_scope' && move === undefined)
+  // A proposed role (B6) is read on the team page, its gap shown: never validated blind here.
+  const roleElsewhere = card.kind === 'propose_role'
   const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
     : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
   const masked = domainsMasked(card, props.isOwner)
@@ -267,6 +272,7 @@ export function CardView(props: {
         <MemoryScopeSheet proposal={move} where={memoryWhereOf(move.scope, props, t)} masked={masked} t={t} />
       )}
       {memoryUnreadable ? <span className="mndt-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</span> : undefined}
+      {roleElsewhere ? <span className="mndt-error" data-testid="role-elsewhere">{t('roleProposalElsewhere')}</span> : undefined}
       {state === 'pending' && memoryRefused !== undefined ? <span className="mndt-hint" data-testid="memory-refused">{memoryRefused}</span> : undefined}
       {decided ? (
         // A decided card stays where it was asked, with who decided and when; no button any more.
@@ -282,7 +288,7 @@ export function CardView(props: {
         <p className="mndt-post-meta" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
       ) : props.canDecide ? (
         <div className="mndt-post-actions">
-          {memoryUnreadable ? undefined : (
+          {memoryUnreadable || roleElsewhere ? undefined : (
             <button type="button" className="mndt-button" data-tone="primary" disabled={busy || memoryRefused !== undefined} onClick={() => { void decide('approved') }}>
               {t('approve')}
             </button>
@@ -425,6 +431,8 @@ export function ChannelThread(props: {
   readonly arrival?: LaneArrival | undefined
   /** The models the core offers, for a card that proposes an agent (the mndt-web look). */
   readonly offered?: readonly OfferedModel[] | undefined
+  /** The tenant's roles (B6), for the cards that propose or name one. */
+  readonly roles?: readonly Role[] | undefined
 }): ReactNode {
   const { chat, channel, t } = props
   const web = props.look === 'mndt-web'
@@ -590,6 +598,7 @@ export function ChannelThread(props: {
                 mounted={props.mounted}
                 isOwner={props.isOwner}
                 offered={props.offered}
+                roles={props.roles}
                 channel={channel}
                 onAnswer={answer}
                 asks={asked.get(m.id)}
@@ -627,6 +636,7 @@ export function ChannelThread(props: {
                 mounted={props.mounted}
                 isOwner={props.isOwner}
                 offered={props.offered}
+                roles={props.roles}
                 channel={channel}
                 agents={byAgent}
                 t={t}
