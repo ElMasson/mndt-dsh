@@ -203,8 +203,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
   const [servedChannels, setChatChannels] = useState<readonly ChatChannel[] | undefined>(undefined)
-  // Messages directs (B5): offered only where the core opens them, on the team page.
-  const directsOn = team !== undefined && chat?.openDirect !== undefined
+  // Messages directs (B5), on the team page. The face always has the methods (httpChat): whether the core
+  // opens directs is asked, through GET /directs/limits. Only a limit read turns them on; a 404, a refusal
+  // or an unreadable body leaves every direct out (absence is refusal).
+  const directsAsked = team !== undefined && chat?.openDirect !== undefined && chat.directLimits !== undefined
+  const [directMax, setDirectMax] = useState<number | undefined>(undefined)
+  const directsOn = directsAsked && directMax !== undefined
   // Every list, label and view of the page reads this one: a direct never reaches a path that did not ask for it.
   const chatChannels = useMemo(
     () => (servedChannels === undefined ? undefined : shownChannels(servedChannels, directsOn, state?.you)),
@@ -378,11 +382,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     }
   }, [chat, tc])
 
-  const [directMax, setDirectMax] = useState<number | undefined>(undefined)
   useEffect(() => {
-    if (!directsOn || chat.directLimits === undefined) return
+    if (!directsAsked || chat.directLimits === undefined) return
     void chat.directLimits().then((raw) => { setDirectMax(directLimitOf(raw)) }, () => { setDirectMax(undefined) })
-  }, [chat, directsOn])
+  }, [chat, directsAsked])
   // « Nouveau message », or « Ajouter » on a direct (its people already in, a new conversation).
   const [directDraft, setDirectDraft] = useState<{ readonly preset: readonly string[]; readonly widening: boolean }>(
     { preset: [], widening: false },

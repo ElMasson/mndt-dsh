@@ -27,6 +27,7 @@ import {
   shownChannels,
 } from '../src/client/directs.tsx'
 import type { MndtFace, PageStateRow } from '../src/client/face.ts'
+import { createHttpChat } from '../src/client/httpChat.ts'
 import { createMockChat } from '../src/client/mockChat.ts'
 import { WebMessage, leftOf } from '../src/client/TeamFeed.tsx'
 
@@ -585,5 +586,36 @@ describe('fail closed outside the team path (C, #203)', () => {
     expect(screen.getAllByTestId('direct-left')).toHaveLength(1)
     expect(document.body.textContent).not.toContain('TEXTE LIBRE')
     expect(document.body.innerHTML).not.toContain('&lt;b&gt;x')
+  })
+})
+
+describe('fail closed over HTTP (C on #204, same shape)', () => {
+  it('a 404 on GET /directs/limits: no section, and a direct served anyway appears nowhere; a limit read turns them on', async () => {
+    const lane = channelOf({ id: 'lane_1', name: 'lane', kind: 'solo', members: [you] })
+    const direct = channelOf({ id: 'chn_d', name: 'd1', kind: 'direct', members: [you, sophie] })
+    const over = async (limits: boolean): Promise<void> => {
+      cleanup()
+      const fetcher = vi.fn(async (input: string) => {
+        const path = input.replace('/mndt-api', '').split('?')[0]
+        const json = (status: number, body: unknown): Response =>
+          new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+        if (path === '/channels') return json(200, { channels: [lane, direct] })
+        if (path === '/agents') return json(200, { agents: [] })
+        if (path === '/directs/limits' && limits) return json(200, { maxMembers: 4 })
+        return json(404, { error: 'no route', code: 'not-found' })
+      })
+      render(<CollabPage api={face()} chat={createHttpChat(fetcher)} tc={chatFrench} team={{ names }} />)
+      await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+      await waitFor(() => { expect(fetcher.mock.calls.some(([url]) => url.endsWith('/directs/limits'))).toBe(true) })
+    }
+    await over(false)
+    const rail = screen.getByTestId('side-nav')
+    expect(within(rail).queryByTestId('rail-directs-head')).toBeNull()
+    expect(within(rail).queryByRole('button', { name: 'Nouveau message' })).toBeNull()
+    // Same server but for the limit (below, the direct is listed): the empty rail is the filter's, not a failed read.
+    expect(screen.queryByText('Sophie')).toBeNull()
+    await over(true)
+    expect(await within(screen.getByTestId('side-nav')).findByRole('button', { name: 'Nouveau message' })).toBeTruthy()
+    expect(within(screen.getByTestId('rail-directs')).getByRole('button').textContent).toContain('Sophie')
   })
 })
