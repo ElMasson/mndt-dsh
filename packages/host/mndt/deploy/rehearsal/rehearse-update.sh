@@ -371,12 +371,15 @@ secrets_before=$(find "$root/etc/mndt/datanalysis" -maxdepth 1 -name 'memory_*' 
 echo "the old version wrote: $planted; state.json holds $old_notes note(s); the base's secrets before the update: $secrets_before"
 [ "$planted" = "201 201 201 201 201" ] && [ "$old_notes" != '?' ] && [ "$old_notes" -ge 5 ] || die old-notes "the old version did not keep the notes ($planted, $old_notes in state.json)"
 
-# The guide's backups (§13.9 c.), before anything of the new version is written:
-# the rollback rehearsal (reverse-rollback-8.sh) puts them back, as the guide does.
-mkdir -p "$root/backup"
+# The guide's backups (§13.11 c.), before anything of the new version is written:
+# the rollback rehearsal (reverse-rollback-10.sh) puts them back, as the guide does.
+# The data (state, grants, the cards' descriptor, automations, roles) in a folder of
+# their own, never beside the compose: the rollback copies the compose's folder back whole.
+mkdir -p "$root/backup" && mkdir -m 700 "$root/backup/data"
 cp -a "$app" "$root/backup/compose" && cp -a "$root/etc/mndt/datanalysis" "$root/backup/etc" \
-  && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/compose/" \
+  && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/data/" \
   || die backup "the guide's backups could not be made"
+for f in automations.json roles.json; do if [ -e "$data/$f" ]; then cp -a "$data/$f" "$root/backup/data/"; fi; done
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
 own
 roles_before=absent; [ -f "$data/roles.json" ] && roles_before=$(sha256sum < "$data/roles.json")
