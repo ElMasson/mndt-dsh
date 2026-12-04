@@ -124,10 +124,26 @@ function textOf(
   oneLine = false,
 ): string | undefined {
   if (typeof raw !== 'string') return undefined
-  const text = raw.trim()
-  if (text === '' || text.length > max || (oneLine && /[\r\n]/u.test(text)))
+  // Kept as served (spaces and line breaks included): a change of either is a change, shown and compared.
+  if (raw.trim() === '' || raw.length > max || (oneLine && /[\r\n]/u.test(raw)))
     return undefined
-  return text
+  return raw
+}
+
+/**
+ * @param raw - an object as served. @param known - the keys the screen reads.
+ * @returns whether it carries no other key: one the screen does not show could still be applied.
+ */
+function onlyKeys(raw: unknown, known: readonly string[]): boolean {
+  return Object.keys(recordOf(raw)).every(key => known.includes(key))
+}
+
+/** @param raw - a proposed role. @returns whether every key, at every level, is one the screen shows. */
+function shownWhole(raw: unknown): boolean {
+  const r = recordOf(raw)
+  return onlyKeys(r, ['name', 'reads', 'tone', 'detail', 'cards', 'proactive'])
+    && onlyKeys(r.reads, ['scopes', 'entities'])
+    && (r.proactive === undefined || r.proactive === null || onlyKeys(r.proactive, ['schedule', 'task', 'scheduleId']))
 }
 
 /**
@@ -255,6 +271,10 @@ export function roleTemplatesOf(raw: unknown): readonly RoleTemplate[] {
  */
 export function roleProposalOf(raw: unknown): RoleProposal | undefined {
   const p = recordOf(raw)
+  // A key the screen does not show could be applied by the core: such a proposal is not read at all.
+  if (!onlyKeys(p, ['action', 'roleId', 'baseVersion', 'role'])) return undefined
+  if (p.action !== 'retire' && !shownWhole(p.role)) return undefined
+  if (p.action === 'retire' && p.role !== undefined) return undefined
   const base = p.baseVersion
   const versioned =
     isId(p.roleId) &&
@@ -321,7 +341,8 @@ function linesOf(f: RoleFields, t: ChatTranslate): Lines {
         ? undefined
         : f.proactive === 'none'
           ? t('roleNoProactive')
-          : `${f.proactive.schedule} — ${f.proactive.task}`,
+          : `${f.proactive.schedule} — ${f.proactive.task}${f.proactive.scheduleId === undefined ? ''
+            : ` (${t('roleScheduleLinked', { id: f.proactive.scheduleId })})`}`,
   }
 }
 
@@ -736,6 +757,10 @@ export function roleProposalBlock(
 export function RoleProposalSheet(props: {
   readonly proposal: RoleProposal | undefined
   readonly roles: readonly Role[] | undefined
+  /** Who proposed it, not yet validated (« Proposé par @agent, pas encore validé »), over its texts. */
+  readonly proposedBy: string
+  /** A member's shown name, for the provenance of the role in force (a retirement). */
+  readonly nameOf: (subject: string) => string
   readonly t: ChatTranslate
 }): ReactNode {
   const { proposal, t } = props
@@ -753,13 +778,14 @@ export function RoleProposalSheet(props: {
               <p className="mw-ctx-muted" data-testid="role-retire">
                 {t('roleRetireSays')}
               </p>
-              <RoleFieldsView fields={now} t={t} />
+              <RoleFieldsView fields={now} provenance={provenanceOf(now, props.nameOf, t)} t={t} />
             </>
           )
         ) : (
           <RoleFieldsView
             fields={proposal.role}
             before={proposal.action === 'update' ? now : undefined}
+            provenance={props.proposedBy}
             t={t}
           />
         )}
@@ -787,13 +813,10 @@ export function roleProposalTitle(
   roles: readonly Role[] | undefined,
   t: ChatTranslate,
 ): string {
+  // Never the proposed text: a fixed title, with the name of the role in force (validated) when known.
   if (proposal === undefined) return t('roleProposalTitle')
-  if (proposal.action === 'create')
-    return t('roleCreateTitle', { name: proposal.role.name })
+  if (proposal.action === 'create') return t('roleCreateTitle')
   const now = roles?.find(r => r.id === proposal.roleId)
-  if (proposal.action === 'update')
-    return t('roleUpdateTitle', { name: now?.name ?? proposal.role.name })
-  return now === undefined
-    ? t('roleProposalTitle')
-    : t('roleRetireTitle', { name: now.name })
+  if (now === undefined) return t(proposal.action === 'update' ? 'roleUpdateAny' : 'roleRetireAny')
+  return t(proposal.action === 'update' ? 'roleUpdateTitle' : 'roleRetireTitle', { name: now.name })
 }

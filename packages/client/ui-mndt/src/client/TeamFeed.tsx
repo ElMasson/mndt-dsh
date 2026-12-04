@@ -290,7 +290,17 @@ export function WebCard(props: {
         <AgentSheetView proposal={proposal} mounted={props.mounted ?? []} roleName={agentRole?.name} t={t} />
       )}
       {agentRoleUnknown ? <p className="mw-decide-error" data-testid="proposal-role-unknown">{t('agentRoleUnknown')}</p> : undefined}
-      {card.kind === 'propose_role' ? <RoleProposalSheet proposal={roleProposal} roles={props.roles} t={t} /> : undefined}
+      {card.kind === 'propose_role' ? (
+        <RoleProposalSheet
+          proposal={roleProposal}
+          roles={props.roles}
+          proposedBy={handle === undefined
+            ? t('roleProposedPendingPerson', { name: shownName(card.requestedBy, props.names) })
+            : t('roleProposedPending', { handle })}
+          nameOf={subject => shownName(subject, props.names)}
+          t={t}
+        />
+      ) : undefined}
       {schedule === undefined ? undefined : (
         <ScheduleSheet
           proposal={schedule}

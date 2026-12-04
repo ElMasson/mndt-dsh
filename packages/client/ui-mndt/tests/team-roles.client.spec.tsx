@@ -14,6 +14,7 @@ import type { ThreadCard } from '../src/client/ChannelView.tsx'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import { CollabPage } from '../src/client/CollabPage.tsx'
 import type { MndtFace, PageStateRow } from '../src/client/face.ts'
+import { createHttpChat } from '../src/client/httpChat.ts'
 import { createMockChat } from '../src/client/mockChat.ts'
 import {
   RoleSheet,
@@ -289,7 +290,8 @@ describe('a propose_role card', () => {
       }),
       catalogue(),
     )
-    expect(screen.getByText('Nouveau rôle : CMO')).toBeTruthy()
+    expect(screen.getByText('Nouveau rôle')).toBeTruthy()
+    expect(screen.getByTestId('role-name').textContent).toBe('CMO')
     expect(screen.getByTestId('role-tone').textContent).toBe(
       'Direct, chiffré.',
     )
@@ -454,11 +456,12 @@ describe("an agent's role", () => {
 })
 
 /** @returns a face that reads a member's state, and refuses the rest. */
-function face(canWrite = true): MndtFace {
+function face(canAdmin = true): MndtFace {
+  // workflows.write (canWrite) for everyone here: proposing a role takes rights.write (canAdmin).
   const page: PageStateRow = {
     you,
-    canWrite,
-    canAdmin: false,
+    canWrite: true,
+    canAdmin,
     missions: [],
     briefs: [],
     approvals: [],
@@ -495,7 +498,7 @@ describe('the whole way, on the team page and the double', () => {
   }
   const page = async (
     seed: Partial<Parameters<typeof createMockChat>[0]> = {},
-    canWrite = true,
+    canAdmin = true,
     // false: a core that serves no role route.
     rolesServed = true,
   ): Promise<void> => {
@@ -524,7 +527,7 @@ describe('the whole way, on the team page and the double', () => {
     )
     render(
       <CollabPage
-        api={face(canWrite)}
+        api={face(canAdmin)}
         chat={chat}
         tc={chatFrench}
         team={{ names }}
@@ -580,11 +583,12 @@ describe('the whole way, on the team page and the double', () => {
     expect(screen.getAllByTestId('role-tile')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Ouvrir ma lane' }))
     expect(
-      await screen.findByText('Nouveau rôle : CMO', {}, { timeout: 5000 }),
+      await screen.findByText('Nouveau rôle', {}, { timeout: 5000 }),
     ).toBeTruthy()
+    expect(screen.getByTestId('role-name').textContent).toBe('CMO')
   })
 
-  it('without rights.write, no template to propose', async () => {
+  it('workflows.write without rights.write: no template to propose', async () => {
     await page({}, false)
     await settings()
     await screen.findByTestId('role-tile')
@@ -612,5 +616,74 @@ describe('the whole way, on the team page and the double', () => {
     expect(
       within(screen.getByTestId('role-sheet')).getByRole('heading').textContent,
     ).toBe('CSO')
+  })
+})
+
+describe('C on #204: nothing hidden, nothing the model wrote taken for the screen\'s', () => {
+  const draw = (raw: unknown, roles: readonly Role[] | undefined = catalogue()): void => {
+    cleanup()
+    render(<WebCard card={card({ roleProposal: raw, requestedByAgent: { id: 'agt_a', handle: 'assistant' } })} canDecide onDecide={vi.fn()} names={names} roles={roles} t={chatFrench} />)
+  }
+  const update = (role: Record<string, unknown>): Record<string, unknown> => ({ action: 'update', roleId: 'rol_cso', baseVersion: 2, role })
+
+  it('a change of the linked scheduled task alone is shown in the gap', () => {
+    draw(update(fields({ proactive: { schedule: 'Chaque lundi à 8 h', task: 'Relire les affaires de plus de 20 k€ qui stagnent.', scheduleId: 'sch_2' } })))
+    expect(screen.getByTestId('role-proactive').getAttribute('data-changed')).toBe('true')
+    expect(screen.getByTestId('role-proactive').textContent).toContain('tâche planifiée sch_2')
+    expect(screen.getByTestId('role-proactive-before').textContent).toContain('tâche planifiée sch_1')
+  })
+
+  it('a change of spaces or line breaks is a change', () => {
+    draw(update(fields({ tone: 'Direct,\nchiffré.' })))
+    expect(screen.getByTestId('role-tone').getAttribute('data-changed')).toBe('true')
+  })
+
+  it('a key the screen does not show, at any level, makes the proposal unreadable: « Refuser » only', () => {
+    const cases: unknown[] = [
+      { ...update(fields()), grants: ['all'] },
+      update({ ...fields(), budgetEur: 500 }),
+      update({ ...fields(), reads: { scopes: ['person'], entities: ['client'], everything: true } }),
+      update(fields({ proactive: { schedule: 'lundi', task: 'relire', runAs: 'owner' } })),
+      { action: 'retire', roleId: 'rol_cso', baseVersion: 2, role: fields() },
+    ]
+    for (const raw of cases) {
+      draw(raw)
+      expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
+      expect(screen.getByTestId('role-proposal-blocked').textContent).toBe('Cette proposition n\'est pas lisible : rien ne sera fait à partir d\'elle.')
+    }
+  })
+
+  it('a fixed title: never the proposed name; the texts say who proposed them, not yet validated', () => {
+    draw({ action: 'create', role: fields({ name: 'PDG suprême' }) })
+    expect(screen.getByText('Nouveau rôle')).toBeTruthy()
+    expect(document.querySelector('.mw-card-title')?.textContent).toBe('Nouveau rôle')
+    expect(screen.getByTestId('role-provenance').textContent).toBe('Proposé par @assistant, pas encore validé')
+    draw(update(fields({ name: 'Autre nom' })), [])
+    expect(document.querySelector('.mw-card-title')?.textContent).toBe('Modifier un rôle')
+    draw(update(fields({ name: 'Autre nom' })))
+    expect(document.querySelector('.mw-card-title')?.textContent).toBe('Modifier le rôle : CSO')
+  })
+
+  it('over HTTP: a 404 on GET /roles shows no tile; a catalogue does', async () => {
+    const lane: ChatChannel = { id: 'lane_1', name: 'lane', title: '', kind: 'solo', members: [you], agents: [], connectors: [], createdBy: you, createdAt: at }
+    const over = async (rolesServed: boolean): Promise<void> => {
+      cleanup()
+      const fetcher = vi.fn(async (input: string) => {
+        const path = input.replace('/mndt-api', '').split('?')[0]
+        const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+        if (path === '/channels') return json(200, { channels: [lane] })
+        if (path === '/roles' && rolesServed) return json(200, { roles: [served()] })
+        return json(404, { error: 'no route', code: 'not-found' })
+      })
+      render(<CollabPage api={face()} chat={createHttpChat(fetcher)} tc={chatFrench} team={{ names }} />)
+      await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+      await waitFor(() => { expect(fetcher.mock.calls.some(([url]) => url.endsWith('/roles'))).toBe(true) })
+      fireEvent.click(within(screen.getByTestId('side-nav')).getByRole('button', { name: 'Réglages' }))
+      await screen.findByTestId('team-settings')
+    }
+    await over(false)
+    expect(screen.queryByTestId('settings-roles')).toBeNull()
+    await over(true)
+    expect(await screen.findByTestId('settings-roles')).toBeTruthy()
   })
 })

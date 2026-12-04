@@ -424,16 +424,19 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [viewing, setViewing] = useState<ChatAgent | undefined>(undefined)
   // Rôles des agents (B6): the catalogue, read for its screen and for the cards that propose or name
   // a role; undefined while unknown or not served (a proposal then offers « Refuser » only).
-  const rolesOn = team !== undefined && chat?.roles !== undefined
+  // The face always has the method (httpChat); whether the core serves it is asked: only a catalogue
+  // read shows the tile. A 404, a refusal or an unreadable body leaves it out (absence is refusal).
+  const rolesAsked = team !== undefined && chat?.roles !== undefined
   const [roles, setRoles] = useState<readonly Role[] | undefined>(undefined)
+  const rolesOn = roles !== undefined
   const loadRoles = useCallback(async (): Promise<void> => {
-    if (!rolesOn || chat.roles === undefined) return
+    if (!rolesAsked || chat.roles === undefined) return
     try {
       setRoles(rolesOf(await chat.roles()))
     } catch {
       setRoles(undefined)
     }
-  }, [chat, rolesOn])
+  }, [chat, rolesAsked])
   useEffect(() => { void loadRoles() }, [loadRoles])
   // Réglages → Rôles des agents: a pane of the settings, the role to open first when one is named.
   const [rolesPane, setRolesPane] = useState<{ readonly open: string | undefined } | undefined>(undefined)
@@ -2136,13 +2139,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               </ul>
             </section>
           )}
-          {view !== 'settings' || rolesPane === undefined || !rolesOn ? undefined : (
+          {view !== 'settings' || rolesPane === undefined || !rolesOn || chat === undefined ? undefined : (
             <RolesScreen
               key={rolesPane.open ?? ''}
               face={chat}
               agents={chatAgents}
               open={rolesPane.open}
-              canPropose={state.canWrite}
+              // Proposing a role is deciding the space's rules: rights.write (canAdmin), not workflows.write.
+              canPropose={state.canAdmin === true}
               nameOf={subject => shownName(subject, team.names)}
               onAgent={(agent) => { setRolesPane(undefined); setEditing(undefined); setViewing(agent); setView('agents') }}
               onSchedules={scheduledOn ? () => { setRolesPane(undefined); setView('scheduled') } : undefined}
