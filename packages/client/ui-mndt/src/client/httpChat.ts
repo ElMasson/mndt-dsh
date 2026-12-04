@@ -142,6 +142,7 @@ export function createHttpChat(
     connections: async () => get<unknown>('/me/connections'),
     connectKey: async (connector, key) => { await post<unknown>(`/me/connections/${id(connector)}/key`, { key }) },
     disconnect: async (connector) => { await remove<unknown>(`/me/connections/${id(connector)}`) },
+    teamConnections: async () => get<unknown>('/connections'),
     domains: async () => get<unknown>('/domains'),
     addDomain: async (domain) => { await post<unknown>('/domains', { id: domain }) },
     domainImpact: async domain => get<unknown>(`/domains/${id(domain)}/impact`),

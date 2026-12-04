@@ -357,3 +357,113 @@ export function MissingConnection(props: {
     </div>
   )
 }
+
+export type TeamConnectionsFace = Pick<ChatFace, 'teamConnections'>
+
+/** One cell of the team's grid: who has connected what, never with which account. */
+export interface TeamConnection {
+  readonly member: string
+  readonly connector: string
+  readonly connected: boolean
+  readonly at?: string | undefined
+}
+
+/**
+ * The team's connections, as served to a decider (`GET /connections`): only who and what are read,
+ * any other field left out, so an account or a value the core might add is never shown.
+ * @param raw - the body. @returns the cells it could read, or undefined when it is not a list.
+ */
+export function teamConnectionsOf(raw: unknown): readonly TeamConnection[] | undefined {
+  const rows = recordOf(raw).connections
+  if (!Array.isArray(rows)) return undefined
+  return rows.flatMap((item): TeamConnection[] => {
+    const row = recordOf(item)
+    const member = textOf(row.member)
+    const connector = textOf(row.connector)
+    if (member === undefined || connector === undefined) return []
+    return [{ member, connector, connected: row.connected === true, at: instantOf(row.at) }]
+  })
+}
+
+/**
+ * Réglages → Connexions de l'équipe (B3, deciders): a grid member × connector, ✓ or —. No account,
+ * no value, no gesture: each member connects their own accounts, in their own screen.
+ */
+export function TeamConnectionsScreen(props: {
+  readonly face: TeamConnectionsFace
+  /** The reader's own rows: the catalogue's order and labels. */
+  readonly catalogue?: readonly Connection[] | undefined
+  readonly names?: Readonly<Record<string, string>> | undefined
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { face, t } = props
+  const [cells, setCells] = useState<readonly TeamConnection[] | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    const read = async (): Promise<void> => {
+      try {
+        // No route: unreadable, never an empty grid that looks like « nobody connected ».
+        if (face.teamConnections === undefined) throw new ChatRefusal('no route', 404, 'not-served')
+        const read = teamConnectionsOf(await face.teamConnections())
+        if (!live) return
+        setCells(read)
+        setFailed(read === undefined)
+      } catch {
+        if (!live) return
+        setCells(undefined)
+        setFailed(true)
+      }
+    }
+    void read()
+    return () => { live = false }
+  }, [face])
+  // The columns are the reader's catalogue, in its order and with its labels: an id out of it is never
+  // shown. Without the catalogue the grid cannot be read.
+  const columns = (props.catalogue ?? []).map(c => c.connector)
+  const labelOf = (connector: string): string => props.catalogue?.find(c => c.connector === connector)?.label ?? ''
+  const unreadable = failed || (cells !== undefined && props.catalogue === undefined)
+  const members = [...new Set((cells ?? []).map(c => c.member))]
+    .sort((a, b) => shownName(a, props.names).localeCompare(shownName(b, props.names)))
+  const cellOf = (member: string, connector: string): TeamConnection | undefined =>
+    cells?.find(c => c.member === member && c.connector === connector)
+  return (
+    <section className="mw-screen" data-testid="team-connections-grid">
+      <h1 className="mw-title">{t('teamConnTitle')}</h1>
+      <p className="mw-intro">{t('teamConnIntro')}</p>
+      {unreadable ? <p className="mw-empty" role="alert">{t('teamConnUnreadable')}</p> : undefined}
+      {cells === undefined && !failed ? <p className="mw-ctx-muted">{t('loading')}</p> : undefined}
+      {cells === undefined || unreadable ? undefined : members.length === 0 ? <p className="mw-memory-none">{t('teamConnNone')}</p> : (
+        <div className="mw-card mw-conn-scroll">
+          <table className="mw-conn-grid">
+            <thead>
+              <tr>
+                <th scope="col">{t('teamConnMember')}</th>
+                {columns.map(c => <th key={c} scope="col">{labelOf(c)}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {members.map(member => (
+                <tr key={member} data-testid="team-connection-member" data-member={member}>
+                  <th scope="row">{shownName(member, props.names)}</th>
+                  {columns.map((connector) => {
+                    const cell = cellOf(member, connector)
+                    const said = cell?.connected === true
+                      ? (cell.at === undefined ? t('teamConnYes') : t('teamConnYesSince', { date: dayLong(cell.at) }))
+                      : t('teamConnNo')
+                    return (
+                      <td key={connector} data-connector={connector} data-connected={cell?.connected === true} title={said}>
+                        <span aria-hidden="true">{cell?.connected === true ? '✓' : '—'}</span>
+                        <span className="mw-visually-hidden">{said}</span>
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
