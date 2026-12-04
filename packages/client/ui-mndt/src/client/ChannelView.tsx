@@ -27,6 +27,7 @@ import { isHostDown } from './hostDown.ts'
 import { mergeThread, settledTurns } from './thread.ts'
 import { euros } from './format.ts'
 import { DaySeparator, WebCard, WebMessage, placeOf } from './TeamFeed.tsx'
+import type { TurnTrace } from './TeamFeed.tsx'
 
 export { euros } from './format.ts'
 
@@ -172,6 +173,8 @@ export function ChannelThread(props: {
   readonly cards: readonly ThreadCard[]
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
+  /** Where the page follows its turns: each turn's trace (the advanced page; the team page asks for none). */
+  readonly trace?: TurnTrace | undefined
   /** Why the cards could not be read: said in the thread, never shown as « no card ». */
   readonly cardsError?: string | undefined
   /** The reader's e-mail: their own messages offer « Delete ». */
@@ -367,6 +370,7 @@ export function ChannelThread(props: {
                 askedIds={asked}
                 canAnswer={props.canAnswer}
                 you={props.you}
+                trace={props.trace}
                 t={t}
               />
             </div>

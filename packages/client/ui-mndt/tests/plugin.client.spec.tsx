@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { Context } from '@deepseek-ai/cordis'
+import { CSS } from '../src/client/styles.ts'
+import { TEAM_CSS } from '../src/client/teamStyles.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject } from '../src/client/index.ts'
 import type { MndtFace } from '../src/client/face.ts'
@@ -95,7 +97,9 @@ describe('client plugin wiring', () => {
     expect((b.registrations[1]?.options.label as () => string)()).toBe('title')
     expect(document.querySelector('#mndt-workbench-styles')).toBeTruthy()
     // The advanced page draws the team's thread: its rules come with the page's own.
-    expect(document.querySelector('#mndt-workbench-styles')?.textContent).toContain('.mw-feed-item')
+    const sheet = document.querySelector('#mndt-workbench-styles')?.textContent ?? ''
+    expect(sheet.endsWith(TEAM_CSS)).toBe(true)
+    expect(sheet.startsWith(CSS)).toBe(true)
     for (const dispose of b.disposers) dispose()
     expect(document.querySelector('#mndt-workbench-styles')).toBeNull()
   })

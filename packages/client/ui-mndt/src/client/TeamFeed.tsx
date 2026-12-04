@@ -72,15 +72,37 @@ export function DaySeparator(props: { readonly at: string }): ReactNode {
   )
 }
 
+/**
+ * Where a page follows its turns (the advanced page): the session's trace, opened where this
+ * workstation can show it, or else its id to look up. The team page asks for none.
+ */
+export interface TurnTrace {
+  readonly open?: ((sessionId: string) => void) | undefined
+}
+
+/** A turn's trace, when the page follows its turns and the turn has a session. */
+function TraceOf(props: { readonly turn: ChatTurn; readonly trace?: TurnTrace | undefined; readonly t: ChatTranslate }): ReactNode {
+  const { turn, trace, t } = props
+  const id = typeof turn.sessionId === 'string' && turn.sessionId !== '' ? turn.sessionId : undefined
+  if (trace === undefined || id === undefined) return undefined
+  return trace.open === undefined ? (
+    <code className="mw-turn-trace" data-testid="turn-trace">{t('traceId', { id })}</code>
+  ) : (
+    <button type="button" className="mw-text-button" data-testid="turn-trace" onClick={() => { trace.open?.(id) }}>{t('trace')}</button>
+  )
+}
+
 /** One turn under the message that started it. */
 function WebTurn(props: {
   readonly turn: ChatTurn
   readonly agent: ChatAgent | undefined
   readonly agents: ReadonlyMap<string, ChatAgent>
   readonly noticed?: Noticed | undefined
+  readonly trace?: TurnTrace | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { turn, agent, t } = props
+  const traced = <TraceOf turn={turn} trace={props.trace} t={t} />
   if (turn.status === 'queued' || turn.status === 'running') {
     return (
       <p className="mw-turn-live" role="status" data-testid="chat-turn" data-status={turn.status}>
@@ -97,6 +119,7 @@ function WebTurn(props: {
         <span>
           {t(word)}{turnEndWords(turn, t) === undefined ? '' : ` : ${turnEndWords(turn, t) ?? ''}`}{turn.eur === undefined ? '' : ` · ${euros(turn.eur)}`}
         </span>
+        {traced}
       </p>
     )
     // A stopped coordinated turn keeps its steps, its cost and its parts (#85).
@@ -105,7 +128,7 @@ function WebTurn(props: {
   }
   // A coordinated turn (#84) says who wrote and who checked; unreadable steps fall back to the plain line.
   const coordinated = coordinatedTurn(turn, props.agents, t, props.noticed)
-  if (coordinated !== undefined) return coordinated
+  if (coordinated !== undefined) return props.trace === undefined ? coordinated : <div className="mw-turn-coord">{coordinated}{traced}</div>
   const seconds = turn.startedAt === undefined || turn.finishedAt === undefined
     ? undefined
     : (Date.parse(turn.finishedAt) - Date.parse(turn.startedAt)) / 1000
@@ -125,6 +148,7 @@ function WebTurn(props: {
     <p className="mw-turn" data-testid="chat-turn" data-status="done">
       <span className="mw-chip mw-chip-strong">{t('webTurn')}</span>
       <span data-testid="chat-turn-cost" title={detail === '' ? undefined : detail}>{parts.join(' · ')}</span>
+      {traced}
     </p>
   )
 }
@@ -495,6 +519,8 @@ export function WebMessage(props: {
   readonly askedIds?: ReadonlyMap<string, OpenEscalation> | undefined
   readonly channel?: ChatChannel | undefined
   readonly offered?: readonly OfferedModel[] | undefined
+  /** Where the page follows its turns: each turn's trace (the advanced page). */
+  readonly trace?: TurnTrace | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { message: m, agents, t } = props
@@ -608,7 +634,7 @@ export function WebMessage(props: {
         const council = councilOf(turn)
         return (
           <Fragment key={turn.id}>
-            <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} t={t} />
+            <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} trace={props.trace} t={t} />
             <ToolsUnavailable turn={turn} t={t} />
             {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</p>

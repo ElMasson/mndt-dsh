@@ -103,6 +103,35 @@ describe('the thread', () => {
     expect(box.value).toBe('')
   })
 
+  it('the advanced page follows each turn to its trace; the team page shows none', async () => {
+    const answered = async (trace?: { readonly open?: (id: string) => void }): Promise<HTMLElement> => {
+      cleanup()
+      const chat = double()
+      render((
+        <ChannelThread
+          chat={chat} channel={channel()} agents={[agent()]} cards={[]} canDecide
+          onDecide={() => Promise.resolve(undefined)} trace={trace} t={chatEnglish} pollMs={20}
+        />
+      ))
+      await screen.findByTestId('chat-empty')
+      const box = screen.getByRole('textbox')
+      fireEvent.change(box, { target: { value: '@assistant bonjour', selectionStart: 18 } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })
+      act(() => { chat.tick() })
+      act(() => { chat.tick() })
+      return screen.findByTestId('chat-turn-cost')
+    }
+    await answered()
+    expect(screen.queryByTestId('turn-trace')).toBeNull()
+    await answered({})
+    expect(screen.getByTestId('turn-trace').textContent).toMatch(/^trace ses_/u)
+    const open = vi.fn()
+    await answered({ open })
+    fireEvent.click(screen.getByRole('button', { name: 'Trace' }))
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ses_/u))
+  })
+
   it('past the monthly ceiling the turn is refused and a system line says so', async () => {
     const chat = double([agent({ eurThisMonth: 5 })])
     render(thread(chat))

@@ -7,6 +7,8 @@
 export const CHAT_NS = 'mndt.chat'
 
 export const chatEn = {
+  trace: 'Trace',
+  traceId: 'trace {id}',
   channels: 'Channels',
   lane: 'My lane',
   newChannel: 'New channel',
@@ -636,6 +638,8 @@ export type ChatKey = keyof typeof chatEn
 
 /** French, every key of English: a missing one fails to compile. */
 export const chatFr: Record<ChatKey, string> = {
+  trace: 'Trace',
+  traceId: 'trace {id}',
   channels: 'Canaux',
   lane: 'Ma lane',
   newChannel: 'Nouveau canal',

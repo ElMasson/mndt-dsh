@@ -339,6 +339,23 @@ describe('the team channels of lot 1 in the page', () => {
     await waitFor(() => { expect((screen.getByTestId('chat-thread').closest('.mndt-chat') as HTMLElement).style.display).toBe('none') })
   })
 
+  it('the advanced page opens on the team thread, the missions\' channel hidden; without a team channel, on the missions', async () => {
+    const lane = { id: 'chn_0', name: 'lane', title: '', kind: 'solo' as const, members: [you], agents: [], connectors: [], createdBy: you, createdAt: at }
+    const withLane = createMockChat({ you, agents: [], channels: [lane] }, () => Date.parse(at))
+    const { container } = render(<CollabPage api={fakeFace()} chat={withLane} />)
+    const thread = await screen.findByTestId('advanced-thread')
+    expect(thread.className).toBe('mw-app mw-embedded')
+    expect((thread.closest('.mndt-chat') as HTMLElement).style.display).toBe('')
+    const missions = container.querySelector('.mndt-feed')?.closest('.mndt-main') as HTMLElement | null
+    expect(missions?.style.display).toBe('none')
+    cleanup()
+    // A workstation whose team channels cannot be read keeps what it can show: the missions' channel.
+    const refused = createMockChat({ you, agents: [], channels: [] }, () => Date.parse(at))
+    refused.channels = () => Promise.reject(new Error('down'))
+    const second = render(<CollabPage api={fakeFace()} chat={refused} />)
+    await waitFor(() => { expect((second.container.querySelector('.mndt-collab') as HTMLElement).dataset['view']).toBe('channel') })
+  })
+
   it('a turn that ends in the open channel reads the cards again, without waiting for a mission', async () => {
     const chat = createMockChat({
       you,

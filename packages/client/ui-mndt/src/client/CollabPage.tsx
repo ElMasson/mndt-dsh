@@ -60,6 +60,8 @@ export interface CollabPageProps {
   readonly chat?: ChatFace | undefined
   /** The channels' copy (namespace `mndt.chat`). */
   readonly tc?: ChatTranslate | undefined
+  /** Open a turn's DSH session, where this workstation can show it (the advanced page). */
+  readonly openTrace?: ((sessionId: string) => void) | undefined
   /**
    * Draw the page in the team screen's frame, as mndt-web does (top bar, one navigation): the
    * standalone team page. Without it the page keeps its own channel rail, inside the DSH shell.
@@ -186,13 +188,15 @@ export interface TeamFrame {
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
 type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains'
 
-export function CollabPage({ api, t = translate, chat, tc = chatEnglish, team, documents }: CollabPageProps) {
+export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [channelId, setChannelId] = useState('team')
   // The team frame starts on its own place (the lane, once read), never on the old feed: otherwise the
   // owner's first landing would be taken for a request of the old feed and moved to Tâches planifiées.
-  const [view, setView] = useState<View>(team === undefined ? 'channel' : 'chat')
+  // The thread first, in both pages; the advanced page shows its missions' channel only when the
+  // workstation serves no team channel to read (no chat face, none served, or the read refused).
+  const [view, setView] = useState<View>(team === undefined && chat === undefined ? 'channel' : 'chat')
   // On a narrow screen the channel's context opens over the page (the team frame only).
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
@@ -325,9 +329,11 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, team, d
         const first = channels.find(c => c.kind === 'solo') ?? channels[0]
         if (first !== undefined) setChatId(held => held ?? first.id)
         if (first !== undefined || team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
+        else setView(held => (held === 'chat' ? 'channel' : held))
       }
     } catch (failure) {
       setChatError(reasonOf(failure, tc))
+      if (!arrived.current && team === undefined) setView(held => (held === 'chat' ? 'channel' : held))
     }
   }, [chat, tc, loadCards, loadMounted, loadOffered])
 
@@ -1441,7 +1447,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, team, d
                 <div className="mndt-channel-head-side">{mobileSwitcher}</div>
               </header>
               {/* The same thread as the team's page: its look, scoped by mw-app, carried by the same component. */}
-              <div className="mw-app" data-testid="advanced-thread">
+              <div className="mw-app mw-embedded" data-testid="advanced-thread">
                 <ChannelThread
                   chat={chat}
                   channel={current}
@@ -1454,6 +1460,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, team, d
                   onSettled={settled}
                   isOwner={state.role === 'owner'}
                   canAnswer={state.canWrite}
+                  trace={{ open: openTrace }}
                   t={tc}
                 />
               </div>
