@@ -444,7 +444,8 @@ export function TeamConnectionsScreen(props: {
             </thead>
             <tbody>
               {members.map(member => (
-                <tr key={member} data-testid="team-connection-member" data-member={member}>
+                // No address in the DOM: the row says its member by the shown name only.
+                <tr key={member} data-testid="team-connection-member">
                   <th scope="row">{shownName(member, props.names)}</th>
                   {columns.map((connector) => {
                     const cell = cellOf(member, connector)

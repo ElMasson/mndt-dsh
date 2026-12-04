@@ -81,15 +81,12 @@ const draw = async (
 const faceOf = (
   cells: unknown = { connections: CELLS },
 ): TeamConnectionsFace => ({ teamConnections: async () => cells })
-const cell = (member: string, connector: string): HTMLElement => {
-  const row = screen
-    .getAllByTestId('team-connection-member')
-    .find(r => r.getAttribute('data-member') === member)
-  if (row === undefined) throw new Error(`no row ${member}`)
-  const found = row.querySelector<HTMLElement>(
-    `td[data-connector="${connector}"]`,
-  )
-  if (found === null) throw new Error(`no cell ${member} × ${connector}`)
+const cell = (name: string, connector: string): HTMLElement => {
+  // Found by the name the row shows: the member's address is in no attribute.
+  const row = screen.getAllByTestId('team-connection-member').find(r => r.querySelector('th')?.textContent === name)
+  if (row === undefined) throw new Error(`no row ${name}`)
+  const found = row.querySelector<HTMLElement>(`td[data-connector="${connector}"]`)
+  if (found === null) throw new Error(`no cell ${name} × ${connector}`)
   return found
 }
 
@@ -133,12 +130,12 @@ describe("Connexions de l'équipe", () => {
         .getAllByRole('columnheader')
         .map(h => h.textContent),
     ).toEqual(['Membre', 'Qonto', 'Lemlist'])
-    expect(cell(you, 'lemlist').getAttribute('data-connected')).toBe('true')
-    expect(cell(you, 'lemlist').textContent).toContain('Connecté depuis le')
-    expect(cell(you, 'qonto').getAttribute('data-connected')).toBe('false')
-    expect(cell(you, 'qonto').textContent).toContain('Non connecté')
+    expect(cell('stephane', 'lemlist').getAttribute('data-connected')).toBe('true')
+    expect(cell('stephane', 'lemlist').textContent).toContain('Connecté depuis le')
+    expect(cell('stephane', 'qonto').getAttribute('data-connected')).toBe('false')
+    expect(cell('stephane', 'qonto').textContent).toContain('Non connecté')
     // A member with no row for a connector: not connected, said, never guessed.
-    expect(cell(sophie, 'lemlist').getAttribute('data-connected')).toBe(
+    expect(cell('Sophie', 'lemlist').getAttribute('data-connected')).toBe(
       'false',
     )
     expect(within(grid).getByText('Sophie')).toBeTruthy()
@@ -149,6 +146,11 @@ describe("Connexions de l'équipe", () => {
     const grid = screen.getByTestId('team-connections-grid')
     expect(grid.textContent).not.toContain('sophie@qonto')
     expect(grid.textContent).not.toContain('sk_live')
+    // Attributes too: no account, no value, no address anywhere in the markup.
+    expect(document.body.innerHTML).not.toContain('sophie@qonto')
+    expect(document.body.innerHTML).not.toContain('sk_live')
+    expect(document.body.innerHTML).not.toContain(sophie)
+    expect(document.body.innerHTML).not.toContain(you)
     expect(within(grid).queryAllByRole('button')).toHaveLength(0)
     expect(grid.querySelector('input, textarea, select, a')).toBeNull()
   })
