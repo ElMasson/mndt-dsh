@@ -98,6 +98,8 @@ export function createHttpChat(
       ).channel,
     removeAgents: async (channelId, agentIds) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/agents`, { remove: agentIds })).channel,
+    pauseChannel: async (channelId) => { await post<unknown>(`/channels/${id(channelId)}/pause`, {}) },
+    resumeChannel: async (channelId) => { await post<unknown>(`/channels/${id(channelId)}/resume`, {}) },
     setContext: async (channelId, change) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/context`, change)).channel,
     setCoordination: async (channelId, change) =>
