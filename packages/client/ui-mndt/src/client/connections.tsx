@@ -156,6 +156,9 @@ export function ConnectionsScreen(props: {
     return done
   }
   const connect = (c: Connection): void => {
+    // A gesture already under way: this send is refused and the field left as typed, never lost.
+    if (inFlight.current) return
+    // The only read of the key: here, at the send.
     const key = field.current?.value ?? ''
     forget()
     if (key.trim() === '') return
@@ -202,7 +205,9 @@ export function ConnectionsScreen(props: {
                         autoComplete="off"
                         spellCheck={false}
                         autoFocus
-                        onInput={(event) => { setFilled(event.currentTarget.value.trim() !== '') }}
+                        required
+                        // Whether something is typed, from the field's validity: the key itself is not read.
+                        onInput={(event) => { setFilled(!event.currentTarget.validity.valueMissing) }}
                       />
                     </label>
                     <p className="mw-ctx-muted">{t('myConnKeyHint')}</p>
@@ -222,7 +227,7 @@ export function ConnectionsScreen(props: {
                         {t('myConnConnect')}
                       </button>
                     ) : undefined}
-                    {c.can.disconnect && c.state !== 'missing' ? (
+                    {c.usable && c.can.disconnect && c.state !== 'missing' ? (
                       <button type="button" className="mw-text-button" disabled={busy} onClick={() => { forget(); setKeyFor(undefined); setLeaving(c.connector) }}>
                         {t('myConnDisconnect')}
                       </button>

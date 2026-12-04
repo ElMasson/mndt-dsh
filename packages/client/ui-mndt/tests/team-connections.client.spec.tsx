@@ -99,6 +99,42 @@ const type = (value: string): void => {
   fireEvent.input(input)
 }
 
+/**
+ * Every string React holds for the rendered tree: each fiber's props, and each component's hooks
+ * (its state, its memos). A DOM node is not followed: the field's own value is the browser's.
+ * @returns the strings found.
+ */
+const heldByReact = (): string[] => {
+  const strings: string[] = []
+  const seen = new Set<unknown>()
+  const collect = (value: unknown, depth: number): void => {
+    if (depth > 8 || value === null || value === undefined) return
+    if (typeof value === 'string') { strings.push(value); return }
+    if (typeof value !== 'object' || seen.has(value) || value instanceof Node) return
+    seen.add(value)
+    for (const inner of Object.values(value)) collect(inner, depth + 1)
+  }
+  interface Fiber { tag: number; memoizedProps: unknown; memoizedState: unknown; child: Fiber | null; sibling: Fiber | null }
+  const walk = (start: Fiber | null): void => {
+    for (let fiber = start; fiber !== null; fiber = fiber.sibling) {
+      collect(fiber.memoizedProps, 0)
+      // A function component (tag 0) keeps its hooks as a list; any other fiber, one state.
+      if (fiber.tag === 0) {
+        interface Hook { memoizedState?: unknown; next?: Hook | null }
+        for (let hook = fiber.memoizedState as Hook | null; hook !== null && typeof hook === 'object'; hook = hook.next ?? null) {
+          collect(hook.memoizedState, 0)
+        }
+      } else collect(fiber.memoizedState, 0)
+      walk(fiber.child)
+    }
+  }
+  const host = document.body.firstElementChild
+  const rootKey = host === null ? undefined : Object.keys(host).find(k => k.startsWith('__reactContainer$'))
+  if (host === null || rootKey === undefined) throw new Error('no React root')
+  walk((host as unknown as Record<string, Fiber>)[rootKey] ?? null)
+  return strings
+}
+
 describe('reading the connections, defensively', () => {
   it('keeps only the rows it can read whole; absent `usable` or `can` means no', () => {
     const read = connectionsOf({
@@ -188,6 +224,16 @@ describe('Mes connecteurs', () => {
     expect(within(row('brevo')).queryAllByRole('button')).toHaveLength(0)
   })
 
+  it('a connected row with a closed vault, or without `usable`: no gesture at all, not even Déconnecter', async () => {
+    await draw(faceOf([
+      { connector: 'lemlist', label: 'Lemlist', kind: 'key', state: 'connected', usable: false, at, can: { connect: false, disconnect: true } },
+      { connector: 'brevo', label: 'Brevo', kind: 'key', state: 'expired', can: { connect: true, disconnect: true } },
+    ]))
+    expect(row('lemlist').textContent).toContain('Lemlist · Momentanément indisponible.')
+    expect(within(row('lemlist')).queryAllByRole('button')).toHaveLength(0)
+    expect(within(row('brevo')).queryAllByRole('button')).toHaveLength(0)
+  })
+
   it('no gesture the core does not allow', async () => {
     await draw(
       faceOf([
@@ -219,16 +265,49 @@ describe('Mes connecteurs', () => {
     expect(submit).toHaveProperty('disabled', true)
     type(KEY)
     expect(submit).toHaveProperty('disabled', false)
-    // Typed, the key is in the field only: no attribute, no text of the page carries it.
+    // Typed, the key is in the field only: no attribute, no text of the page carries it...
     expect(document.body.innerHTML).not.toContain(KEY)
+    expect(input.getAttribute('value')).toBeNull()
+    expect(input.defaultValue).toBe('')
+    // ...and React holds none of it: neither a state, nor a prop, nor a memo of the rendered tree.
+    // (The walk does see what the screen holds: the rows' labels are there.)
+    const held = heldByReact()
+    expect(held).toContain('Qonto')
+    expect(held.some(text => text.includes(KEY))).toBe(false)
     fireEvent.click(submit)
     await waitFor(() => {
       expect(face.connectKey).toHaveBeenCalledWith('qonto', KEY)
     })
+    expect(face.connectKey).toHaveBeenCalledTimes(1)
     await waitFor(() => {
       expect(screen.queryByTestId('connection-key')).toBeNull()
     })
     expect(document.body.innerHTML).not.toContain(KEY)
+    expect(heldByReact().some(text => text.includes(KEY))).toBe(false)
+  })
+
+  it('one send at a time: a second one while the first is under way is refused, its field left as typed', async () => {
+    let release: () => void = () => undefined
+    const face = faceOf(ROWS, {
+      connectKey: vi.fn(() => new Promise<void>((settle) => { release = settle })),
+    })
+    await draw(face)
+    fireEvent.click(within(row('qonto')).getByRole('button', { name: 'Connecter' }))
+    type(KEY)
+    const submit = within(screen.getByTestId('connection-key')).getByRole('button', { name: 'Connecter' })
+    // A double click: the button is disabled at once, the second click sends nothing.
+    fireEvent.click(submit)
+    fireEvent.click(submit)
+    await waitFor(() => { expect(submit).toHaveProperty('disabled', true) })
+    // Typed again and sent by the keyboard while the first is under way: refused, the field intact.
+    type('second-key')
+    fireEvent.submit(screen.getByTestId('connection-key'))
+    expect(face.connectKey).toHaveBeenCalledTimes(1)
+    expect(face.connectKey).toHaveBeenCalledWith('qonto', KEY)
+    expect(keyField().value).toBe('second-key')
+    release()
+    await waitFor(() => { expect(screen.queryByTestId('connection-key')).toBeNull() })
+    expect(face.connectKey).toHaveBeenCalledTimes(1)
   })
 
   it('a refused key: a fixed sentence, the field emptied, the field kept open', async () => {
