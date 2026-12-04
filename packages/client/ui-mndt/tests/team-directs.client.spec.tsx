@@ -16,6 +16,7 @@ import type {
 } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import { CollabPage } from '../src/client/CollabPage.tsx'
+import { ChannelThread } from '../src/client/ChannelView.tsx'
 import {
   DirectHead,
   NewDirectScreen,
@@ -23,6 +24,7 @@ import {
   directLabel,
   directLimitOf,
   directRefusal,
+  shownChannels,
 } from '../src/client/directs.tsx'
 import type { MndtFace, PageStateRow } from '../src/client/face.ts'
 import { createMockChat } from '../src/client/mockChat.ts'
@@ -506,5 +508,82 @@ describe('the whole way, on the team page and the double', () => {
       'Tu es seul dans cette conversation.',
     )
     expect(screen.queryByTestId('chat-composer')).toBeNull()
+  })
+})
+
+describe('fail closed outside the team path (C, #203)', () => {
+  const agentOf = (id: string, handle: string): ChatAgent => ({
+    id, handle, name: handle, provider: 'scaleway-genapi', model: 'glm-5.3', connectors: [], eurPerMonth: 5, createdBy: you, createdAt: at,
+  })
+  const lane: ChatChannel = channelOf({ id: 'lane_1', name: 'lane', kind: 'solo', members: [you] })
+  const compta: ChatChannel = channelOf({ id: 'chn_c', name: 'compta', title: 'Compta', kind: 'team', members: [you, sophie] })
+  const theirs: ChatChannel = channelOf({ id: 'chn_theirs', members: [sophie, marc] })
+  const mine: ChatChannel = channelOf({ id: 'chn_mine', members: [you, sophie] })
+
+  it('one filter at the source: no direct where none is served, none the reader is not in, none for an unknown reader', () => {
+    const all = [lane, compta, theirs, mine, channelOf({ id: 'chn_case', members: ['Stephane@DATANALYSIS.re', marc] })]
+    expect(shownChannels(all, true, you).map(c => c.id)).toEqual(['lane_1', 'chn_c', 'chn_mine', 'chn_case'])
+    expect(shownChannels(all, false, you).map(c => c.id)).toEqual(['lane_1', 'chn_c'])
+    expect(shownChannels(all, true, undefined).map(c => c.id)).toEqual(['lane_1', 'chn_c'])
+    expect(shownChannels(all, true, ' ').map(c => c.id)).toEqual(['lane_1', 'chn_c'])
+  })
+
+  it('a direct the core serves without the reader in it is never shown', async () => {
+    const base = createMockChat(
+      { you, agents: [], channels: [lane, compta, mine], directs: { members: [sophie, marc] } },
+      () => Date.parse(at),
+    )
+    const chat = { ...base, channels: async () => [...(await base.channels()), theirs] }
+    render(<CollabPage api={face()} chat={chat} tc={chatFrench} team={{ names }} />)
+    const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+    await waitFor(() => { expect(within(rail).getByTestId('rail-directs').textContent).toBe('Sophie') })
+    expect(within(rail).queryByRole('button', { name: 'Sophie, Marc' })).toBeNull()
+  })
+
+  it('no direct route: a direct served anyway appears nowhere, on the team page or the legacy one', async () => {
+    const chat = createMockChat({ you, agents: [], channels: [lane, compta, mine] }, () => Date.parse(at))
+    render(<CollabPage api={face()} chat={chat} tc={chatFrench} team={{ names }} />)
+    const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+    await waitFor(() => { expect(within(rail).getByTestId('rail-channels').textContent).toBe('# Compta') })
+    expect(within(rail).queryByTestId('rail-directs')).toBeNull()
+    cleanup()
+    render(<CollabPage api={face()} chat={chat} tc={chatFrench} />)
+    await waitFor(() => { expect(document.querySelector('option[value="chat:chn_c"]')).not.toBeNull() })
+    expect(document.querySelector('option[value="chat:chn_mine"]')).toBeNull()
+  })
+
+  it('« @ » in a direct offers only the agents the core made callable there', async () => {
+    const chat = createMockChat({
+      you, agents: [agentOf('agt_a', 'assistant'), agentOf('agt_b', 'analyste')], channels: [lane, compta], directs: { members: [sophie], agents: ['agt_a'] },
+    }, () => Date.parse(at))
+    render(<CollabPage api={face()} chat={chat} tc={chatFrench} team={{ names }} />)
+    const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+    fireEvent.click(await within(rail).findByRole('button', { name: 'Nouveau message' }))
+    const sheet = await screen.findByTestId('new-direct')
+    fireEvent.change(within(sheet).getByPlaceholderText('Un nom ou une adresse'), { target: { value: 'sop' } })
+    fireEvent.click(within(within(sheet).getByTestId('direct-offered')).getByRole('button', { name: 'Sophie' }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Ouvrir' }))
+    await screen.findByTestId('direct-head')
+    const box = within(await screen.findByTestId('chat-composer')).getByRole('textbox')
+    fireEvent.change(box, { target: { value: '@', selectionStart: 1 } })
+    const offered = within(await screen.findByTestId('chat-mentions')).getAllByRole('option').map(o => o.textContent ?? '')
+    expect(offered).toHaveLength(1)
+    expect(offered[0]).toContain('@assistant')
+  })
+
+  it('the legacy thread says who left in a fixed sentence, and nothing for an unknown event', async () => {
+    const said = (id: string, event: unknown): ChatMessage => ({
+      id, channelId: mine.id, author: { kind: 'system' }, text: 'TEXTE LIBRE', mentions: [], createdAt: at, updatedAt: at, systemEvent: event,
+    } as unknown as ChatMessage)
+    const chat = createMockChat({
+      you, agents: [], channels: [mine], messages: [said('m1', { kind: 'left', who: sophie }), said('m2', { kind: 'renamed', to: '<b>x</b>' })],
+    }, () => Date.parse(at))
+    render(
+      <ChannelThread chat={chat} channel={mine} agents={[]} cards={[]} canDecide={false} onDecide={vi.fn()} t={chatFrench} pollMs={20} />,
+    )
+    expect((await screen.findByTestId('direct-left')).textContent).toContain('a quitté la conversation.')
+    expect(screen.getAllByTestId('direct-left')).toHaveLength(1)
+    expect(document.body.textContent).not.toContain('TEXTE LIBRE')
+    expect(document.body.innerHTML).not.toContain('&lt;b&gt;x')
   })
 })

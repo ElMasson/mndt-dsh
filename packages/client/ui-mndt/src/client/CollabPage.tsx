@@ -26,7 +26,7 @@ import { ADMIN_CEILING_EUR, TeamAgentForm, modelsOf } from './TeamAgentForm.tsx'
 import { TeamAgentSheet } from './TeamAgentSheet.tsx'
 import { SkillsSection } from './skills.tsx'
 import { WebCard, originOf, shownName } from './TeamFeed.tsx'
-import { DirectHead, NewDirectScreen, channelLabel, directLabel, directLimitOf, directRefusal } from './directs.tsx'
+import { DirectHead, NewDirectScreen, channelLabel, directLabel, directLimitOf, directRefusal, shownChannels } from './directs.tsx'
 import type { IconName } from './Icons.tsx'
 import type { MndtKey } from './locales.ts'
 import { Icon } from './Icons.tsx'
@@ -202,7 +202,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // On a narrow screen the channel's context opens over the page (the team frame only).
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
-  const [chatChannels, setChatChannels] = useState<readonly ChatChannel[] | undefined>(undefined)
+  const [servedChannels, setChatChannels] = useState<readonly ChatChannel[] | undefined>(undefined)
+  // Messages directs (B5): offered only where the core opens them, on the team page.
+  const directsOn = team !== undefined && chat?.openDirect !== undefined
+  // Every list, label and view of the page reads this one: a direct never reaches a path that did not ask for it.
+  const chatChannels = useMemo(
+    () => (servedChannels === undefined ? undefined : shownChannels(servedChannels, directsOn, state?.you)),
+    [servedChannels, directsOn, state?.you],
+  )
   const [chatAgents, setChatAgents] = useState<readonly ChatAgent[]>([])
   const [chatError, setChatError] = useState<string | undefined>(undefined)
   const [chatId, setChatId] = useState<string | undefined>(undefined)
@@ -371,8 +378,6 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     }
   }, [chat, tc])
 
-  // Messages directs (B5): offered only where the core opens them.
-  const directsOn = team !== undefined && chat?.openDirect !== undefined
   const [directMax, setDirectMax] = useState<number | undefined>(undefined)
   useEffect(() => {
     if (!directsOn || chat.directLimits === undefined) return
@@ -402,9 +407,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     } catch {
       return tc('directLeaveRefused')
     }
-    const rest = (chatChannels ?? []).filter(c => c.id !== channelId)
-    setChatChannels(rest)
-    const lane = rest.find(c => c.kind === 'solo')
+    setChatChannels(held => (held ?? []).filter(c => c.id !== channelId))
+    const lane = chatChannels?.find(c => c.kind === 'solo')
     setChatId(lane?.id)
     setView('chat')
     return undefined
@@ -1525,7 +1529,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               />
             </section>
             <aside className="mndt-context" aria-label={t('ui.contexte')} style={{ display: view === 'chat' ? undefined : 'none' }}>
-              <ChannelAgents channel={current} agents={chatAgents} onAdd={addChatAgent} t={tc} />
+              {current.kind === 'direct' ? undefined : <ChannelAgents channel={current} agents={chatAgents} onAdd={addChatAgent} t={tc} />}
               <div className="mndt-context-block">
                 <h3 className="mndt-context-title">{tc('members')}</h3>
                 <ul className="mndt-plain-list">

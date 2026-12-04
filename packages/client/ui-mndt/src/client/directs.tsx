@@ -45,6 +45,19 @@ export function channelLabel(
 }
 
 /**
+ * The channels the page may show, filtered once at the source. A direct appears only where the page
+ * serves directs, and only if the reader is among its members, whatever the core sent: absence is
+ * refusal (an unknown reader sees no direct).
+ * @param all - the channels as served. @param directsOn - whether the page serves directs.
+ * @param you - the reader. @returns the channels to show.
+ */
+export function shownChannels(all: readonly ChatChannel[], directsOn: boolean, you: string | undefined): readonly ChatChannel[] {
+  const me = you?.trim().toLowerCase() ?? ''
+  return all.filter(c => c.kind !== 'direct'
+    || (directsOn && me !== '' && c.members.some(m => m.trim().toLowerCase() === me)))
+}
+
+/**
  * The most people a direct may hold, as the core serves it (`{ maxMembers }`).
  * @param raw - the body. @returns a whole number of at least 2, or undefined (no limit read: the core refuses).
  */
