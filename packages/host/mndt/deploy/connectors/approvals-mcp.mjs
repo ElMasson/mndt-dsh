@@ -76,24 +76,73 @@ const KINDS = ['send-email', 'publish', 'spend', 'delete']
 /**
  * The tools, propose_agent's connectors limited to those mounted in this space: an
  * agent proposes only those, instead of asking for one that does not exist and
- * seeing its card refused. Asked to the API at each listing, briefly; without
- * an answer, the tools as written.
+ * seeing its card refused. The API is asked at each listing, briefly; without an
+ * answer, the tools as written, at once (#132), and the API asked again in the
+ * background (followUp).
+ * @param answer - the API's answer to /connectors (undefined: none).
  * @returns the tools to list.
  */
-async function listedTools() {
-  const answer = await call('/connectors', { signal: AbortSignal.timeout(1500) }).catch(() => undefined)
+function toolsFrom(answer) {
   // The memory's cards are offered only where the space has a memory base: a tool that
   // could only refuse has no place in every prompt (03/12). No answer: not offered.
   const offered = answer?.memory === true ? tools : tools.filter(tool => !MEMORY_CARDS.has(tool.name))
-  const mounted = Promise.resolve(answer)
-    // An answer without the list says nothing: the tools as written, never « none ».
-    .then(body => (body === undefined || !Array.isArray(body.connectors) ? undefined : body.connectors
-      .filter(row => row !== null && typeof row === 'object' && row.enabled === true && typeof row.server === 'string')
-      .map(row => row.server)))
-    // Sorted, each once: the same connectors make the same schema, byte for byte (one cache prefix).
-    .then(servers => (servers === undefined ? undefined : [...new Set(servers)].sort()))
-    .catch(() => undefined)
-  return withMounted(offered, await mounted)
+  // An answer without the list says nothing: the tools as written, never « none ».
+  const mounted = answer === undefined || answer === null || !Array.isArray(answer.connectors) ? undefined : answer.connectors
+    .filter(row => row !== null && typeof row === 'object' && row.enabled === true && typeof row.server === 'string')
+    .map(row => row.server)
+  // Sorted, each once: the same connectors make the same schema, byte for byte (one cache prefix).
+  return withMounted(offered, mounted === undefined ? undefined : [...new Set(mounted)].sort())
+}
+
+/** @returns the API's answer to /connectors, or undefined when it gives none within 1.5 s. */
+async function connectorsAnswer() {
+  return call('/connectors', { signal: AbortSignal.timeout(1500) }).catch(() => undefined)
+}
+
+/** The list last served, as JSON: what a later answer of the API is compared with. */
+let served
+/** Whether the API is being asked again in the background. */
+let following = false
+/**
+ * How often the API is asked again after a listing it did not answer: every second
+ * for the first minute (a restart: the API serves within seconds), then every 30 s,
+ * with no end until it answers. A bound would bring the fault back, in silence, for
+ * an API that starts late (C on #197).
+ */
+const FOLLOW_FAST_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_FAST_MS ?? 1000)
+const FOLLOW_FAST_FOR_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_FAST_FOR_MS ?? 60_000)
+const FOLLOW_SLOW_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_SLOW_MS ?? 30_000)
+
+/**
+ * After a listing the API did not answer (a restart: the connector lists before the
+ * API serves), ask it again until it answers; if its answer changes the list (the
+ * memory's cards, the mounted connectors), say so (tools/list_changed) and the host
+ * lists again. Without it, a space with a memory base never had its approvals ready
+ * after a restart: the host requires the memory's cards, the first listing had none,
+ * and every turn failed « outils indisponibles » (the tenth jump's rehearsal).
+ * The timers are unref'd: they never keep the connector alive on their own.
+ */
+function followUp() {
+  if (following) return
+  following = true
+  const fastUntil = Date.now() + FOLLOW_FAST_FOR_MS
+  const later = () => { setTimeout(() => { void again() }, Date.now() < fastUntil ? FOLLOW_FAST_MS : FOLLOW_SLOW_MS).unref() }
+  const again = async () => {
+    const answer = await connectorsAnswer()
+    if (answer === undefined) { later(); return }
+    following = false
+    if (JSON.stringify(toolsFrom(answer)) !== served) process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`)
+  }
+  later()
+}
+
+/** @returns the tools to list now; without an answer of the API, followed up. */
+async function listedTools() {
+  const answer = await connectorsAnswer()
+  const listed = toolsFrom(answer)
+  served = JSON.stringify(listed)
+  if (answer === undefined) followUp()
+  return listed
 }
 
 /** The memory's cards: offered only where the space has a memory base. */
@@ -371,7 +420,7 @@ lines.on('line', (line) => {
   // A message without an id is a notification: never answered, whatever its method.
   if (message.id === undefined || message.id === null) return
   if (message.method === 'initialize') {
-    reply({ result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'approvals', version: '1.0.0' } } })
+    reply({ result: { protocolVersion: '2024-11-05', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'approvals', version: '1.0.0' } } })
     return
   }
   if (message.method === 'tools/list') {

@@ -105,3 +105,4 @@ viewer-403
 viewer-no-shell
 viewer-team
 workbench-alive
+plugin-loaded

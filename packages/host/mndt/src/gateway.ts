@@ -43,7 +43,7 @@ import { defaultAutomations, dueAutomations, readAutomations, reserveRun, runRes
 import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
-import { memoryBackupDays, TeamMemory } from './memory/team-memory.ts'
+import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memory.ts'
 import { membersDomains } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
@@ -282,7 +282,17 @@ export class WorkbenchGateway extends TypertRemoteService {
     // Configured but unusable (no password, no slug): unavailable and said, never
     // a silent fallback to state.json (C on #189).
     const warnMemory = (line: string): void => { warnOperator(ctx, line) }
-    const memory = TeamMemory.fromEnv(process.env, warnMemory)
+    let memory: TeamMemory | undefined
+    try {
+      memory = TeamMemory.fromEnv(process.env, warnMemory)
+    } catch (error: unknown) {
+      warnOperator(ctx, `host-mndt: failed, the memory could not be built (${error instanceof Error ? error.name : 'error'})`)
+      throw error
+    }
+    // The proof that the plugin loaded, in the operator's log, once its memory is built:
+    // the rehearsals require it (plugin-loaded), so a failed load no longer hides behind
+    // a 502 (the tenth jump's lesson). Its time lets them tell this start from an older one.
+    warnOperator(ctx, `host-mndt: loaded, memory schema ${SCHEMA_VERSION ?? 'none'}, at ${new Date().toISOString()}`)
     if (memory !== undefined) {
       reconciled
         .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))

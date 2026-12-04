@@ -97,3 +97,103 @@ describe('propose_agent names the connectors mounted in its space', () => {
     expect(connectors).toEqual({ type: 'array', items: { type: 'string' } })
   })
 })
+
+/**
+ * A restart (the tenth jump's rehearsal): the connector lists before the API serves,
+ * without the memory's cards the host requires where the space has a base, and its
+ * approvals were never ready again. Listed at once still (#132), it asks the API
+ * again and says tools/list_changed when the answer changes the list.
+ */
+describe('a listing the API did not answer is followed up', () => {
+  /** The server, as the tests below drive it. */
+  interface Started {
+    readonly lines: string[]
+    readonly next: (match: (line: string) => boolean) => Promise<string>
+    readonly send: (message: object) => void
+  }
+
+  /**
+   * @param port - where the API will be. @param follow - the follow-up's timings.
+   * @returns the server's lines, and a way to write to it.
+   */
+  function start(port: number, follow: Record<string, string> = {}): Started {
+    const env = { ...process.env, MNDT_API: `http://127.0.0.1:${port}`, MNDT_ACTOR: 'duke@datanalysis.re', MNDT_APPROVALS_FOLLOW_FAST_MS: '200', ...follow }
+    const child = spawn(process.execPath, [APPROVALS], { stdio: ['pipe', 'pipe', 'ignore'], env })
+    children.push(child)
+    const lines: string[] = []
+    const waiting: { match: (line: string) => boolean; resolve: (line: string) => void }[] = []
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      lines.push(line)
+      for (const wait of waiting.splice(0)) { if (wait.match(line)) wait.resolve(line); else waiting.push(wait) }
+    })
+    return {
+      lines,
+      next: match => new Promise((resolve) => {
+        const seen = lines.find(match)
+        if (seen !== undefined) resolve(seen); else waiting.push({ match, resolve })
+      }),
+      send: (message) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`) },
+    }
+  }
+
+  /** @param port - the port to serve on (0: any). @returns an API with a memory base, and its port. */
+  async function memoryApi(port: number): Promise<number> {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(request.url === '/connectors' ? { connectors: [], memory: true } : {}))
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => { server.listen(port, '127.0.0.1', () => { resolve() }) })
+    return (server.address() as { port: number }).port
+  }
+
+  /** @returns a port free now. */
+  async function freePort(): Promise<number> {
+    const probe = createServer()
+    await new Promise<void>((resolve) => { probe.listen(0, '127.0.0.1', () => { resolve() }) })
+    const { port } = probe.address() as { port: number }
+    await new Promise<void>((resolve) => { probe.close(() => { resolve() }) })
+    return port
+  }
+
+  const names = (line: string): string[] => (JSON.parse(line) as { result: { tools: Listed[] } }).result.tools.map(tool => tool.name)
+
+  it('says it can change its list', async () => {
+    const server = start(9)
+    server.send({ id: 1, method: 'initialize', params: {} })
+    const init = JSON.parse(await server.next(line => line.includes('"serverInfo"'))) as { result: { capabilities: unknown } }
+    expect(init.result.capabilities).toEqual({ tools: { listChanged: true } })
+  })
+
+  it('the API up after the listing: tools/list_changed, then the memory cards listed', async () => {
+    const port = await freePort()
+    const server = start(port)
+    server.send({ id: 1, method: 'tools/list', params: {} })
+    const first = names(await server.next(line => line.includes('"id":1')))
+    expect(first.some(name => name.startsWith('propose_memory'))).toBe(false)
+    await memoryApi(port)
+    const changed = await server.next(line => line.includes('list_changed'))
+    expect(JSON.parse(changed)).toEqual({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+    server.send({ id: 2, method: 'tools/list', params: {} })
+    expect(names(await server.next(line => line.includes('"id":2')))).toEqual(expect.arrayContaining(['propose_memory', 'propose_memory_scope']))
+  })
+
+  it('the API answering at the listing: nothing to follow up, no tools/list_changed', async () => {
+    const server = start(await memoryApi(0))
+    server.send({ id: 1, method: 'tools/list', params: {} })
+    expect(names(await server.next(line => line.includes('"id":1')))).toContain('propose_memory')
+    await new Promise((resolve) => { setTimeout(resolve, 800) })
+    expect(server.lines.some(line => line.includes('list_changed'))).toBe(false)
+  })
+
+  it('past its first minute it keeps asking, more slowly, with no end until the API answers', async () => {
+    const port = await freePort()
+    const server = start(port, { MNDT_APPROVALS_FOLLOW_FAST_FOR_MS: '300', MNDT_APPROVALS_FOLLOW_SLOW_MS: '500' })
+    server.send({ id: 1, method: 'tools/list', params: {} })
+    await server.next(line => line.includes('"id":1'))
+    await new Promise((resolve) => { setTimeout(resolve, 1500) })
+    expect(server.lines.some(line => line.includes('list_changed'))).toBe(false)
+    await memoryApi(port)
+    expect(JSON.parse(await server.next(line => line.includes('list_changed')))).toEqual({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+  })
+})
