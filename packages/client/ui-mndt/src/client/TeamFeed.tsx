@@ -467,6 +467,8 @@ export function ignoredMentionsOf(m: ChatMessage): readonly { readonly handle: s
 
 export function WebMessage(props: {
   readonly message: ChatMessage
+  /** Under the message, a fixed line of the page's (the agents' space: the cards it produced). */
+  readonly foot?: ReactNode
   /** An agent's answer whose turn then failed: shown greyed, with what it announced said void. */
   readonly staleAfterFailure?: boolean | undefined
   /** The reader's address: what their own computer did unfolds for them alone. */
@@ -666,6 +668,7 @@ export function WebMessage(props: {
           t={t}
         />
       ))}
+      {props.foot}
     </article>
   )
 }
