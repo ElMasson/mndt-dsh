@@ -480,6 +480,27 @@ describe('Mes connecteurs', () => {
   })
 })
 
+/** @returns the face, that route left out (a core that does not serve it). */
+const without = (face: ConnectionsFace, route: 'connectKey' | 'disconnect'): ConnectionsFace =>
+  Object.fromEntries(Object.entries(face).filter(([name]) => name !== route))
+
+describe('a route the core does not serve (C on #200)', () => {
+  it('no disconnection served: no « Déconnecter » on a connected row, never a click that does nothing', async () => {
+    await draw(without(faceOf(), 'disconnect'))
+    expect(within(row('lemlist')).queryByRole('button', { name: 'Déconnecter' })).toBeNull()
+    expect(within(row('lemlist')).queryAllByRole('button')).toHaveLength(0)
+    // The key route still served: « Connecter » stays where it may.
+    expect(within(row('qonto')).getByRole('button', { name: 'Connecter' })).toBeTruthy()
+  })
+
+  it('no key route served: no « Connecter », no key field', async () => {
+    await draw(without(faceOf(), 'connectKey'))
+    expect(within(row('qonto')).queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByTestId('connection-key')).toBeNull()
+    expect(within(row('lemlist')).getByRole('button', { name: 'Déconnecter' })).toBeTruthy()
+  })
+})
+
 describe('the double, as the core will answer', () => {
   it('connects, refuses a bad key, disconnects; it never keeps a key', async () => {
     const chat = createMockChat(
