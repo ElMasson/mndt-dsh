@@ -62,6 +62,9 @@ export function createHttpChat(
       (await get<{ channels: ChatChannel[] }>('/channels')).channels,
     createChannel: async (input: ChannelCreate) =>
       (await post<{ channel: ChatChannel }>('/channels', input)).channel,
+    openDirect: async members => (await post<{ channel: ChatChannel }>('/directs', { members })).channel,
+    directLimits: async () => get<unknown>('/directs/limits'),
+    leaveChannel: async (channelId) => { await post<unknown>(`/channels/${id(channelId)}/leave`, {}) },
     messages: async channelId =>
       get<ChatChanges>(`/channels/${id(channelId)}/messages`),
     changes: async (channelId, since) =>

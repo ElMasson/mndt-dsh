@@ -26,6 +26,7 @@ import { ADMIN_CEILING_EUR, TeamAgentForm, modelsOf } from './TeamAgentForm.tsx'
 import { TeamAgentSheet } from './TeamAgentSheet.tsx'
 import { SkillsSection } from './skills.tsx'
 import { WebCard, originOf, shownName } from './TeamFeed.tsx'
+import { DirectHead, NewDirectScreen, channelLabel, directLabel, directLimitOf, directRefusal } from './directs.tsx'
 import type { IconName } from './Icons.tsx'
 import type { MndtKey } from './locales.ts'
 import { Icon } from './Icons.tsx'
@@ -166,6 +167,9 @@ export function coordinationRefusal(failure: unknown, t: ChatTranslate): string 
   return reasonOf(failure, t)
 }
 
+/** The page's views, « Nouveau message » (B5) included. */
+type PageView = View | 'direct-new'
+
 /** @param kind - a note's kind as served. @returns its label; an unknown kind is a « Note ». */
 function kindOf(kind: string): MndtKey {
   return Object.hasOwn(MEMORY_KINDS, kind) ? MEMORY_KINDS[kind] ?? 'shell.memory-kind-other' : 'shell.memory-kind-other'
@@ -194,7 +198,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [channelId, setChannelId] = useState('team')
   // The team frame starts on its own place (the lane, once read), never on the old feed: otherwise the
   // owner's first landing would be taken for a request of the old feed and moved to Tâches planifiées.
-  const [view, setView] = useState<View>(team === undefined ? 'channel' : 'chat')
+  const [view, setView] = useState<PageView>(team === undefined ? 'channel' : 'chat')
   // On a narrow screen the channel's context opens over the page (the team frame only).
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
@@ -366,6 +370,45 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       return reasonOf(failure, tc)
     }
   }, [chat, tc])
+
+  // Messages directs (B5): offered only where the core opens them.
+  const directsOn = team !== undefined && chat?.openDirect !== undefined
+  const [directMax, setDirectMax] = useState<number | undefined>(undefined)
+  useEffect(() => {
+    if (!directsOn || chat.directLimits === undefined) return
+    void chat.directLimits().then((raw) => { setDirectMax(directLimitOf(raw)) }, () => { setDirectMax(undefined) })
+  }, [chat, directsOn])
+  // « Nouveau message », or « Ajouter » on a direct (its people already in, a new conversation).
+  const [directDraft, setDirectDraft] = useState<{ readonly preset: readonly string[]; readonly widening: boolean }>(
+    { preset: [], widening: false },
+  )
+  const openDirect = useCallback(async (members: readonly string[]): Promise<string | undefined> => {
+    if (chat?.openDirect === undefined) return tc('directRefused')
+    try {
+      const made = await chat.openDirect(members)
+      // The core answers the direct that already exists for exactly these people: never listed twice.
+      setChatChannels(held => [...(held ?? []).filter(c => c.id !== made.id), made])
+      setChatId(made.id)
+      setView('chat')
+      return undefined
+    } catch (failure) {
+      return directRefusal(failure, tc)
+    }
+  }, [chat, tc])
+  const leaveDirect = useCallback(async (channelId: string): Promise<string | undefined> => {
+    if (chat?.leaveChannel === undefined) return tc('directLeaveRefused')
+    try {
+      await chat.leaveChannel(channelId)
+    } catch {
+      return tc('directLeaveRefused')
+    }
+    const rest = (chatChannels ?? []).filter(c => c.id !== channelId)
+    setChatChannels(rest)
+    const lane = rest.find(c => c.kind === 'solo')
+    setChatId(lane?.id)
+    setView('chat')
+    return undefined
+  }, [chat, chatChannels, tc])
 
   const addChatAgent = useCallback(async (agentId: string): Promise<string | undefined> => {
     if (chat === undefined || chatId === undefined) return undefined
@@ -884,10 +927,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (team === undefined) return page
     const current = chatChannels?.find(c => c.id === chatId)
     const place: TeamPlace | undefined = view === 'chat'
-      ? (current === undefined || current.kind === 'solo' ? 'lane' : 'channels')
+      ? (current === undefined || current.kind === 'solo' ? 'lane' : current.kind === 'direct' ? undefined : 'channels')
       : view === 'pending' || view === 'memory' || view === 'channels' || view === 'agents' || view === 'scheduled' || view === 'machine' || view === 'settings'
         ? view
-        : 'settings'
+        : view === 'direct-new' ? undefined : 'settings'
     return (
       <TeamShell
         t={t}
@@ -902,10 +945,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           setView(next)
         }}
         pending={pendingCards.length + escalations.length}
-        channels={(chatChannels ?? []).filter(c => c.kind !== 'solo').map(c => ({
+        channels={(chatChannels ?? []).filter(c => c.kind === 'team').map(c => ({
           id: c.id, label: c.title || c.name, active: view === 'chat' && c.id === chatId,
         }))}
         onChannel={(id) => { setChatId(id); setView('chat') }}
+        directs={!directsOn ? undefined : (chatChannels ?? []).filter(c => c.kind === 'direct').map(c => ({
+          id: c.id, label: directLabel(c, state?.you, team.names, tc), active: view === 'chat' && c.id === chatId,
+        }))}
+        onDirect={(id) => { setChatId(id); setView('chat') }}
+        onNewDirect={!directsOn ? undefined : () => { setDirectDraft({ preset: [], widening: false }); setView('direct-new') }}
         agents={chatAgents.filter(a => a.retiredAt === undefined).map(a => ({ id: a.id, label: a.name, active: false }))}
         onAgent={() => { setView('agents') }}
         org={team.org}
@@ -966,7 +1014,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         {chatChannels === undefined || chatChannels.length === 0 ? undefined : (
           <optgroup label={tc('channels')}>
             {chatChannels.map(c => (
-              <option key={c.id} value={`chat:${c.id}`}>{c.kind === 'solo' ? tc('lane') : `# ${c.title || c.name}`}</option>
+              <option key={c.id} value={`chat:${c.id}`}>{channelLabel(c, tc, state.you, undefined)}</option>
             ))}
           </optgroup>
         )}
@@ -1357,16 +1405,31 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           // the context card beside it (a full-screen sheet below 1024 px, behind « Contexte »).
           return (
             <div className="mw-channel" style={{ display: view === 'chat' ? undefined : 'none' }}>
-              <section className="mw-channel-main" aria-label={current.kind === 'solo' ? tc('lane') : `# ${current.title || current.name}`}>
-                <header className="mw-channel-head">
-                  <div>
-                    <h1 className="mw-title">{current.kind === 'solo' ? tc('lane') : `# ${current.title || current.name}`}</h1>
-                    {current.kind === 'solo' ? undefined : <p className="mw-subtitle">{tc('ctxKindTeam')}</p>}
-                  </div>
-                  <button type="button" className="mw-secondary mw-context-open" onClick={() => { setContextOpen(true) }}>
-                    <Icon name="Info" /> {tc('context')}
-                  </button>
-                </header>
+              <section className="mw-channel-main" aria-label={channelLabel(current, tc, state.you, team.names)}>
+                {current.kind === 'direct' ? (
+                  <DirectHead
+                    channel={current}
+                    you={state.you}
+                    names={team.names}
+                    onAdd={!directsOn ? undefined : () => {
+                      const me = state.you.toLowerCase()
+                      setDirectDraft({ preset: current.members.filter(m => m.toLowerCase() !== me), widening: true })
+                      setView('direct-new')
+                    }}
+                    onLeave={chat.leaveChannel === undefined ? undefined : () => leaveDirect(current.id)}
+                    t={tc}
+                  />
+                ) : (
+                  <header className="mw-channel-head">
+                    <div>
+                      <h1 className="mw-title">{current.kind === 'solo' ? tc('lane') : `# ${current.title || current.name}`}</h1>
+                      {current.kind === 'solo' ? undefined : <p className="mw-subtitle">{tc('ctxKindTeam')}</p>}
+                    </div>
+                    <button type="button" className="mw-secondary mw-context-open" onClick={() => { setContextOpen(true) }}>
+                      <Icon name="Info" /> {tc('context')}
+                    </button>
+                  </header>
+                )}
                 <ChannelThread
                   chat={chat}
                   channel={current}
@@ -1387,7 +1450,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   seed={composerSeed}
                   canAnswer={state.canWrite}
                   arrival={{
-                    channels: (chatChannels ?? []).filter(c => c.kind !== 'solo').map(c => ({ id: c.id, label: c.title || c.name })),
+                    channels: (chatChannels ?? []).filter(c => c.kind === 'team').map(c => ({ id: c.id, label: c.title || c.name })),
                     onChannel: (id) => { setChatId(id) },
                     pending: pendingCards.length,
                     onPending: () => { setView('pending') },
@@ -1402,36 +1465,39 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   look="mndt-web"
                 />
               </section>
-              <aside className="mw-aside" data-open={contextOpen ? 'true' : undefined} aria-label={tc('channelContext')}>
-                {!contextOpen ? undefined : (
-                  <div className="mw-aside-close">
-                    <button type="button" className="mw-secondary" aria-label={tc('closeContext')} onClick={() => { setContextOpen(false) }}>
-                      <Icon name="X" />
-                    </button>
-                  </div>
-                )}
-                <TeamContext
+              {/* A direct has no context, coordination nor agents to set: no card beside it. */}
+              {current.kind === 'direct' ? undefined : (
+                <aside className="mw-aside" data-open={contextOpen ? 'true' : undefined} aria-label={tc('channelContext')}>
+                  {!contextOpen ? undefined : (
+                    <div className="mw-aside-close">
+                      <button type="button" className="mw-secondary" aria-label={tc('closeContext')} onClick={() => { setContextOpen(false) }}>
+                        <Icon name="X" />
+                      </button>
+                    </div>
+                  )}
+                  <TeamContext
                   // One card per channel: a refusal met on a channel is not shown on the next one.
-                  key={current.id}
-                  channel={current}
-                  agents={chatAgents}
-                  schedules={chat.schedules === undefined ? undefined : chat}
-                  t={tc}
-                  onToggleAgent={toggleChatAgent}
-                  canRemoveAgents={chat.removeAgents !== undefined}
-                  onToggleConnector={toggleChannelConnector}
-                  mounted={mounted}
-                  mountedError={mountedError}
-                  canManage={state.canWrite}
-                  names={team.names}
-                  documents={documents}
-                  onCoordination={chat.setCoordination === undefined ? undefined : setChannelCoordination}
-                  canCoordinate={state.canAdmin === true}
-                  onContext={chat.setContext === undefined ? undefined : setChannelContext}
-                  onAsk={(text) => { setContextOpen(false); setComposerSeed({ text, at: Date.now() }) }}
-                  onMemory={() => { setContextOpen(false); setView('memory') }}
-                />
-              </aside>
+                    key={current.id}
+                    channel={current}
+                    agents={chatAgents}
+                    schedules={chat.schedules === undefined ? undefined : chat}
+                    t={tc}
+                    onToggleAgent={toggleChatAgent}
+                    canRemoveAgents={chat.removeAgents !== undefined}
+                    onToggleConnector={toggleChannelConnector}
+                    mounted={mounted}
+                    mountedError={mountedError}
+                    canManage={state.canWrite}
+                    names={team.names}
+                    documents={documents}
+                    onCoordination={chat.setCoordination === undefined ? undefined : setChannelCoordination}
+                    canCoordinate={state.canAdmin === true}
+                    onContext={chat.setContext === undefined ? undefined : setChannelContext}
+                    onAsk={(text) => { setContextOpen(false); setComposerSeed({ text, at: Date.now() }) }}
+                    onMemory={() => { setContextOpen(false); setView('memory') }}
+                  />
+                </aside>
+              )}
             </div>
           )
         }
@@ -1792,7 +1858,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                       <PendingQuestion
                         key={e.turnId}
                         escalation={e}
-                        where={where === undefined ? undefined : where.kind === 'solo' ? tc('lane') : `# ${where.title || where.name}`}
+                        where={where === undefined ? undefined : channelLabel(where, tc, state.you, team.names)}
                         onOpen={where === undefined ? undefined : () => { setChatId(where.id); setView('chat') }}
                         onAnswer={state.canWrite ? async (text) => {
                           // Answered in place, as in the channel: a reply to the published question.
@@ -1822,7 +1888,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                         <div key={card.id} className="mw-queue-item">
                           {where !== undefined ? (
                             <button type="button" className="mw-queue-where" onClick={() => { setChatId(where.id); setView('chat') }}>
-                              {where.kind === 'solo' ? tc('lane') : `# ${where.title || where.name}`}
+                              {channelLabel(where, tc, state.you, team.names)}
                             </button>
                           ) : originOf(card) === 'lane' ? (
                             // Raised from a lane the decider does not read: who, never a link.
@@ -1900,7 +1966,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 : (
                   <div className="mw-card">
                     <ChannelList
-                      channels={chatChannels.filter(c => c.kind !== 'solo')}
+                      channels={chatChannels.filter(c => c.kind === 'team')}
                       selected={undefined}
                       onSelect={(id) => { setChatId(id); setView('chat') }}
                       onCreate={createChat}
@@ -2065,6 +2131,19 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           )}
           {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
             <DomainsScreen face={chat} names={team.names} t={tc} />
+          )}
+          {view !== 'direct-new' || !directsOn ? undefined : (
+            <NewDirectScreen
+              // A fresh sheet for each opening: « Ajouter » on another direct starts from its own people.
+              key={directDraft.preset.join(',')}
+              members={(state.members ?? []).map(m => m.subject).filter(m => m.toLowerCase() !== state.you.toLowerCase())}
+              names={team.names}
+              max={directMax}
+              preset={directDraft.preset}
+              widening={directDraft.widening}
+              onOpen={openDirect}
+              t={tc}
+            />
           )}
           {view !== 'settings' ? undefined : (
             <section className="mw-screen" data-testid="team-settings">
