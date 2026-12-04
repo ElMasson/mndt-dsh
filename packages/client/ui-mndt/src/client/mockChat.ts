@@ -68,6 +68,8 @@ export interface MockSeed {
    * never keeps a key.
    */
   readonly connections?: readonly Record<string, unknown>[]
+  /** The team's grid as the core serves it to a decider (`GET /connections`); absent, no route. */
+  readonly teamConnections?: readonly Record<string, unknown>[]
 }
 
 /** The double, with its clock step. */
@@ -398,6 +400,11 @@ export function createMockChat(
         return agent
       })
     },
+    ...(seed.teamConnections === undefined ? {} : {
+      teamConnections() {
+        return settle(() => ({ connections: [...(seed.teamConnections ?? [])] }))
+      },
+    }),
     ...(seed.connections === undefined ? {} : {
       connections() {
         return settle(() => ({ connections: [...connections.values()] }))
