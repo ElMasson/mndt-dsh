@@ -472,23 +472,30 @@ if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ] && [ "$mem_status" = 200 ] 
 else
   echo "KO  memory-ready  memory-migrate exit ${migrate_code} « ${migrate_said:-no schema line} »; GET /memory ${mem_status:-none}: $(head -c 200 "$root/memory.json" 2>/dev/null)"
 fi
-# The memory's backups (memory-backup): a first complete dump at start, which a
-# restore can list; then a backup made by hand (--once, the rollback's) that takes
-# out a dump older than MNDT_MEMORY_BACKUP_DAYS, planted for the purpose.
+# The memory's backups (memory-backup): a first dump at start, which a restore can
+# list; then a backup made by hand (--once, the rollback's) that takes out a dump
+# older than MNDT_MEMORY_BACKUP_DAYS, planted for the purpose. The first dump starts
+# as soon as the base answers, which may be before memory-migrate: on a new base it
+# may hold no table yet (and before a pending migration, the state before it). The
+# memory's tables are counted in the --once dump, made after memory-ready.
 first=""
 for _ in $(seq 1 60); do
   first=$(docker exec $project-memory-backup sh -c 'ls /backups/mndt-*.dump 2>/dev/null | head -1' 2>/dev/null || true)
   [ -n "$first" ] && break; sleep 2
 done
-tables=$( [ -n "$first" ] && docker exec $project-memory-backup sh -c "pg_restore --list '$first' | grep -c 'TABLE DATA memory'" 2>/dev/null || echo 0)
+first_lists=no
+[ -n "$first" ] && docker exec $project-memory-backup pg_restore --list "$first" >/dev/null 2>&1 && first_lists=yes
 docker exec $project-memory-backup sh -c 'touch -d "2000-01-01 00:00" /backups/mndt-2000-01-01T000000Z.dump' >/dev/null 2>&1 || true
 once=$(docker exec $project-memory-backup sh /opt/memory/backup.sh --once 2>&1 | tr '\n' ';')
 left=$(docker exec $project-memory-backup sh -c 'ls /backups' 2>/dev/null | tr '\n' ' ')
-if [ -n "$first" ] && [ "${tables:-0}" -ge 4 ] && [[ $once == *"rotated out /backups/mndt-2000-01-01T000000Z.dump"* ]] && [[ $left != *"mndt-2000-01-01"* ]] \
+latest=$(docker exec $project-memory-backup sh -c 'ls -t /backups/mndt-*.dump 2>/dev/null | head -1' 2>/dev/null || true)
+tables=$( [ -n "$latest" ] && [ "$latest" != "$first" ] && docker exec $project-memory-backup sh -c "pg_restore --list '$latest' | grep -c 'TABLE DATA memory'" 2>/dev/null || true)
+tables=${tables:-0}
+if [ "$first_lists" = yes ] && [ "${tables:-0}" -ge 4 ] && [[ $once == *"rotated out /backups/mndt-2000-01-01T000000Z.dump"* ]] && [[ $left != *"mndt-2000-01-01"* ]] \
    && [ "$(docker exec $project-memory-backup sh -c 'ls /backups/mndt-*.dump | wc -l')" -ge 2 ]; then
-  echo "OK  memory-backup  first dump ${first##*/} at start ($tables tables of the memory); --once wrote another and rotated out the one older than the days kept"
+  echo "OK  memory-backup  first dump ${first##*/} at start, listed by pg_restore; --once wrote ${latest##*/} ($tables tables of the memory) and rotated out the one older than the days kept"
 else
-  echo "KO  memory-backup  first « ${first:-none} », $tables table(s); --once « $once »; left « $left »"
+  echo "KO  memory-backup  first « ${first:-none} » listed: $first_lists; latest « ${latest:-none} », ${tables:-0} table(s); --once « $once »; left « $left »"
 fi
 
 # The backups hold every row, erased notes included until the rotation: personal data.
