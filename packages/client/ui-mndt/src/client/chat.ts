@@ -136,6 +136,8 @@ export interface ChatTurn {
   readonly help?: unknown
   /** The channel's servers whose tools were not ready when the turn ran (#126): it ran without them. */
   readonly toolsUnavailable?: unknown
+  /** The connectors it needed and its actor had no live connection for: read by `missingOf`. */
+  readonly missingConnection?: unknown
   /** A council's deliberation on this turn, read through `councilOf`, never trusted as is. */
   readonly council?: unknown
 }
@@ -187,6 +189,8 @@ export interface ChatCard {
   readonly proposal?: unknown
   /** What a propose_context card proposes (`{ text, baseVersion }`, #109), read through `contextProposalOf`. */
   readonly contextProposal?: unknown
+  /** What a propose_connection card proposes (`{ connector, action }`), read through `connectionProposalOf`. */
+  readonly connectionProposal?: unknown
   /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
   readonly memoryProposal?: unknown
   /** Whether this reader may validate it, and why not, as the core says. */

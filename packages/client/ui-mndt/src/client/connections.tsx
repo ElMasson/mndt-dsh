@@ -6,12 +6,13 @@
  * the core says it is and offers only the gesture the core allows (`can`); an OAuth connector waits
  * for its own flow (phase 2) and offers nothing here yet.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
-import type { ChatFace } from './chat.ts'
+import type { ChatFace, ChatTurn } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { dayLong } from './format.ts'
+import { shownName } from './TeamFeed.tsx'
 
 export type ConnectionsFace = Pick<ChatFace, 'connections' | 'connectKey' | 'disconnect'>
 
@@ -84,7 +85,7 @@ export function connectionsOf(raw: unknown): readonly Connection[] | undefined {
  * @param failure - a refused gesture. @param label - the connector's name. @param t - the copy.
  * @param gesture - what was refused. @returns a fixed sentence, never the served text.
  */
-function refusalOf(failure: unknown, label: string, t: ChatTranslate, gesture: 'connect' | 'disconnect'): string {
+export function refusalOf(failure: unknown, label: string, t: ChatTranslate, gesture: 'connect' | 'disconnect'): string {
   const code = failure instanceof ChatRefusal ? failure.code : undefined
   if (code === 'key-rejected') return t('myConnKeyRejected', { label })
   if (code === 'connector-busy') return t('myConnBusy')
@@ -240,5 +241,88 @@ export function ConnectionsScreen(props: {
         </div>
       )}
     </section>
+  )
+}
+
+/**
+ * What the team page lends the thread about the reader's connections (B2): their rows, the way to
+ * the key field, and the disconnection. Absent (the advanced page, a core without the routes), the
+ * thread offers no gesture on a connection: it only says.
+ */
+export interface ConnectionsReach {
+  /** The reader's rows, as last read; undefined while unread or unreadable. */
+  readonly rows: readonly Connection[] | undefined
+  /** Open Réglages → Mes connecteurs, the key field of this connector open. */
+  readonly open: (connector: string) => void
+  /** Disconnect; resolves to the refusal's fixed sentence, or undefined once done. */
+  readonly disconnect: (connector: string) => Promise<string | undefined>
+}
+
+export const ConnectionsContext = createContext<ConnectionsReach | undefined>(undefined)
+
+/** @param reach - the page's connections. @param connector - an id. @returns its label, else the id. */
+export function connectionLabel(reach: ConnectionsReach | undefined, connector: string): string {
+  return reach?.rows?.find(c => c.connector === connector)?.label ?? connector
+}
+
+/**
+ * Whether the reader may connect this connector from the page now: a key connector, a usable
+ * vault, and the core allowing it. OAuth waits for its own flow (phase 2).
+ * @param reach - the page's connections. @param connector - an id. @returns the row, when it may.
+ */
+export function connectableHere(reach: ConnectionsReach | undefined, connector: string): Connection | undefined {
+  const row = reach?.rows?.find(c => c.connector === connector)
+  return row !== undefined && row.kind === 'key' && row.usable && row.can.connect ? row : undefined
+}
+
+/** @param reach - the page's connections. @param connector - an id. @returns the row, when it may be disconnected. */
+export function disconnectableHere(reach: ConnectionsReach | undefined, connector: string): Connection | undefined {
+  const row = reach?.rows?.find(c => c.connector === connector)
+  return row !== undefined && row.usable && row.can.disconnect && row.state !== 'missing' ? row : undefined
+}
+
+/**
+ * The connectors a turn needed and its actor had no live connection for (`missingConnection`).
+ * @param raw - the served field. @returns the ids, once each; nothing when unreadable.
+ */
+export function missingOf(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.filter((c): c is string => typeof c === 'string' && c.trim() !== '').map(c => c.trim()))]
+}
+
+/**
+ * The line under a turn that missed its actor's connections: the actor alone is offered to connect
+ * them (each one the page can connect now); everyone else reads whose connection was missing.
+ */
+export function MissingConnection(props: {
+  readonly turn: ChatTurn
+  readonly you?: string | undefined
+  readonly names?: Readonly<Record<string, string>> | undefined
+  readonly t: ChatTranslate
+}): ReactNode {
+  const { turn, t } = props
+  const reach = useContext(ConnectionsContext)
+  const missing = missingOf(turn.missingConnection)
+  if (missing.length === 0) return undefined
+  const actor = typeof turn.actor === 'string' && turn.actor.trim() !== '' ? turn.actor.trim() : undefined
+  const mine = actor !== undefined && props.you !== undefined && actor.toLowerCase() === props.you.trim().toLowerCase()
+  const labels = missing.map(c => connectionLabel(reach, c)).join(', ')
+  const said = mine ? t('missingConnMine', { labels })
+    : actor === undefined ? t('missingConnSomeone', { labels })
+      : t('missingConnOther', { labels, name: shownName(actor, props.names) })
+  const connectable = mine && reach !== undefined ? missing.filter(c => connectableHere(reach, c) !== undefined) : []
+  return (
+    <div className="mw-turn-unchecked" role="note" data-testid="missing-connection">
+      <span>{said}</span>
+      {connectable.length === 0 ? undefined : (
+        <span className="mw-ctx-actions">
+          {connectable.map(c => (
+            <button key={c} type="button" className="mw-text-button" onClick={() => { reach?.open(c) }}>
+              {missing.length === 1 ? t('missingConnConnect') : t('proposeConnectTitle', { label: connectionLabel(reach, c) })}
+            </button>
+          ))}
+        </span>
+      )}
+    </div>
   )
 }

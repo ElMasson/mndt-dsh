@@ -55,6 +55,8 @@ export interface ThreadCard extends ApprovalRow {
   readonly contextProposal?: unknown
   /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
   readonly memoryProposal?: unknown
+  /** What a propose_connection card proposes (`{ connector, action }`), read through `connectionProposalOf`. */
+  readonly connectionProposal?: unknown
   /** Whether this reader may validate it, and why not, as the core says. */
   readonly canApprove?: unknown
   readonly refusedBecause?: unknown

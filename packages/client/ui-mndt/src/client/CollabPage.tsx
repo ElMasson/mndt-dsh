@@ -7,7 +7,8 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
-import { ConnectionsScreen, connectionsOf } from './connections.tsx'
+import { ConnectionsContext, ConnectionsScreen, connectionsOf, refusalOf as connectionRefusal } from './connections.tsx'
+import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { scheduleRowOf } from './schedule.tsx'
@@ -561,12 +562,46 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat?.domains === undefined || team?.owner !== true || view !== 'settings') return
     void chat.domains().then((raw) => { setDomainsOn(catalogueOf(raw) !== undefined) }, () => { setDomainsOn(false) })
   }, [chat, team?.owner, view])
-  // « Mes connecteurs » for every member, only where the core serves their connections.
-  const [connectionsOn, setConnectionsOn] = useState(false)
-  useEffect(() => {
-    if (chat?.connections === undefined || team === undefined || view !== 'settings') return
-    void chat.connections().then((raw) => { setConnectionsOn(connectionsOf(raw) !== undefined) }, () => { setConnectionsOn(false) })
-  }, [chat, team, view])
+  // The reader's connections, read again at each move of the page: « Mes connecteurs » shows for every
+  // member only where the core serves them, and the thread's cards and turns read their rows (B2).
+  const [connectionRows, setConnectionRows] = useState<readonly Connection[] | undefined>(undefined)
+  const readConnections = useCallback(async (): Promise<void> => {
+    if (chat?.connections === undefined || team === undefined) return
+    try {
+      setConnectionRows(connectionsOf(await chat.connections()))
+    } catch {
+      setConnectionRows(undefined)
+    }
+  }, [chat, team])
+  useEffect(() => { void readConnections() }, [readConnections, view])
+  const connectionsOn = connectionRows !== undefined
+  // The connector whose key field opens when a card or a turn leads to « Mes connecteurs ».
+  const [connectionOpen, setConnectionOpen] = useState<string | undefined>(undefined)
+  useEffect(() => { if (view !== 'connections') setConnectionOpen(undefined) }, [view])
+  const connectionsReach = useMemo((): ConnectionsReach | undefined => {
+    const face = chat
+    if (face?.connections === undefined || team === undefined) return undefined
+    return {
+      rows: connectionRows,
+      open: (connector) => {
+        setConnectionOpen(connector)
+        setView('connections')
+      },
+      disconnect: async (connector) => {
+        const label = connectionRows?.find(c => c.connector === connector)?.label ?? connector
+        let refused: string | undefined
+        try {
+          await face.disconnect?.(connector)
+        } catch (failure) {
+          refused = connectionRefusal(failure, label, tc, 'disconnect')
+        }
+        await readConnections()
+        // The core marks the card done once it sees the disconnection: its thread is read again.
+        settled()
+        return refused
+      },
+    }
+  }, [chat, team, connectionRows, readConnections, settled, tc])
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   const [readsTasks, setReadsTasks] = useState(false)
@@ -922,7 +957,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         scheduled={scheduledOn}
         machine={machinesOn}
       >
-        {page}
+        <ConnectionsContext.Provider value={connectionsReach}>{page}</ConnectionsContext.Provider>
       </TeamShell>
     )
   }
@@ -2071,7 +2106,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             />
           )}
           {view !== 'connections' || chat?.connections === undefined ? undefined : (
-            <ConnectionsScreen face={chat} t={tc} />
+            <ConnectionsScreen key={connectionOpen ?? ''} face={chat} open={connectionOpen} t={tc} />
           )}
           {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
             <DomainsScreen face={chat} names={team.names} t={tc} />
