@@ -112,9 +112,12 @@ describe('a listing the API did not answer is followed up', () => {
     readonly send: (message: object) => void
   }
 
-  /** @param port - where the API will be. @returns the server's lines, and a way to write to it. */
-  function start(port: number): Started {
-    const env = { ...process.env, MNDT_API: `http://127.0.0.1:${port}`, MNDT_ACTOR: 'duke@datanalysis.re', MNDT_APPROVALS_FOLLOW_EVERY_MS: '200' }
+  /**
+   * @param port - where the API will be. @param follow - the follow-up's timings.
+   * @returns the server's lines, and a way to write to it.
+   */
+  function start(port: number, follow: Record<string, string> = {}): Started {
+    const env = { ...process.env, MNDT_API: `http://127.0.0.1:${port}`, MNDT_ACTOR: 'duke@datanalysis.re', MNDT_APPROVALS_FOLLOW_FAST_MS: '200', ...follow }
     const child = spawn(process.execPath, [APPROVALS], { stdio: ['pipe', 'pipe', 'ignore'], env })
     children.push(child)
     const lines: string[] = []
@@ -181,5 +184,16 @@ describe('a listing the API did not answer is followed up', () => {
     expect(names(await server.next(line => line.includes('"id":1')))).toContain('propose_memory')
     await new Promise((resolve) => { setTimeout(resolve, 800) })
     expect(server.lines.some(line => line.includes('list_changed'))).toBe(false)
+  })
+
+  it('past its first minute it keeps asking, more slowly, with no end until the API answers', async () => {
+    const port = await freePort()
+    const server = start(port, { MNDT_APPROVALS_FOLLOW_FAST_FOR_MS: '300', MNDT_APPROVALS_FOLLOW_SLOW_MS: '500' })
+    server.send({ id: 1, method: 'tools/list', params: {} })
+    await server.next(line => line.includes('"id":1'))
+    await new Promise((resolve) => { setTimeout(resolve, 1500) })
+    expect(server.lines.some(line => line.includes('list_changed'))).toBe(false)
+    await memoryApi(port)
+    expect(JSON.parse(await server.next(line => line.includes('list_changed')))).toEqual({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
   })
 })
