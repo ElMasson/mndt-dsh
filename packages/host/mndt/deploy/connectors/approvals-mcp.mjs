@@ -103,9 +103,15 @@ async function connectorsAnswer() {
 let served
 /** Whether the API is being asked again in the background. */
 let following = false
-/** How often, and how long at most, the API is asked again after a listing it did not answer. */
-const FOLLOW_EVERY_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_EVERY_MS ?? 1000)
-const FOLLOW_FOR_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_FOR_MS ?? 600_000)
+/**
+ * How often the API is asked again after a listing it did not answer: every second
+ * for the first minute (a restart: the API serves within seconds), then every 30 s,
+ * with no end until it answers. A bound would bring the fault back, in silence, for
+ * an API that starts late (C on #197).
+ */
+const FOLLOW_FAST_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_FAST_MS ?? 1000)
+const FOLLOW_FAST_FOR_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_FAST_FOR_MS ?? 60_000)
+const FOLLOW_SLOW_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_SLOW_MS ?? 30_000)
 
 /**
  * After a listing the API did not answer (a restart: the connector lists before the
@@ -114,23 +120,20 @@ const FOLLOW_FOR_MS = Number(process.env.MNDT_APPROVALS_FOLLOW_FOR_MS ?? 600_000
  * lists again. Without it, a space with a memory base never had its approvals ready
  * after a restart: the host requires the memory's cards, the first listing had none,
  * and every turn failed « outils indisponibles » (the tenth jump's rehearsal).
+ * The timers are unref'd: they never keep the connector alive on their own.
  */
 function followUp() {
   if (following) return
   following = true
-  const until = Date.now() + FOLLOW_FOR_MS
+  const fastUntil = Date.now() + FOLLOW_FAST_FOR_MS
+  const later = () => { setTimeout(() => { void again() }, Date.now() < fastUntil ? FOLLOW_FAST_MS : FOLLOW_SLOW_MS).unref() }
   const again = async () => {
     const answer = await connectorsAnswer()
-    if (answer === undefined) {
-      if (Date.now() < until) { setTimeout(() => { void again() }, FOLLOW_EVERY_MS); return }
-      process.stderr.write('approvals: the API never answered /connectors: the tools stay as written\n')
-      following = false
-      return
-    }
+    if (answer === undefined) { later(); return }
     following = false
     if (JSON.stringify(toolsFrom(answer)) !== served) process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`)
   }
-  setTimeout(() => { void again() }, FOLLOW_EVERY_MS)
+  later()
 }
 
 /** @returns the tools to list now; without an answer of the API, followed up. */

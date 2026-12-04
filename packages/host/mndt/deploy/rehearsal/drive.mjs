@@ -53,7 +53,17 @@ check('team-page', team?.ok() === true && /Équipe/.test(teamTitle) && teamLang.
 check('team-no-mux', !sockets.some(s => /remote\.mux/.test(s.url)), `${sockets.length} WebSocket(s) on the team page`)
 // The owner's DSH, under /dsh/ (the « Mode avancé »).
 const landing = await page.goto(`${BASE}/dsh/`, { waitUntil: 'domcontentloaded', timeout: 90000 })
+// The space loads over remote.mux: at least 10 s, then until a frame came and
+// « Chargement de l'espace… » left the page, 60 s at most (a loaded machine was
+// once still loading at 10 s). The time it took is in the shell-ws line.
+const landingAt = Date.now()
 await sleep(10000)
+for (;;) {
+  const loading = await page.evaluate(() => document.body.innerText.includes("Chargement de l'espace")).catch(() => true)
+  if ((sockets.some(s => s.frames > 0) && !loading) || Date.now() - landingAt >= 60000) break
+  await sleep(1000)
+}
+const landingTook = ((Date.now() - landingAt) / 1000).toFixed(0)
 const title = await page.title()
 const lang = await page.evaluate(() => document.documentElement.lang)
 const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ').trim()
@@ -62,7 +72,7 @@ check('page', landing?.ok() === true && title !== '', `status ${landing?.status(
 check('landing-text', true, `« ${text.slice(0, 220)} »`)
 check('no-modal', !/Preview Notice|Get started/.test(text), 'neither « Preview Notice » nor « Get started » on the first arrival')
 check('french', lang.startsWith('fr'), `document lang « ${lang} » with an English browser`)
-check('shell-ws', sockets.some(s => s.frames > 0), `${sockets.length} WebSocket(s): ${sockets.map(s => `${new URL(s.url).pathname} frames=${s.frames}${s.closed ? ' closed' : ''}`).join(', ') || 'none'}`)
+check('shell-ws', sockets.some(s => s.frames > 0), `space loaded in ${landingTook} s (bound 60 s), ${sockets.length} WebSocket(s): ${sockets.map(s => `${new URL(s.url).pathname} frames=${s.frames}${s.closed ? ' closed' : ''}`).join(', ') || 'none'}`)
 
 // A mission answers once it has run (several model calls): it gets three minutes.
 const api = async (method, path, body, context = owner, timeout = 30000) => {
