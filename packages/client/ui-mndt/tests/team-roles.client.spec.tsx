@@ -634,8 +634,11 @@ describe('C on #204: nothing hidden, nothing the model wrote taken for the scree
   })
 
   it('a change of spaces or line breaks is a change', () => {
-    draw(update(fields({ tone: 'Direct,\nchiffré.' })))
-    expect(screen.getByTestId('role-tone').getAttribute('data-changed')).toBe('true')
+    // Only spaces or line breaks around the same words: a trim would read it as unchanged.
+    for (const tone of ['Direct, chiffré.\n', ' Direct, chiffré.']) {
+      draw(update(fields({ tone })))
+      expect(screen.getByTestId('role-tone').getAttribute('data-changed')).toBe('true')
+    }
   })
 
   it('a key the screen does not show, at any level, makes the proposal unreadable: « Refuser » only', () => {
