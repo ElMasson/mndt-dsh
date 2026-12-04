@@ -205,9 +205,9 @@ export function ConnectionsScreen(props: {
                         autoComplete="off"
                         spellCheck={false}
                         autoFocus
-                        required
-                        // Whether something is typed, from the field's validity: the key itself is not read.
-                        onInput={(event) => { setFilled(!event.currentTarget.validity.valueMissing) }}
+                        // Whether something other than blanks is typed: a boolean kept, never the key. React's
+                        // onChange hears both the typing and a browser's autofill (its native change event).
+                        onChange={(event) => { setFilled(event.currentTarget.value.trim() !== '') }}
                       />
                     </label>
                     <p className="mw-ctx-muted">{t('myConnKeyHint')}</p>

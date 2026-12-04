@@ -94,37 +94,44 @@ const keyField = (): HTMLInputElement => {
 }
 /** Type a key the way a person does, without React ever holding it. */
 const type = (value: string): void => {
-  const input = keyField()
-  input.value = value
-  fireEvent.input(input)
+  // Through the native setter, as a keystroke does: React's own tracker of the value is not told.
+  fireEvent.input(keyField(), { target: { value } })
 }
 
 /**
- * Every string React holds for the rendered tree: each fiber's props, and each component's hooks
- * (its state, its memos). A DOM node is not followed: the field's own value is the browser's.
- * @returns the strings found.
+ * Every string React holds for the rendered tree, apart: each fiber's props, and each component's
+ * hooks (its state, its memos). A DOM node is not followed: the field's own value is the browser's.
+ *
+ * It reads React's internals, pinned to react and react-dom 18.3.1 (this repository's): the root
+ * fiber under the container's `__reactContainer$<random>` key, the fibers' `memoizedProps`,
+ * `memoizedState`, `child`, `sibling`, `tag` (0 for a function component), and a function
+ * component's hooks as a list linked by `next`, each keeping its `memoizedState`. Another major
+ * version may move them: the positive witnesses of the test below (a string only a hook holds, a
+ * string the props hold) then fail first, so the walk can never pass by finding nothing.
+ * @returns the strings found, in the props and in the hooks.
  */
-const heldByReact = (): string[] => {
-  const strings: string[] = []
+const heldByReact = (): { readonly props: string[]; readonly hooks: string[]; readonly all: string[] } => {
+  const props: string[] = []
+  const hooks: string[] = []
   const seen = new Set<unknown>()
-  const collect = (value: unknown, depth: number): void => {
+  const collect = (into: string[], value: unknown, depth: number): void => {
     if (depth > 8 || value === null || value === undefined) return
-    if (typeof value === 'string') { strings.push(value); return }
+    if (typeof value === 'string') { into.push(value); return }
     if (typeof value !== 'object' || seen.has(value) || value instanceof Node) return
     seen.add(value)
-    for (const inner of Object.values(value)) collect(inner, depth + 1)
+    for (const inner of Object.values(value)) collect(into, inner, depth + 1)
   }
   interface Fiber { tag: number; memoizedProps: unknown; memoizedState: unknown; child: Fiber | null; sibling: Fiber | null }
   const walk = (start: Fiber | null): void => {
     for (let fiber = start; fiber !== null; fiber = fiber.sibling) {
-      collect(fiber.memoizedProps, 0)
+      collect(props, fiber.memoizedProps, 0)
       // A function component (tag 0) keeps its hooks as a list; any other fiber, one state.
       if (fiber.tag === 0) {
         interface Hook { memoizedState?: unknown; next?: Hook | null }
         for (let hook = fiber.memoizedState as Hook | null; hook !== null && typeof hook === 'object'; hook = hook.next ?? null) {
-          collect(hook.memoizedState, 0)
+          collect(hooks, hook.memoizedState, 0)
         }
-      } else collect(fiber.memoizedState, 0)
+      } else collect(props, fiber.memoizedState, 0)
       walk(fiber.child)
     }
   }
@@ -132,7 +139,7 @@ const heldByReact = (): string[] => {
   const rootKey = host === null ? undefined : Object.keys(host).find(k => k.startsWith('__reactContainer$'))
   if (host === null || rootKey === undefined) throw new Error('no React root')
   walk((host as unknown as Record<string, Fiber>)[rootKey] ?? null)
-  return strings
+  return { props, hooks, all: [...props, ...hooks] }
 }
 
 describe('reading the connections, defensively', () => {
@@ -270,10 +277,13 @@ describe('Mes connecteurs', () => {
     expect(input.getAttribute('value')).toBeNull()
     expect(input.defaultValue).toBe('')
     // ...and React holds none of it: neither a state, nor a prop, nor a memo of the rendered tree.
-    // (The walk does see what the screen holds: the rows' labels are there.)
+    // The walk does see what the screen holds. In the hooks: Lemlist's account, kept whole in the
+    // rows' state, and only there (the page shows it inside a longer sentence). In the props: a label.
     const held = heldByReact()
-    expect(held).toContain('Qonto')
-    expect(held.some(text => text.includes(KEY))).toBe(false)
+    expect(held.hooks).toContain('stephane@lemlist')
+    expect(held.props).not.toContain('stephane@lemlist')
+    expect(held.props).toContain('Qonto')
+    expect(held.all.some(text => text.includes(KEY))).toBe(false)
     fireEvent.click(submit)
     await waitFor(() => {
       expect(face.connectKey).toHaveBeenCalledWith('qonto', KEY)
@@ -283,7 +293,7 @@ describe('Mes connecteurs', () => {
       expect(screen.queryByTestId('connection-key')).toBeNull()
     })
     expect(document.body.innerHTML).not.toContain(KEY)
-    expect(heldByReact().some(text => text.includes(KEY))).toBe(false)
+    expect(heldByReact().all.some(text => text.includes(KEY))).toBe(false)
   })
 
   it('one send at a time: a second one while the first is under way is refused, its field left as typed', async () => {
@@ -362,6 +372,16 @@ describe('Mes connecteurs', () => {
           .textContent,
       ).toBe(said)
     }
+  })
+
+  it('blanks alone leave « Connecter » off; a browser\'s autofill (a change event) turns it on', async () => {
+    await draw(faceOf())
+    fireEvent.click(within(row('qonto')).getByRole('button', { name: 'Connecter' }))
+    const submit = within(screen.getByTestId('connection-key')).getByRole('button', { name: 'Connecter' })
+    type('   ')
+    expect(submit).toHaveProperty('disabled', true)
+    fireEvent.change(keyField(), { target: { value: KEY } })
+    expect(submit).toHaveProperty('disabled', false)
   })
 
   it('cancelling empties the field; a blank key is never sent', async () => {
