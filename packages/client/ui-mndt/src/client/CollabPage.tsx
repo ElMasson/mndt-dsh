@@ -593,18 +593,20 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const connectionsReach = useMemo((): ConnectionsReach | undefined => {
     const face = chat
     if (face?.connections === undefined || team === undefined) return undefined
+    // Absent route, absent gesture: the thread then offers no « Déconnecter ».
+    const leave = face.disconnect?.bind(face)
     return {
       rows: connectionRows,
       open: (connector) => {
         setConnectionOpen(connector)
         setView('connections')
       },
-      disconnect: face.disconnect === undefined ? undefined : async (connector) => {
-        const label = connectionRows?.find(c => c.connector === connector)?.label ?? connector
-        if (face.disconnect === undefined) return connectionRefusal(undefined, label, tc, 'disconnect')
+      disconnect: leave === undefined ? undefined : async (connector) => {
+        // The catalogue's label only: never the raw id, which may have come with the card.
+        const label = connectionRows?.find(c => c.connector === connector)?.label ?? tc('proposeConnectionTitle')
         let refused: string | undefined
         try {
-          await face.disconnect(connector)
+          await leave(connector)
         } catch (failure) {
           refused = connectionRefusal(failure, label, tc, 'disconnect')
         }

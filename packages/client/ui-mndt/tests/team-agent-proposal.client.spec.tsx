@@ -39,7 +39,7 @@ describe('a card that proposes an agent', () => {
 
   it('shows the whole sheet read-only, and validates in one click', async () => {
     const onDecide = vi.fn(async () => undefined)
-    render(<WebCard card={card()} canDecide onDecide={onDecide} mounted={mounted} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide onDecide={onDecide} mounted={mounted} t={chatFrench} />)
     expect(screen.getByText('Créer l\'agent Recouvrement')).toBeTruthy()
     const sheet = screen.getByTestId('agent-sheet-view')
     expect(sheet.textContent).toContain('@recouvrement')
@@ -52,14 +52,19 @@ describe('a card that proposes an agent', () => {
     expect(within(sheet).queryByRole('textbox')).toBeNull()
     cleanup()
     // Every connector mounted: one click validates.
-    render(<WebCard card={card()} canDecide onDecide={onDecide} mounted={mounted.map(m => ({ ...m, enabled: true }))} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card()} canDecide onDecide={onDecide} mounted={mounted.map(m => ({ ...m, enabled: true }))} t={chatFrench}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Valider' }))
     await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_p', 'approved', undefined, { showsProposal: true }) })
   })
 
   it('above 5 EUR, an admin is told only the owner validates, and may only refuse; the owner validates', async () => {
     const rich = card({ proposal: { ...proposal, eurPerMonth: 20 } })
-    const { unmount } = render(<WebCard card={rich} canDecide onDecide={vi.fn()} t={chatFrench} />)
+    const { unmount } = render(<WebCard you={undefined} card={rich} canDecide onDecide={vi.fn()} t={chatFrench} />)
     expect(screen.getByTestId('proposal-owner-only').textContent).toBe('Au-dessus de 5 € par mois, seul l\'owner peut valider cet agent.')
     const validate = screen.getByRole('button', { name: 'Valider' })
     expect(validate instanceof HTMLButtonElement && validate.disabled).toBe(true)
@@ -67,7 +72,7 @@ describe('a card that proposes an agent', () => {
     expect(refuse instanceof HTMLButtonElement && refuse.disabled).toBe(false)
     unmount()
     const onDecide = vi.fn(async () => undefined)
-    render(<WebCard card={rich} canDecide isOwner onDecide={onDecide} t={chatFrench} />)
+    render(<WebCard you={undefined} card={rich} canDecide isOwner onDecide={onDecide} t={chatFrench} />)
     expect(screen.queryByTestId('proposal-owner-only')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Valider' }))
     await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_p', 'approved', undefined, { showsProposal: true }) })
@@ -75,7 +80,12 @@ describe('a card that proposes an agent', () => {
 
   it('an absent or malformed proposal is never validated blind: only « Refuser », and why', () => {
     for (const odd of [undefined, { name: 'X' }, null]) {
-      const { unmount } = render(<WebCard card={card({ proposal: odd, title: 'Créer un agent' })} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
+      const { unmount } = render(
+        <WebCard
+          you={undefined}
+          card={card({ proposal: odd, title: 'Créer un agent' })} canDecide isOwner onDecide={vi.fn()} t={chatFrench}
+        />,
+      )
       expect(screen.queryByTestId('agent-sheet-view')).toBeNull()
       expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Refuser' })).toBeTruthy()
@@ -86,14 +96,19 @@ describe('a card that proposes an agent', () => {
 
   it('the instructions come from an agent: shown whole, as text', () => {
     const long = `${'Relancer. '.repeat(150)}<script>alert(1)</script>`
-    render(<WebCard card={card({ proposal: { ...proposal, instructions: long } })} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ proposal: { ...proposal, instructions: long } })} canDecide isOwner onDecide={vi.fn()} t={chatFrench}
+      />,
+    )
     const sheet = screen.getByTestId('agent-sheet-view')
     expect(sheet.textContent).toContain('<script>alert(1)</script>')
     expect(sheet.querySelector('script')).toBeNull()
   })
 
   it('a card of another kind never reads a proposal field', () => {
-    render(<WebCard card={card({ kind: 'send-email', title: 'Envoyer' })} canDecide onDecide={vi.fn()} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card({ kind: 'send-email', title: 'Envoyer' })} canDecide onDecide={vi.fn()} t={chatFrench} />)
     expect(screen.queryByTestId('agent-sheet-view')).toBeNull()
   })
 })
@@ -138,25 +153,35 @@ describe('a proposal the workbench can no longer serve (#82)', () => {
   const allOn = [{ module: 'm', server: 'qonto', enabled: true }, { module: 'm', server: 'dolibarr', enabled: true }]
 
   it('a model gone from GET /models: said, and only « Refuser »', () => {
-    render(<WebCard card={card()} canDecide isOwner onDecide={vi.fn()} mounted={allOn} offered={[{ provider: 'x', model: 'y' }]} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card()} canDecide isOwner onDecide={vi.fn()} mounted={allOn} offered={[{ provider: 'x', model: 'y' }]} t={chatFrench}
+      />,
+    )
     expect(screen.getByTestId('proposal-model-gone').textContent).toBe('Ce modèle n\'est plus proposé (scaleway-genapi/deepseek-v4.1-flash) : cette carte ne peut qu\'être refusée.')
     expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Refuser' })).toBeTruthy()
   })
 
   it('a connector no longer mounted: said, and only « Refuser »', () => {
-    render(<WebCard card={card()} canDecide isOwner onDecide={vi.fn()} mounted={mounted} offered={offered} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card()} canDecide isOwner onDecide={vi.fn()} mounted={mounted} offered={offered} t={chatFrench}
+      />,
+    )
     expect(screen.getByTestId('proposal-unmounted').textContent).toBe('Plus branché : dolibarr. Cette carte ne peut qu\'être refusée.')
     expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
   })
 
   it('all there: « Valider » is offered; lists not known yet block nothing', () => {
     const { unmount } = render(
-      <WebCard card={card()} canDecide isOwner onDecide={vi.fn()} mounted={allOn} offered={offered} t={chatFrench} />,
+      <WebCard you={undefined} card={card()} canDecide isOwner onDecide={vi.fn()} mounted={allOn} offered={offered} t={chatFrench} />,
     )
     expect(screen.getByRole('button', { name: 'Valider' })).toBeTruthy()
     unmount()
-    render(<WebCard card={card()} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
     expect(screen.getByRole('button', { name: 'Valider' })).toBeTruthy()
   })
 })
@@ -166,7 +191,12 @@ describe('the instructions bounded as the core bounds them (#87)', () => {
     const long = 'a'.repeat(2000)
     const read = proposalOf({ ...proposal, instructions: `${long}     \n  ` })
     expect(read?.instructions).toBe(long)
-    render(<WebCard card={card({ proposal: { ...proposal, connectors: ['qonto'], instructions: `${long}   ` } })} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ proposal: { ...proposal, connectors: ['qonto'], instructions: `${long}   ` } })} canDecide isOwner onDecide={vi.fn()} t={chatFrench}
+      />,
+    )
     expect(screen.getByTestId('agent-sheet-view').textContent).toContain(long)
     expect(screen.getByRole('button', { name: 'Valider' })).toBeTruthy()
   })
@@ -174,7 +204,7 @@ describe('the instructions bounded as the core bounds them (#87)', () => {
   it('a field the page cannot read: the card offers only « Refuser », never a sheet without it', () => {
     for (const odd of [{ instructions: 'x'.repeat(2001) }, { connectors: ['qonto', 'bad name'] }, { eurPerMonth: 'cinq' }]) {
       const oddCard = card({ proposal: { ...proposal, ...odd } })
-      const { unmount } = render(<WebCard card={oddCard} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
+      const { unmount } = render(<WebCard you={undefined} card={oddCard} canDecide isOwner onDecide={vi.fn()} t={chatFrench} />)
       expect(screen.queryByTestId('agent-sheet-view')).toBeNull()
       expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
       expect(screen.getByTestId('proposal-unreadable')).toBeTruthy()

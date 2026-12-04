@@ -108,7 +108,7 @@ export function createMockChat(
   const settleConnectionCards = (connector: string, action: 'connect' | 'disconnect'): void => {
     for (const [index, card] of cardList.entries()) {
       const proposed = card.connectionProposal as { connector?: unknown; action?: unknown } | undefined
-      if (card.kind !== 'propose_connection' || card.state !== 'pending' || card.requestedBy !== seed.you) continue
+      if (card.kind !== 'propose_connection' || card.state !== 'pending' || card.requestedBy.toLowerCase() !== seed.you.toLowerCase()) continue
       if (proposed?.connector !== connector || proposed.action !== action) continue
       cardList[index] = { ...card, state: 'approved', decidedBy: seed.you, decidedAt: now(), canDecide: false }
     }

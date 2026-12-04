@@ -69,7 +69,12 @@ describe('the proposal a card carries', () => {
 
 describe('the propose_schedule card', () => {
   const draw = (c: ThreadCard, onDecide = vi.fn(async () => undefined), channel: ChatChannel | undefined = compta): void => {
-    render(<WebCard card={c} canDecide onDecide={onDecide} channel={channel} agents={new Map([[assistant.id, assistant]])} names={{ [you]: 'Stéphane' }} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={c} canDecide onDecide={onDecide} channel={channel} agents={new Map([[assistant.id, assistant]])} names={{ [you]: 'Stéphane' }} t={chatFrench}
+      />,
+    )
   }
 
   it('shows the whole proposal under a fixed heading; validating says it showed it', async () => {
@@ -226,7 +231,12 @@ describe('a task\'s last run (PR 2)', () => {
   })
   it('the card shows the month\'s bound when the host serves it', () => {
     const agents = new Map([[assistant.id, assistant]])
-    render(<WebCard card={card({ eurPerMonthMax: 2 })} canDecide onDecide={vi.fn()} channel={compta} agents={agents} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ eurPerMonthMax: 2 })} canDecide onDecide={vi.fn()} channel={compta} agents={agents} t={chatFrench}
+      />,
+    )
     expect(screen.getByTestId('schedule-cost').textContent).toContain('au plus par mois')
   })
 })
@@ -253,7 +263,7 @@ describe('a refusal never shows the served or thrown message', { timeout: 20_000
 describe('the month\'s bound on the card', () => {
   it('absent when the host does not serve it: only the cost per run', () => {
     const agents = new Map([[assistant.id, assistant]])
-    render(<WebCard card={card()} canDecide onDecide={vi.fn()} channel={compta} agents={agents} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide onDecide={vi.fn()} channel={compta} agents={agents} t={chatFrench} />)
     expect(screen.getByTestId('schedule-cost').textContent).toContain('au plus par passage')
     expect(screen.getByTestId('schedule-cost').textContent).not.toContain('par mois')
   })

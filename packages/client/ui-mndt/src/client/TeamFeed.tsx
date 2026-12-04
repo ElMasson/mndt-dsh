@@ -31,9 +31,10 @@ import { renderBrief } from './markdown.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
 import { ScheduleSheet, scheduleProposalOf } from './schedule.tsx'
 import { shownName } from './names.ts'
-
-export { shownName } from './names.ts'
 import { ConnectionsContext, MissingConnection, connectableHere, connectionCardIsYours, connectionLabel, disconnectableHere } from './connections.tsx'
+
+// Re-exported for the screens that already read it here; it lives in names.ts (no import cycle).
+export { shownName }
 
 /** How long the same author's next message joins the previous one without its own header. */
 const GROUP_MS = 5 * 60 * 1000
@@ -174,8 +175,8 @@ function StatusBadge(props: { readonly state: unknown; readonly t: ChatTranslate
  * which the core requires too (a refusal without one is refused). Decided, it says who and when.
  */
 export interface WebCardProps {
-  /** The reader's address: a proposed connection is acted on by its requester alone. */
-  readonly you?: string | undefined
+  /** The reader's address (undefined while unknown): a proposed connection is acted on by its requester alone. */
+  readonly you: string | undefined
   readonly card: ThreadCard
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>

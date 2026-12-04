@@ -115,7 +115,7 @@ describe('the help under a turn', () => {
 describe('a card born of a mutual help', () => {
   it('says « d\'une entraide »', () => {
     const card = { id: 'apr_h', kind: 'send-email', title: 'Relancer Sodiac', requestedBy: you, requestedAt: at, state: 'pending' as const, canDecide: true }
-    render(<WebCard card={card} canDecide onDecide={vi.fn()} fromHelp t={chatFrench} />)
+    render(<WebCard you={undefined} card={card} canDecide onDecide={vi.fn()} fromHelp t={chatFrench} />)
     expect(screen.getByTestId('card-from-help').textContent).toBe('d\'une entraide')
   })
 })
