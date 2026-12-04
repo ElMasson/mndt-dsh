@@ -389,6 +389,9 @@ export const TEAM_CSS = `
   color: var(--mw-charcoal); font-size: 13px; line-height: 18px; cursor: pointer;
   transition: background-color 160ms var(--mw-ease), color 160ms var(--mw-ease);
 }
+.mw-app .mw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mw-app .mw-chips .mw-chip { display: inline-flex; align-items: center; gap: 4px; }
+.mw-app .mw-rail-section { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px; font-size: 12px; color: var(--mw-slate); }
 .mw-app .mw-pill:hover:not([aria-disabled="true"]) { background: var(--mw-surface); }
 .mw-app .mw-pill[aria-pressed="true"] { border-color: var(--mw-charcoal); background: var(--mw-charcoal); color: #FFFFFF; }
 .mw-app .mw-pill[aria-disabled="true"] { cursor: default; opacity: 0.55; }

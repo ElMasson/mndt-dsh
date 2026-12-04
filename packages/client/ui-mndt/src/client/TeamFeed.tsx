@@ -43,6 +43,18 @@ export function shownName(email: string, names: Readonly<Record<string, string>>
   return at > 0 ? email.slice(0, at) : email
 }
 
+/**
+ * Who left a direct, on the system message that says so (`systemEvent: { kind: 'left', who }`).
+ * @param m - a message. @returns the address, or undefined for any other message.
+ */
+export function leftOf(m: ChatMessage): string | undefined {
+  if (m.author.kind !== 'system') return undefined
+  const raw: unknown = m.systemEvent
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const { kind, who } = raw as { readonly kind?: unknown; readonly who?: unknown }
+  return kind === 'left' && typeof who === 'string' && who.trim() !== '' ? who.trim() : undefined
+}
+
 /** @param m - a message. @returns who wrote it, as a stable key (to group messages). */
 function authorKey(m: ChatMessage): string {
   // A mission's report never joins the row above: its origin label must show on each one.
@@ -560,6 +572,9 @@ export function WebMessage(props: {
             <p className="mw-ctx-small" data-testid="stale-after-failure">{t('staleAfterFailure')}</p>
           </div>
         ) : <div className="mw-message-body mw-agent-text" data-testid="chat-markdown">{renderBrief(m.text)}</div>
+      ) : leftOf(m) !== undefined ? (
+        // A system line: put in words by the screen from what happened, never its text.
+        <p className="mw-message-body mw-ctx-muted" data-testid="direct-left">{t('directLeft', { name: shownName(leftOf(m) ?? '', props.names) })}</p>
       ) : published !== undefined && published.failed ? (
         // The host's one line on a failed mission; its reason is the runtime's: plain text, no Markdown.
         <p className="mw-message-body mw-decide-error" data-testid="mission-failed">
