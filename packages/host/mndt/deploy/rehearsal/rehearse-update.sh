@@ -237,14 +237,21 @@ if [ -n "${NEW_REF:-}" ]; then
   echo "new tenant scripts: $NEW_REF (the harness stays this tree's)"
 fi
 printf 'secret' > "$root/root/entra_client_secret"
-tenant "$old" || die old-tenant "create-tenant.sh of $old_ref failed"
-cat > "$data/model.env" <<ENV
+# The model environment BEFORE the old create-tenant.sh, as on the instance (its
+# model.env is filled since the seventh jump): create-tenant.sh keeps it, and the
+# roles it writes name the vllm-qwen route. Written after, the old version froze a
+# roles.json without it, which the update rightly keeps byte for byte, and the
+# volume workers ran on their agents' models (coord-bound, route-fallback KO).
+mkdir -p "$data"
+( umask 077; cat > "$data/model.env" <<ENV
 SCW_GENAPI_KEY=rehearsal
 VLLM_API_KEY=placeholder
 SCW_PROJECT_ID=11111111-2222-3333-4444-555555555555
 VLLM_QWEN_BASE_URL=http://fakellm:8000/v1
 VLLM_QWEN_MODEL=fake-qwen
 ENV
+)
+tenant "$old" || die old-tenant "create-tenant.sh of $old_ref failed"
 MNDT_HOME=$data python3 "$old/llm/render-llm-routes.py" --env-file "$data/model.env" || die old-routes "the LLM routes of $old_ref were not written"
 # A mission (the old briefing) runs on the default model: the fake one here too.
 for routes in $(grep -rl "id: agent-default-model" "$data" 2>/dev/null); do
