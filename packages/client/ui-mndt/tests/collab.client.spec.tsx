@@ -349,7 +349,7 @@ describe('the team channels of lot 1 in the page', () => {
     const read = vi.spyOn(face, 'state')
     render(<CollabPage api={face} chat={chat} />)
     fireEvent.click(within(await screen.findByTestId('chat-channels')).getByText('Compta'))
-    const box = await screen.findByLabelText('Message')
+    const box = await within(await screen.findByTestId('advanced-thread')).findByRole('textbox')
     fireEvent.change(box, { target: { value: '@assistant bonjour', selectionStart: 18 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })

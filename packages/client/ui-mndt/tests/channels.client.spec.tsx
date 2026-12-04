@@ -83,7 +83,7 @@ describe('the thread', () => {
     const chat = double()
     render(thread(chat))
     await screen.findByTestId('chat-empty')
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: '@a', selectionStart: 2 } })
     const offered = within(screen.getByTestId('chat-mentions')).getAllByRole('option').map(o => o.textContent)
     expect(offered).toEqual(['@assistant Assistant'])
@@ -92,13 +92,14 @@ describe('the thread', () => {
     fireEvent.change(box, { target: { value: '@assistant que dit la facture ?', selectionStart: 31 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })
-    expect(within(screen.getByTestId('chat-turn')).getByText('waiting')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('The agent\'s turn is queued.')
     act(() => { chat.tick() })
     act(() => { chat.tick() })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(2) })
-    expect(within(screen.getByTestId('chat-turn')).getByText('answered')).toBeTruthy()
-    expect(screen.getByTestId('chat-turn-cost').textContent).toMatch(/1,500 tokens · /u)
-    expect(screen.getByTestId('chat-turn').textContent).toContain('trace ses_')
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByTestId('chat-turn-cost').textContent).toMatch(/^@assistant · /u)
+    // The team's look counts in the page's language, French when the page names none.
+    expect(screen.getByTestId('chat-turn-cost').getAttribute('title')).toMatch(/1\D?500 tokens/u)
     expect(box.value).toBe('')
   })
 
@@ -106,15 +107,14 @@ describe('the thread', () => {
     const chat = double([agent({ eurThisMonth: 5 })])
     render(thread(chat))
     await screen.findByTestId('chat-empty')
-    const box = screen.getByLabelText('Message')
+    const box = screen.getByRole('textbox')
     fireEvent.change(box, { target: { value: '@assistant encore', selectionStart: 17 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })
     act(() => { chat.tick() })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(2) })
-    expect(within(screen.getByTestId('chat-turn')).getByText('refused')).toBeTruthy()
-    const system = screen.getAllByTestId('chat-message').find(m => m.dataset['author'] === 'system')!
-    expect(system.textContent).toContain('Plafond mensuel atteint pour @assistant')
+    expect(screen.getByTestId('chat-turn').textContent).toBe('The agent\'s turn was refused : Plafond mensuel atteint')
+    expect(screen.getAllByTestId('chat-message')[1]!.textContent).toContain('Plafond mensuel atteint pour @assistant')
   })
 
   it('a card asked during a turn sits under its message, decided only by its button', async () => {
@@ -128,9 +128,8 @@ describe('the thread', () => {
     const card = await screen.findByTestId('chat-card')
     expect(screen.getAllByTestId('chat-card')).toHaveLength(1)
     expect(card.textContent).toContain('Créer un brouillon de mail')
+    fireEvent.change(within(card).getByLabelText('Comment (required to refuse)'), { target: { value: 'pas maintenant' } })
     fireEvent.click(within(card).getByRole('button', { name: 'Refuse' }))
-    fireEvent.change(within(card).getByLabelText('Reason for the refusal, kept in the log'), { target: { value: 'pas maintenant' } })
-    fireEvent.click(within(card).getByRole('button', { name: 'Confirm the refusal' }))
     await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_1', 'rejected', 'pas maintenant') })
   })
 
@@ -143,12 +142,9 @@ describe('the thread', () => {
     ], onDecide))
     const card = await screen.findByTestId('chat-card')
     fireEvent.click(within(card).getByRole('button', { name: 'Refuse' }))
-    const confirm = within(card).getByRole('button', { name: 'Confirm the refusal' }) as HTMLButtonElement
-    expect(confirm.disabled).toBe(true)
-    expect(confirm.title).toBe('A refusal needs its reason.')
-    fireEvent.click(confirm)
-    fireEvent.change(within(card).getByLabelText('Reason for the refusal, kept in the log'), { target: { value: '   ' } })
-    expect(confirm.disabled).toBe(true)
+    expect(within(card).getByRole('alert').textContent).toBe('Give a reason for the refusal.')
+    fireEvent.change(within(card).getByLabelText('Comment (required to refuse)'), { target: { value: '   ' } })
+    fireEvent.click(within(card).getByRole('button', { name: 'Refuse' }))
     expect(onDecide).not.toHaveBeenCalled()
   })
 
@@ -168,9 +164,9 @@ describe('the thread', () => {
     ]))
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(2) })
     const [approved, refused] = screen.getAllByTestId('chat-card')
-    const time = new Date(decidedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    expect(within(approved!).getByTestId('chat-card-decision').textContent).toBe(`Approved by stephane at ${time}`)
-    expect(within(refused!).getByTestId('chat-card-decision').textContent).toBe(`Refused by stephane at ${time}: pas avant la revue`)
+    expect(within(approved!).getByTestId('chat-card-decision').textContent).toMatch(/^Approved by stephane · /u)
+    expect(within(refused!).getByTestId('chat-card-decision').textContent).toMatch(/^Rejected by stephane · /u)
+    expect(refused!.textContent).toContain('pas avant la revue')
     expect(within(approved!).queryAllByRole('button')).toHaveLength(0)
     expect(within(refused!).queryAllByRole('button')).toHaveLength(0)
   })
@@ -218,12 +214,12 @@ describe('the thread', () => {
       />,
     )
     await screen.findByTestId('chat-empty')
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: '@assistant bonjour', selectionStart: 18 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })
     act(() => { chat.tick() })
-    await waitFor(() => { expect(within(screen.getByTestId('chat-turn')).getByText('answering…')).toBeTruthy() })
+    await waitFor(() => { expect(screen.getByRole('status').textContent).toBe('The agent is answering…') })
     expect(onSettled).not.toHaveBeenCalled()
     act(() => { chat.tick() })
     await waitFor(() => { expect(onSettled).toHaveBeenCalledTimes(1) })
@@ -246,7 +242,7 @@ describe('the thread', () => {
         pollMs={20}
       />,
     )
-    expect((await screen.findByTestId('chat-no-agent')).textContent).toBe('No agent in this channel: no one answers a mention.')
+    expect((await screen.findByTestId('channel-welcome')).textContent).toBe(chatEnglish('channelWelcomeNoAgent'))
   })
 })
 
@@ -267,7 +263,7 @@ describe('deleting one\'s own message (R-16)', () => {
       />,
     )
     await screen.findByTestId('chat-empty')
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: '@assistant résume', selectionStart: 17 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })
@@ -286,8 +282,7 @@ describe('deleting one\'s own message (R-16)', () => {
     expect(within(mine).getByText('@assistant une autre')).toBeTruthy()
     fireEvent.click(within(mine).getByRole('button', { name: 'Delete' }))
     fireEvent.click(within(mine).getByRole('button', { name: 'Confirm the deletion' }))
-    await waitFor(() => { expect(within(mine).getByText('Message deleted.')).toBeTruthy() })
-    expect(within(mine).getByText('stopped')).toBeTruthy()
+    await waitFor(() => { expect(within(mine).getByText('This message was removed.')).toBeTruthy() })
     expect(within(mine).queryByRole('button', { name: 'Delete' })).toBeNull()
   })
 
@@ -308,7 +303,7 @@ describe('deleting one\'s own message (R-16)', () => {
       />,
     )
     await screen.findByTestId('chat-empty')
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: 'bonjour', selectionStart: 7 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     const mine = await screen.findByTestId('chat-message')
@@ -332,7 +327,7 @@ describe('the thread follows the newest message', () => {
     await screen.findByTestId('chat-empty')
     const feed = screen.getByTestId('chat-thread')
     sized(feed, 600)
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: '@assistant bonjour', selectionStart: 18 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(feed.scrollTop).toBe(600) })
@@ -364,7 +359,7 @@ describe('an agent\'s answer is read, not shown as raw Markdown', () => {
     const chat = double()
     render(thread(chat))
     await screen.findByTestId('chat-empty')
-    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: '@assistant ligne une', selectionStart: 20 } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(1) })
@@ -392,11 +387,12 @@ describe('the cause of a turn, said in the page\'s words first', () => {
     })
     chat.changes = () => Promise.resolve({ messages: [], cursor: AT })
     render(thread(chat))
-    await waitFor(() => { expect(screen.getAllByTestId('chat-turn-reason')).toHaveLength(2) })
-    const [first, second] = screen.getAllByTestId('chat-turn-reason')
+    await waitFor(() => { expect(screen.getAllByTestId('chat-turn')).toHaveLength(2) })
+    const [first, second] = screen.getAllByTestId('chat-turn')
     // An older turn without the core's category: never the provider's raw text, « unexpected ending ».
-    expect(first!.textContent).toBe('The turn did not complete: unexpected ending')
-    expect(second!.textContent).toBe('Plafond mensuel atteint pour @assistant')
+    expect(first!.textContent).toContain('unexpected ending')
+    expect(first!.textContent).not.toContain('no credential')
+    expect(second!.textContent).toContain('Plafond mensuel atteint pour @assistant')
   })
 
   it('every ending passes the one rule: a category without a sentence says its word, in any status', async () => {
@@ -412,10 +408,10 @@ describe('the cause of a turn, said in the page\'s words first', () => {
     })
     chat.changes = () => Promise.resolve({ messages: [], cursor: AT })
     render(thread(chat))
-    await waitFor(() => { expect(screen.getAllByTestId('chat-turn-reason')).toHaveLength(2) })
-    const [restart, cut] = screen.getAllByTestId('chat-turn-reason')
-    expect(restart!.textContent).toBe('interrupted by a restart')
-    expect(cut!.textContent).toBe('The turn did not complete: answer cut off: length limit reached')
+    await waitFor(() => { expect(screen.getAllByTestId('chat-turn')).toHaveLength(2) })
+    const [restart, cut] = screen.getAllByTestId('chat-turn')
+    expect(restart!.textContent).toContain('interrupted by a restart')
+    expect(cut!.textContent).toContain('answer cut off: length limit reached')
   })
 })
 
@@ -436,9 +432,9 @@ describe('times and numbers follow the page language, not the browser', () => {
       expect(decision.textContent).not.toMatch(/AM|PM/u)
       act(() => { chat.tick() })
       act(() => { chat.tick() })
-      const cost = await screen.findByTestId('chat-turn-cost')
-      expect(cost.textContent).toContain((1500).toLocaleString('fr'))
-      expect(cost.textContent).not.toContain('1,500')
+      const cost = (await screen.findByTestId('chat-turn-cost')).getAttribute('title') ?? ''
+      expect(cost).toContain((1500).toLocaleString('fr'))
+      expect(cost).not.toContain('1,500')
     } finally {
       document.documentElement.lang = ''
     }

@@ -22,6 +22,7 @@ import type { ChatFace } from './chat.ts'
 import { CHAT_NS, chatEn, chatFr, chatZh } from './chatLocales.ts'
 import type { ChatKey } from './chatLocales.ts'
 import { CSS } from './styles.ts'
+import { TEAM_CSS } from './teamStyles.ts'
 import { en, fr, zh } from './locales.ts'
 import type { MndtKey } from './locales.ts'
 
@@ -260,7 +261,8 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.id = 'mndt-workbench-styles'
-    style.textContent = CSS
+    // The thread is the team's in both pages: its rules, all scoped under .mw-app, come too.
+    style.textContent = CSS + TEAM_CSS
     document.head.append(style)
     return () => { style.remove() }
   }, 'ui-mndt: styles')
