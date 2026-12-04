@@ -163,12 +163,18 @@ export function ConnectionsScreen(props: {
     const key = field.current?.value ?? ''
     forget()
     if (key.trim() === '') return
-    void act(c, 'connect', async () => { await face.connectKey?.(c.connector, key) }).then((done) => {
+    void act(c, 'connect', async () => {
+      if (face.connectKey === undefined) throw new ChatRefusal('no route', 404, 'not-served')
+      await face.connectKey(c.connector, key)
+    }).then((done) => {
       if (done) setKeyFor(undefined)
     })
   }
   const disconnect = (c: Connection): void => {
-    void act(c, 'disconnect', async () => { await face.disconnect?.(c.connector) }).then(() => { setLeaving(undefined) })
+    void act(c, 'disconnect', async () => {
+      if (face.disconnect === undefined) throw new ChatRefusal('no route', 404, 'not-served')
+      await face.disconnect(c.connector)
+    }).then(() => { setLeaving(undefined) })
   }
   return (
     <section className="mw-screen" data-testid="team-connections">
@@ -180,8 +186,9 @@ export function ConnectionsScreen(props: {
         <div className="mw-card">
           {rows.length === 0 ? <p className="mw-memory-none">{t('myConnNone')}</p> : rows.map((c) => {
             const error = errors[c.connector]
-            const keyOpen = keyFor === c.connector && c.kind === 'key' && c.usable && c.can.connect
-            const offersConnect = c.kind === 'key' && c.usable && c.can.connect && !keyOpen
+            // A gesture the core does not serve is never offered: absent route, no button (never a click that does nothing).
+            const keyOpen = keyFor === c.connector && c.kind === 'key' && c.usable && c.can.connect && face.connectKey !== undefined
+            const offersConnect = c.kind === 'key' && c.usable && c.can.connect && face.connectKey !== undefined && !keyOpen
             return (
               <div key={c.connector} className="mw-ctx-row" data-testid="connection-row" data-connector={c.connector} data-state={c.state}>
                 <p className="mw-ctx-small">
@@ -228,7 +235,7 @@ export function ConnectionsScreen(props: {
                         {t('myConnConnect')}
                       </button>
                     ) : undefined}
-                    {c.usable && c.can.disconnect && c.state !== 'missing' ? (
+                    {c.usable && c.can.disconnect && c.state !== 'missing' && face.disconnect !== undefined ? (
                       <button type="button" className="mw-text-button" disabled={busy} onClick={() => { forget(); setKeyFor(undefined); setLeaving(c.connector) }}>
                         {t('myConnDisconnect')}
                       </button>
