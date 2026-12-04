@@ -237,19 +237,29 @@ if [ -n "${NEW_REF:-}" ]; then
   echo "new tenant scripts: $NEW_REF (the harness stays this tree's)"
 fi
 printf 'secret' > "$root/root/entra_client_secret"
-tenant "$old" || die old-tenant "create-tenant.sh of $old_ref failed"
-cat > "$data/model.env" <<ENV
+# The model environment BEFORE the old create-tenant.sh, as on the instance (its
+# model.env is filled since the seventh jump): create-tenant.sh keeps it, and the
+# roles it writes name the vllm-qwen route. Written after, the old version froze a
+# roles.json without it, which the update rightly keeps byte for byte, and the
+# volume workers ran on their agents' models (coord-bound, route-fallback KO).
+mkdir -p "$data"
+( umask 077; cat > "$data/model.env" <<ENV
 SCW_GENAPI_KEY=rehearsal
 VLLM_API_KEY=placeholder
 SCW_PROJECT_ID=11111111-2222-3333-4444-555555555555
 VLLM_QWEN_BASE_URL=http://fakellm:8000/v1
 VLLM_QWEN_MODEL=fake-qwen
 ENV
+)
+tenant "$old" || die old-tenant "create-tenant.sh of $old_ref failed"
 MNDT_HOME=$data python3 "$old/llm/render-llm-routes.py" --env-file "$data/model.env" || die old-routes "the LLM routes of $old_ref were not written"
 # A mission (the old briefing) runs on the default model: the fake one here too.
 for routes in $(grep -rl "id: agent-default-model" "$data" 2>/dev/null); do
   sed -i "s#config: {provider: scaleway-genapi, model: deepseek-v4.1-flash}#config: {provider: vllm-qwen, model: fake-qwen}#" "$routes"
 done
+# From the ninth the old briefing is a turn of @briefing, on its own model (the scaleway-genapi route): in the
+# rehearsal's copy, that route points at the fake model too, as fake_scaleway does for this version (B1).
+sed -i 's#baseURL: https://api.scaleway.ai/[^ ]*#baseURL: http://fakellm:8000/v1#' "$data/home/cordis.patch.yml"
 # An admin who is not the owner too: the drive checks that missions stay closed to them.
 printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
 compose_for "$old_image"
@@ -272,10 +282,44 @@ seed "$old"; echo "old seed-team.sh exit $?"
 if health 80; then echo "installed: the API answers"; else echo "KO installed-api  the installed instance does not answer"; exit 1; fi
 # On the old version a briefing is the team's (createdBy « scheduler »,
 # visibility team): after the update it must no longer reach a non-owner.
-old_run=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
-  http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
-old_seen=$(curl -s -m 20 -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
-old_own=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+# The old version's briefing, run by the owner: an automation up to the eighth (auto_briefing, answered
+# when done), the @briefing task from the ninth (POST /schedules/:id/run, 202, then its brief awaited).
+# What a reader reads of the old briefings: the briefs (up to the eighth) and the briefing missions done (from the ninth, a task's run).
+old_briefs_of() {
+  local briefs missions tasks runs=0 channel n
+  briefs=$(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+  missions=$(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/missions | jq '[.missions[]? | select(.kind == "briefing" and .status == "done")] | length' 2>/dev/null || echo 0)
+  # From the ninth: the briefing task's runs, done, as messages of the channels this reader reads (its lane).
+  tasks=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/schedules | jq -c '[.schedules[]? | select(.kind == "briefing") | .id]' 2>/dev/null || echo '[]')
+  for channel in $(curl -s -m 20 -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/channels | jq -r '.channels[]?.id' 2>/dev/null); do
+    n=$(curl -s -m 20 -H "x-forwarded-email: $1" "http://127.0.0.1:18080/mndt-api/channels/$channel/messages" \
+      | jq --argjson tasks "$tasks" '[.messages[]? | select(.mission.status == "done" and ((.mission.scheduleId // "") as $id | $tasks | index($id)))] | length' 2>/dev/null || echo 0)
+    runs=$((runs + ${n:-0}))
+  done
+  echo $((briefs + ${missions:-0} + runs))
+}
+old_briefing_run() {
+  local answer task briefs failed
+  answer=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
+    http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
+  [ "$answer" != 404 ] && { echo "$answer"; return; }
+  task=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/schedules | jq -r '[.schedules[]? | select(.kind == "briefing")][0].id // empty')
+  [ -n "$task" ] || { echo "404 (no automation, no briefing task)"; return; }
+  briefs=$(old_briefs_of "$owner")
+  answer=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
+    "http://127.0.0.1:18080/mndt-api/schedules/$task/run")
+  [ "$answer" = 202 ] || { echo "$answer (task $task)"; return; }
+  for _ in $(seq 1 150); do
+    [ "$(old_briefs_of "$owner")" -gt "$briefs" ] && { echo 200; return; }
+    failed=$(docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); const m = (s.messages ?? []).filter(x => x.mission?.scheduleId === process.argv[1]).at(-1); if (m?.mission.status === "failed") console.log(`${m.mission.reasonKind ?? "failed"}: ${m.text ?? ""}`)' "$task" 2>/dev/null)
+    [ -n "$failed" ] && { echo "202, the briefing failed: $failed (task $task)"; return; }
+    sleep 2
+  done
+  echo "202, no briefing done after 300 s (task $task)"
+}
+old_run=$(old_briefing_run)
+old_seen=$(old_briefs_of "$viewer")
+old_own=$(old_briefs_of "$owner")
 echo "old briefing run by the owner: $old_run; briefs on the old version: the viewer reads $old_seen, the owner $old_own"
 # The starting point this rehearsal needs: an old shared brief the team reads
 # (the update must stop serving it). Without it, the update proves nothing.
@@ -296,10 +340,9 @@ if [ "$old_own" = 0 ] && echo "$old_failed" | grep -q 'outils indisponibles : wo
   docker restart $project-workbench >/dev/null
   if health 80; then echo "the old version restarted with the facts"; else echo "KO old-restart  the old version does not come back"; exit 1; fi
   sleep 20
-  old_run=$(curl -s -m 200 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -d '{}' \
-    http://127.0.0.1:18080/mndt-api/automations/auto_briefing/run)
-  old_seen=$(curl -s -m 20 -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
-  old_own=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/briefs | grep -o '"id":"brf_[^"]*"' | wc -l)
+  old_run=$(old_briefing_run)
+  old_seen=$(old_briefs_of "$viewer")
+  old_own=$(old_briefs_of "$owner")
   echo "old briefing run again, with the facts: $old_run; the viewer reads $old_seen, the owner $old_own"
 else
   echo "OK  old-briefing-facts  the old version's briefing needed no facts server (briefs read by the owner: $old_own)"
@@ -309,12 +352,34 @@ if [ "$old_seen" -ge 1 ]; then broke=1; echo "OK old-brief-shared  the viewer re
 elif [ "$old_own" -ge 1 ]; then broke=1; echo "OK old-brief-private  already private on the old version: the owner reads $old_own, the viewer none"
 else broke=0; echo "KO old-brief-missing  nobody reads the old brief: no starting point"; exit 1; fi
 
-# The guide's backups (§13.9 c.), before anything of the new version is written:
-# the rollback rehearsal (reverse-rollback-8.sh) puts them back, as the guide does.
-mkdir -p "$root/backup"
+step "A3. notes written by the old version (team, user, mission; the owner and the admin): the update copies them once"
+# The instance's case: its state.json carries notes, which the tenth jump copies into the base.
+old_note() { # <author> <scope> <text>
+  curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $1" -H 'content-type: application/json' \
+    -d "$(jq -cn --arg scope "$2" --arg text "$3" '{scope: $scope, kind: "fact", text: $text}')" http://127.0.0.1:18080/mndt-api/memory
+}
+NOTE_TEAM="Repetition: note d'equipe de l'ancienne version"
+NOTE_OWNER_USER="Repetition: note personnelle de l'owner"
+NOTE_OWNER_MISSION="Repetition: note de mission de l'owner"
+NOTE_ADMIN_USER="Repetition: note personnelle de l'admin"
+NOTE_ADMIN_MISSION="Repetition: note de mission de l'admin"
+planted="$(old_note "$owner" team "$NOTE_TEAM") $(old_note "$owner" user "$NOTE_OWNER_USER") $(old_note "$owner" mission "$NOTE_OWNER_MISSION")"
+planted="$planted $(old_note "$admin" user "$NOTE_ADMIN_USER") $(old_note "$admin" mission "$NOTE_ADMIN_MISSION")"
+old_notes=$(docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); console.log((s.memories ?? []).length)' 2>/dev/null || echo '?')
+# The base's secrets: none before this version's create-tenant.sh.
+secrets_before=$(find "$root/etc/mndt/datanalysis" -maxdepth 1 -name 'memory_*' 2>/dev/null | wc -l)
+echo "the old version wrote: $planted; state.json holds $old_notes note(s); the base's secrets before the update: $secrets_before"
+[ "$planted" = "201 201 201 201 201" ] && [ "$old_notes" != '?' ] && [ "$old_notes" -ge 5 ] || die old-notes "the old version did not keep the notes ($planted, $old_notes in state.json)"
+
+# The guide's backups (§13.11 c.), before anything of the new version is written:
+# the rollback rehearsal (reverse-rollback-10.sh) puts them back, as the guide does.
+# The data (state, grants, the cards' descriptor, automations, roles) in a folder of
+# their own, never beside the compose: the rollback copies the compose's folder back whole.
+mkdir -p "$root/backup" && mkdir -m 700 "$root/backup/data"
 cp -a "$app" "$root/backup/compose" && cp -a "$root/etc/mndt/datanalysis" "$root/backup/etc" \
-  && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/compose/" \
+  && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/data/" \
   || die backup "the guide's backups could not be made"
+for f in automations.json roles.json; do if [ -e "$data/$f" ]; then cp -a "$data/$f" "$root/backup/data/"; fi; done
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
 own
 roles_before=absent; [ -f "$data/roles.json" ] && roles_before=$(sha256sum < "$data/roles.json")
@@ -396,6 +461,72 @@ case "$roles_read" in
 esac
 if [ "$roles_ok" = 1 ]; then echo "OK  roles-installed  before the update: ${roles_before%% *}; the workbench reads its policy: $roles_read"
 else echo "KO  roles-installed  before the update: ${roles_before%% *}, kept $roles_kept; the workbench reads « $roles_read »"; fi
+
+step "B3 bis. the memory: its secrets, memory-migrate, the old notes copied once and where they belong, a dump that carries them"
+# The base's four secrets: written by this version's create-tenant.sh, 400, the base's uid (999). Their values are never read here.
+modes=""; secrets_ok=1
+for secret in memory_super memory_owner memory_app memory_backup; do
+  mode=$(stat -c '%a:%u' "$root/etc/mndt/datanalysis/$secret" 2>/dev/null || echo absent)
+  modes="$modes $secret=$mode"; [ "$mode" = 400:999 ] || secrets_ok=0
+done
+if [ "$secrets_ok" = 1 ] && [ "$secrets_before" = 0 ]; then echo "OK  memory-secrets  none before the update, after create-tenant.sh:$modes"
+else echo "KO  memory-secrets  before the update $secrets_before, after:$modes (each 400:999 expected)"; fi
+migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2>/dev/null || echo absent)
+migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
+if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ]; then echo "OK  memory-migrated  memory-migrate exited 0 ($migrate_said)"
+else echo "KO  memory-migrated  memory-migrate exit $migrate_code « ${migrate_said:-no schema line} »"; fi
+# The operator's lines go to the web log, which each start keeps once as .1 (seed-team.sh may have restarted it).
+operator_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
+this_start_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
+copied=""
+for _ in $(seq 1 60); do
+  copied=$(operator_log | grep -o 'the base is ready; [0-9]* note(s) of state.json copied, once[^"]*' | tail -1)
+  [ -n "$copied" ] && break; sleep 2
+done
+copied_n=$(echo "$copied" | grep -o '[0-9]* note(s)' | grep -o '[0-9]*')
+if [ -n "$copied" ] && [ "$copied_n" = "$old_notes" ]; then echo "OK  memory-notes-copied  « $copied »: the $old_notes note(s) of the old state.json"
+else echo "KO  memory-notes-copied  « ${copied:-no copy line} », the old state.json held $old_notes"; fi
+# Where each note lands, read by each member: team → company (everyone); user and mission → person, their author's
+# (a mission is private to whoever asked it); never a lane's note in company.
+memory_of() { curl -s -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/memory; }
+memory_of "$owner" > "$root/memory-owner.json"; memory_of "$admin" > "$root/memory-admin.json"; memory_of "$viewer" > "$root/memory-viewer.json"
+placed() { # <file> <text> : the note's scope as that reader reads it, or « unread »
+  jq -r --arg t "$2" '[.notes[]? | select(.text == $t) | "\(.scope.kind):\(.scope.id)"] | if length == 0 then "unread" else join(",") end' "$1"
+}
+lane_in_company=$(jq -s --arg team "$NOTE_TEAM" '[.[].notes[]? | select(.scope.kind == "company" and (.text | startswith("Repetition: ")) and .text != $team)] | length' \
+  "$root/memory-owner.json" "$root/memory-admin.json" "$root/memory-viewer.json")
+seen="team: owner $(placed "$root/memory-owner.json" "$NOTE_TEAM"), viewer $(placed "$root/memory-viewer.json" "$NOTE_TEAM");"
+seen="$seen owner's mission: $(placed "$root/memory-owner.json" "$NOTE_OWNER_MISSION"), to the admin $(placed "$root/memory-admin.json" "$NOTE_OWNER_MISSION");"
+seen="$seen admin's mission: $(placed "$root/memory-admin.json" "$NOTE_ADMIN_MISSION"), to the owner $(placed "$root/memory-owner.json" "$NOTE_ADMIN_MISSION");"
+seen="$seen owner's user: $(placed "$root/memory-owner.json" "$NOTE_OWNER_USER"), to the viewer $(placed "$root/memory-viewer.json" "$NOTE_OWNER_USER"); lane notes in company: $lane_in_company"
+company_id=$(jq -r --arg t "$NOTE_TEAM" '[.notes[]? | select(.text == $t) | .scope.id][0] // ""' "$root/memory-owner.json")
+if [ "$(placed "$root/memory-owner.json" "$NOTE_TEAM")" = "company:$company_id" ] && [ -n "$company_id" ] \
+   && [ "$(placed "$root/memory-viewer.json" "$NOTE_TEAM")" = "company:$company_id" ] \
+   && [ "$(placed "$root/memory-owner.json" "$NOTE_OWNER_MISSION")" = "person:$owner" ] && [ "$(placed "$root/memory-admin.json" "$NOTE_OWNER_MISSION")" = unread ] \
+   && [ "$(placed "$root/memory-admin.json" "$NOTE_ADMIN_MISSION")" = "person:$admin" ] && [ "$(placed "$root/memory-owner.json" "$NOTE_ADMIN_MISSION")" = unread ] \
+   && [ "$(placed "$root/memory-owner.json" "$NOTE_OWNER_USER")" = "person:$owner" ] && [ "$(placed "$root/memory-viewer.json" "$NOTE_OWNER_USER")" = unread ] \
+   && [ "$(placed "$root/memory-admin.json" "$NOTE_ADMIN_USER")" = "person:$admin" ] && [ "$lane_in_company" = 0 ]; then
+  echo "OK  memory-notes-scopes  $seen"
+else echo "KO  memory-notes-scopes  $seen"; fi
+# Once: a restart copies nothing again (an erasure is never undone), it says when the copy was made.
+owner_count=$(jq '.notes | length' "$root/memory-owner.json")
+docker restart $project-workbench >/dev/null
+health 80 || echo "the workbench does not answer after its restart: $(state)"
+again=""
+for _ in $(seq 1 60); do
+  again=$(this_start_log | grep -o "the base is ready (state.json's [0-9]* note(s) copied on [^)]*)" | tail -1)
+  [ -n "$again" ] && break; sleep 2
+done
+owner_again=$(memory_of "$owner" | jq '.notes | length')
+recopied=$(this_start_log | grep -c 'copied, once') || recopied=0
+if [ -n "$again" ] && [ "$recopied" = 0 ] && [ "$owner_again" = "$owner_count" ]; then echo "OK  memory-notes-once  after a restart: « $again »; the owner reads $owner_again note(s), as before"
+else echo "KO  memory-notes-once  after a restart: « ${again:-no line} », $recopied copy line(s); the owner reads ${owner_again:-?} note(s), $owner_count before"; fi
+# A dump made now (backup.sh --once, the rollback's) carries the copied notes, and a restore lists them.
+dumped=$(docker exec $project-memory-backup sh /opt/memory/backup.sh --once 2>&1 | tr '\n' ';')
+last=$(docker exec $project-memory-backup sh -c 'ls -t /backups/mndt-*.dump 2>/dev/null | head -1' 2>/dev/null || true)
+in_dump=$( [ -n "$last" ] && docker exec $project-memory-backup sh -c "pg_restore --data-only --table=note -f - '$last' | grep -c 'Repetition: '" 2>/dev/null || echo 0)
+if [ -n "$last" ] && [ "${in_dump:-0}" -ge 5 ]; then echo "OK  memory-dump-notes  ${last##*/}: $in_dump note(s) of the old version in the dump"
+else echo "KO  memory-dump-notes  « ${last:-no dump} », $in_dump note(s) of the old version; --once « $dumped »"; fi
 
 step "B4. both patch files, then the connectors without any model"
 checked=0
