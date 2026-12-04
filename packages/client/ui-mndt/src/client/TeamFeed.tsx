@@ -30,19 +30,14 @@ import { Icon } from './Icons.tsx'
 import { renderBrief } from './markdown.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
 import { ScheduleSheet, scheduleProposalOf } from './schedule.tsx'
-import { ConnectionsContext, MissingConnection, connectableHere, connectionLabel, disconnectableHere } from './connections.tsx'
+import { shownName } from './names.ts'
+
+export { shownName } from './names.ts'
+import { ConnectionsContext, MissingConnection, connectableHere, connectionCardIsYours, connectionLabel, disconnectableHere } from './connections.tsx'
 
 /** How long the same author's next message joins the previous one without its own header. */
 const GROUP_MS = 5 * 60 * 1000
 
-/** @param email - an address. @param names - the team's names. @returns the name, else the part before @. */
-export function shownName(email: string, names: Readonly<Record<string, string>> | undefined): string {
-  // Only the team's own entries: an address such as « constructor@… » never reads a prototype member.
-  const key = email.toLowerCase()
-  if (names !== undefined && Object.hasOwn(names, key)) return names[key] ?? email
-  const at = email.indexOf('@')
-  return at > 0 ? email.slice(0, at) : email
-}
 
 /** @param m - a message. @returns who wrote it, as a stable key (to group messages). */
 function authorKey(m: ChatMessage): string {
@@ -179,6 +174,8 @@ function StatusBadge(props: { readonly state: unknown; readonly t: ChatTranslate
  * which the core requires too (a refusal without one is refused). Decided, it says who and when.
  */
 export interface WebCardProps {
+  /** The reader's address: a proposed connection is acted on by its requester alone. */
+  readonly you?: string | undefined
   readonly card: ThreadCard
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
@@ -218,6 +215,7 @@ function ConnectionCard(props: WebCardProps): ReactNode {
   const state = cardStateOf(card.state)
   const proposal = connectionProposalOf(card)
   const label = proposal === undefined ? undefined : connectionLabel(reach, proposal.connector)
+  const yours = connectionCardIsYours(card, props.you)
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -250,7 +248,7 @@ function ConnectionCard(props: WebCardProps): ReactNode {
         </p>
       ) : state !== 'pending' ? (
         <p className="mw-cannot" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
-      ) : !props.canDecide || reach === undefined ? (
+      ) : !yours || reach === undefined ? (
         <p className="mw-cannot" data-testid="card-raised">{t('webCannotDecide')}</p>
       ) : (
         <div className="mw-decide">
@@ -261,7 +259,7 @@ function ConnectionCard(props: WebCardProps): ReactNode {
           {confirming && proposal !== undefined && label !== undefined ? (
             <div className="mw-decide-buttons" data-testid="connection-card-leave">
               <p className="mw-ctx-small">{t('myConnConfirmDisconnect', { label })}</p>
-              <button type="button" className="mw-primary" disabled={busy} onClick={() => { void act(() => reach.disconnect(proposal.connector)).then(() => { setConfirming(false) }) }}>
+              <button type="button" className="mw-primary" disabled={busy || reach.disconnect === undefined} onClick={() => { const leave = reach.disconnect; if (leave !== undefined) void act(() => leave(proposal.connector)).then(() => { setConfirming(false) }) }}>
                 {t('myConnDisconnect')}
               </button>
               <button type="button" className="mw-secondary" disabled={busy} onClick={() => { setConfirming(false) }}>{t('cancel')}</button>
@@ -760,6 +758,7 @@ export function WebMessage(props: {
         <WebCard
           key={card.id}
           card={card}
+          you={props.you}
           canDecide={card.canDecide ?? props.canDecide}
           onDecide={props.onDecide}
           names={props.names}

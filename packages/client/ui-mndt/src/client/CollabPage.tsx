@@ -7,7 +7,7 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
-import { ConnectionsContext, ConnectionsScreen, connectionsOf, refusalOf as connectionRefusal } from './connections.tsx'
+import { ConnectionsContext, ConnectionsScreen, connectionCardIsYours, connectionsOf, refusalOf as connectionRefusal } from './connections.tsx'
 import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
@@ -189,6 +189,18 @@ export interface TeamFrame {
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
 type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections'
+
+/**
+ * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
+ * (`canDecide`, else whoever administers). A proposed connection is a person's account, never a
+ * decision of the space: only its requester has it to do, whatever their role.
+ * @param card - a card. @param you - the reader. @param canAdmin - whether they administer.
+ */
+export function awaitsReader(card: ThreadCard, you: string | undefined, canAdmin: boolean): boolean {
+  if (card.state !== undefined && card.state !== 'pending') return false
+  if (card.kind === 'propose_connection') return connectionCardIsYours(card, you)
+  return card.canDecide ?? canAdmin
+}
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
@@ -587,11 +599,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         setConnectionOpen(connector)
         setView('connections')
       },
-      disconnect: async (connector) => {
+      disconnect: face.disconnect === undefined ? undefined : async (connector) => {
         const label = connectionRows?.find(c => c.connector === connector)?.label ?? connector
+        if (face.disconnect === undefined) return connectionRefusal(undefined, label, tc, 'disconnect')
         let refused: string | undefined
         try {
-          await face.disconnect?.(connector)
+          await face.disconnect(connector)
         } catch (failure) {
           refused = connectionRefusal(failure, label, tc, 'disconnect')
         }
@@ -966,7 +979,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // Without the channels, the page state's cards count only for whoever decides.
   const pendingCards: readonly ThreadCard[] = chatCards === undefined
     ? (state?.canAdmin === true ? state.approvals : [])
-    : chatCards.filter(card => (card.state === undefined || card.state === 'pending') && (card.canDecide ?? state?.canAdmin === true))
+    : chatCards.filter(card => awaitsReader(card, state?.you, state?.canAdmin === true))
 
   if (state === undefined) {
     return frame(
@@ -1877,6 +1890,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                           )}
                           <WebCard
                             card={card}
+                            you={state.you}
                             canDecide={card.canDecide ?? state.canAdmin === true}
                             onDecide={decideCard}
                             names={team.names}

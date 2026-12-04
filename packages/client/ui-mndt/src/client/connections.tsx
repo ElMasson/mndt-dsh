@@ -12,7 +12,7 @@ import { ChatRefusal } from './chat.ts'
 import type { ChatFace, ChatTurn } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { dayLong } from './format.ts'
-import { shownName } from './TeamFeed.tsx'
+import { shownName } from './names.ts'
 
 export type ConnectionsFace = Pick<ChatFace, 'connections' | 'connectKey' | 'disconnect'>
 
@@ -254,15 +254,36 @@ export interface ConnectionsReach {
   readonly rows: readonly Connection[] | undefined
   /** Open Réglages → Mes connecteurs, the key field of this connector open. */
   readonly open: (connector: string) => void
-  /** Disconnect; resolves to the refusal's fixed sentence, or undefined once done. */
-  readonly disconnect: (connector: string) => Promise<string | undefined>
+  /**
+   * Disconnect; resolves to the refusal's fixed sentence, or undefined once done. Absent when the
+   * core serves no disconnection: then no « Déconnecter » is offered (never a gesture that does nothing).
+   */
+  readonly disconnect?: ((connector: string) => Promise<string | undefined>) | undefined
 }
 
 export const ConnectionsContext = createContext<ConnectionsReach | undefined>(undefined)
 
-/** @param reach - the page's connections. @param connector - an id. @returns its label, else the id. */
-export function connectionLabel(reach: ConnectionsReach | undefined, connector: string): string {
-  return reach?.rows?.find(c => c.connector === connector)?.label ?? connector
+/**
+ * The catalogue's label of a connector, read in the reader's own rows only: an id that came with a
+ * card or a turn is never shown as such (it may be the model's text).
+ * @param reach - the page's connections. @param connector - an id. @returns its label, or undefined.
+ */
+export function connectionLabel(reach: ConnectionsReach | undefined, connector: string): string | undefined {
+  return reach?.rows?.find(c => c.connector === connector)?.label
+}
+
+/**
+ * Whether a propose_connection card is the reader's own to act on: the API grants it (`canDecide`
+ * served, never inferred from a role) AND the reader asked for it. An owner or an admin acting on
+ * another person's card would act on their own account (the routes are `/me/…`).
+ * @param card - a card. @param you - the reader's address. @returns true only for their own card.
+ */
+export function connectionCardIsYours(
+  card: { readonly kind?: string; readonly requestedBy?: unknown; readonly canDecide?: unknown },
+  you: string | undefined,
+): boolean {
+  if (card.kind !== 'propose_connection' || card.canDecide !== true || you === undefined || you.trim() === '') return false
+  return typeof card.requestedBy === 'string' && card.requestedBy.trim().toLowerCase() === you.trim().toLowerCase()
 }
 
 /**
@@ -278,6 +299,7 @@ export function connectableHere(reach: ConnectionsReach | undefined, connector: 
 /** @param reach - the page's connections. @param connector - an id. @returns the row, when it may be disconnected. */
 export function disconnectableHere(reach: ConnectionsReach | undefined, connector: string): Connection | undefined {
   const row = reach?.rows?.find(c => c.connector === connector)
+  if (reach?.disconnect === undefined) return undefined
   return row !== undefined && row.usable && row.can.disconnect && row.state !== 'missing' ? row : undefined
 }
 
@@ -306,10 +328,12 @@ export function MissingConnection(props: {
   if (missing.length === 0) return undefined
   const actor = typeof turn.actor === 'string' && turn.actor.trim() !== '' ? turn.actor.trim() : undefined
   const mine = actor !== undefined && props.you !== undefined && actor.toLowerCase() === props.you.trim().toLowerCase()
-  const labels = missing.map(c => connectionLabel(reach, c)).join(', ')
-  const said = mine ? t('missingConnMine', { labels })
-    : actor === undefined ? t('missingConnSomeone', { labels })
-      : t('missingConnOther', { labels, name: shownName(actor, props.names) })
+  // Only the catalogue's labels are said; an id the page does not know gives the generic sentence.
+  const labels = missing.flatMap(c => connectionLabel(reach, c) ?? []).join(', ')
+  const name = actor === undefined ? undefined : shownName(actor, props.names)
+  const said = labels === ''
+    ? (mine ? t('missingConnMineAny') : name === undefined ? t('missingConnSomeoneAny') : t('missingConnOtherAny', { name }))
+    : (mine ? t('missingConnMine', { labels }) : name === undefined ? t('missingConnSomeone', { labels }) : t('missingConnOther', { labels, name }))
   const connectable = mine && reach !== undefined ? missing.filter(c => connectableHere(reach, c) !== undefined) : []
   return (
     <div className="mw-turn-unchecked" role="note" data-testid="missing-connection">
@@ -318,7 +342,7 @@ export function MissingConnection(props: {
         <span className="mw-ctx-actions">
           {connectable.map(c => (
             <button key={c} type="button" className="mw-text-button" onClick={() => { reach?.open(c) }}>
-              {missing.length === 1 ? t('missingConnConnect') : t('proposeConnectTitle', { label: connectionLabel(reach, c) })}
+              {missing.length === 1 ? t('missingConnConnect') : t('proposeConnectTitle', { label: connectionLabel(reach, c) ?? '' })}
             </button>
           ))}
         </span>

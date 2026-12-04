@@ -623,6 +623,7 @@ export function ChannelThread(props: {
               <WebCard
                 key={card.id}
                 card={card}
+                you={props.you}
                 canDecide={card.canDecide ?? props.canDecide}
                 onDecide={props.onDecide}
                 names={props.names}
