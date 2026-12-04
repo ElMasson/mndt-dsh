@@ -7,6 +7,7 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
+import { ConnectionsScreen, connectionsOf } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { scheduleRowOf } from './schedule.tsx'
@@ -186,7 +187,7 @@ export interface TeamFrame {
 }
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
-type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains'
+type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections'
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
@@ -560,6 +561,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat?.domains === undefined || team?.owner !== true || view !== 'settings') return
     void chat.domains().then((raw) => { setDomainsOn(catalogueOf(raw) !== undefined) }, () => { setDomainsOn(false) })
   }, [chat, team?.owner, view])
+  // « Mes connecteurs » for every member, only where the core serves their connections.
+  const [connectionsOn, setConnectionsOn] = useState(false)
+  useEffect(() => {
+    if (chat?.connections === undefined || team === undefined || view !== 'settings') return
+    void chat.connections().then((raw) => { setConnectionsOn(connectionsOf(raw) !== undefined) }, () => { setConnectionsOn(false) })
+  }, [chat, team, view])
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   const [readsTasks, setReadsTasks] = useState(false)
@@ -2063,6 +2070,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               t={tc}
             />
           )}
+          {view !== 'connections' || chat?.connections === undefined ? undefined : (
+            <ConnectionsScreen face={chat} t={tc} />
+          )}
           {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
             <DomainsScreen face={chat} names={team.names} t={tc} />
           )}
@@ -2081,6 +2091,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     <button type="button" className="mw-tile mw-tile-link" onClick={() => { setView('admin') }}>
                       <span className="mw-tile-title"><Icon name="UserCog" className="mw-slate" />{t('ui.administration')}</span>
                       <span className="mw-tile-text">{t('shell.settings-admin')}</span>
+                    </button>
+                  </li>
+                )}
+                {!connectionsOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-connections" onClick={() => { setView('connections') }}>
+                      <span className="mw-tile-title"><Icon name="Plug" className="mw-slate" />{tc('myConnTitle')}</span>
+                      <span className="mw-tile-text">{tc('myConnTile')}</span>
                     </button>
                   </li>
                 )}
