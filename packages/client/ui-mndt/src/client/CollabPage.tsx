@@ -197,6 +197,22 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // The thread first, in both pages; the advanced page shows its missions' channel only when the
   // workstation serves no team channel to read (no chat face, none served, or the read refused).
   const [view, setView] = useState<View>(team === undefined && chat === undefined ? 'channel' : 'chat')
+  // Whether the missions' channel on screen is the page's own fallback (no team channel readable),
+  // so a read that succeeds later brings the person back to the thread; any move of theirs since
+  // (another view, another channel) makes it their choice, and a later read leaves it alone.
+  const fallback = useRef<'none' | 'set' | 'shown'>('none')
+  const fallBack = (): void => {
+    setView((held) => {
+      if (held !== 'chat') return held
+      fallback.current = 'set'
+      return 'channel'
+    })
+  }
+  useEffect(() => {
+    // The render that shows the fallback marks it shown; the next move (view or channel) is the person's.
+    if (fallback.current === 'set') fallback.current = 'shown'
+    else if (fallback.current === 'shown') fallback.current = 'none'
+  }, [view, channelId])
   // On a narrow screen the channel's context opens over the page (the team frame only).
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
@@ -328,12 +344,16 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         // neither, on the arrival screen that says so (never on a page of the advanced mode).
         const first = channels.find(c => c.kind === 'solo') ?? channels[0]
         if (first !== undefined) setChatId(held => held ?? first.id)
-        if (first !== undefined || team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
-        else setView(held => (held === 'chat' ? 'channel' : held))
+        if (team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
+        else if (first === undefined) fallBack()
+        else if (fallback.current !== 'none') {
+          fallback.current = 'none'
+          setView(held => (held === 'channel' ? 'chat' : held))
+        }
       }
     } catch (failure) {
       setChatError(reasonOf(failure, tc))
-      if (!arrived.current && team === undefined) setView(held => (held === 'chat' ? 'channel' : held))
+      if (!arrived.current && team === undefined) fallBack()
     }
   }, [chat, tc, loadCards, loadMounted, loadOffered])
 
@@ -1352,6 +1372,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   {tc(pendingCards.length === 1 ? 'laneWelcomePendingOne' : 'laneWelcomePendingMany', { n: pendingCards.length })}
                 </button>
               )}
+            </section>
+          )
+        }
+        if (chat !== undefined && team === undefined && chatChannels === undefined && chatError === undefined) {
+          // Before the first read of the team channels: said, never an empty page.
+          return (
+            <section className="mndt-main mndt-chat" style={{ display: view === 'chat' ? undefined : 'none' }} data-testid="advanced-loading">
+              <p className="mndt-hint">{tc('loading')}</p>
             </section>
           )
         }

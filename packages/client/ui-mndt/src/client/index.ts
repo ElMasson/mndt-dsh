@@ -244,6 +244,24 @@ function rememberView(view: 'team' | 'conversation'): void {
   }
 }
 
+/** What this page reads of the workspace service: opening a session, as the shell does. */
+interface SessionOpener {
+  readonly openSession: (target: string) => void
+}
+
+/**
+ * How a turn's trace opens: the session in the shell's conversation view, where this workstation
+ * has the workspace service (read through `ctx.get`, never declared in `inject`, so the page
+ * never waits for it); else nothing, and the page shows the session's id to look up.
+ * @param ctx - client root context.
+ * @returns the opener, or undefined.
+ */
+export function traceOpener(ctx: ClientContext): ((sessionId: string) => void) | undefined {
+  const workspace = ctx.get('uiWorkspace') as Partial<SessionOpener> | undefined
+  if (typeof workspace?.openSession !== 'function') return undefined
+  return (sessionId) => { workspace.openSession?.(sessionId) }
+}
+
 /**
  * Install the page.
  * @param ctx - client root context.
@@ -275,7 +293,7 @@ export function apply(ctx: ClientContext): void {
       name: 'main',
       key: PAGE,
       locale: NS,
-      inject: () => ({ api: face(ctx, served), t: ctx.locale.bind(NS), chat, tc: ctx.locale.bind(CHAT_NS) }),
+      inject: () => ({ api: face(ctx, served), t: ctx.locale.bind(NS), chat, tc: ctx.locale.bind(CHAT_NS), openTrace: traceOpener(ctx) }),
     }, CollabPage)
     let live = true
     let decided = false

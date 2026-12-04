@@ -356,6 +356,49 @@ describe('the team channels of lot 1 in the page', () => {
     await waitFor(() => { expect((second.container.querySelector('.mndt-collab') as HTMLElement).dataset['view']).toBe('channel') })
   })
 
+  it('before the first read of the team channels, the advanced page says it loads, never an empty page', async () => {
+    const slow = createMockChat({ you, agents: [], channels: [] }, () => Date.parse(at))
+    slow.channels = () => new Promise(() => undefined)
+    render(<CollabPage api={fakeFace()} chat={slow} />)
+    expect((await screen.findByTestId('advanced-loading')).textContent).toBe('Loading…')
+  })
+
+  it('a read that fails then succeeds brings back the thread, unless the person moved meanwhile (C on #198)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const lane = { id: 'chn_0', name: 'lane', title: '', kind: 'solo' as const, members: [you], agents: [], connectors: [], createdBy: you, createdAt: at }
+      const page = (): { chat: ReturnType<typeof createMockChat>; view: () => string | undefined } => {
+        const chat = createMockChat({ you, agents: [], channels: [lane] }, () => Date.parse(at))
+        const served = chat.channels.bind(chat)
+        let first = true
+        chat.channels = () => {
+          if (!first) return served()
+          first = false
+          return Promise.reject(new Error('down'))
+        }
+        const { container } = render(<CollabPage api={fakeFace()} chat={chat} />)
+        return { chat, view: () => (container.querySelector<HTMLElement>('.mndt-collab'))?.dataset['view'] }
+      }
+      // Left where the page put it: the next read that succeeds leads back to the thread.
+      const still = page()
+      await waitFor(() => { expect(still.view()).toBe('channel') })
+      await vi.advanceTimersByTimeAsync(30000)
+      await waitFor(() => { expect(still.view()).toBe('chat') })
+      cleanup()
+      // The person chose a mandate's channel meanwhile: the read that succeeds leaves them there.
+      const moved = page()
+      await waitFor(() => { expect(moved.view()).toBe('channel') })
+      const mandate = [...(await rail()).querySelectorAll<HTMLButtonElement>('.mndt-channel')].find(b => b.textContent?.includes('Reporting marketing'))
+      expect(mandate).toBeTruthy()
+      fireEvent.click(mandate!)
+      await vi.advanceTimersByTimeAsync(30000)
+      await waitFor(() => { expect(screen.getByTestId('advanced-thread')).toBeTruthy() })
+      expect(moved.view()).toBe('channel')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a turn that ends in the open channel reads the cards again, without waiting for a mission', async () => {
     const chat = createMockChat({
       you,

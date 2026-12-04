@@ -421,3 +421,46 @@ describe('a result of an unknown kind', () => {
     expect(document.querySelector('.mw-message-name')?.textContent).toBe('Tâche planifiée')
   })
 })
+
+describe('a turn\'s trace, where the page follows its turns (C on #198)', () => {
+  const traced = (turn: Record<string, unknown>, open?: (id: string) => void): void => {
+    cleanup()
+    const turned = message({ turns: [{ id: 't', agentId: assistant.id, sessionId: 'ses_42', ...turn } as never] })
+    render(<WebMessage message={turned} header agents={agents} cards={[]} canDecide onDecide={vi.fn()} trace={{ open }} t={chatFrench} />)
+  }
+
+  it('a failed and a refused turn keep their trace beside the cause', () => {
+    for (const status of ['failed', 'refused', 'cancelled']) {
+      traced({ status, reason: 'Réponse coupée.', reasonKind: 'cut' })
+      const line = screen.getByTestId('chat-turn')
+      expect(line.getAttribute('data-status')).toBe(status)
+      expect(line.querySelector('[data-testid="turn-trace"]')?.textContent).toBe('trace ses_42')
+    }
+  })
+
+  it('a coordinated turn keeps it under its steps, and the button opens the session', () => {
+    const open = vi.fn()
+    traced({
+      status: 'done',
+      steps: [
+        { role: 'author', agentId: assistant.id, eur: 0.004 },
+        { role: 'verifier', agentId: assistant.id, eur: 0.002, verdict: 'issues', notes: ['Chiffre faux.'] },
+        { role: 'revision', agentId: assistant.id, eur: 0.006, replaced: true },
+      ],
+    }, open)
+    expect(screen.getByTestId('turn-steps')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Trace' }))
+    expect(open).toHaveBeenCalledWith('ses_42')
+  })
+
+  it('a turn under way, or without a session, shows none; nor does a page that does not follow its turns', () => {
+    traced({ status: 'running' })
+    expect(screen.queryByTestId('turn-trace')).toBeNull()
+    traced({ status: 'done', sessionId: undefined })
+    expect(screen.queryByTestId('turn-trace')).toBeNull()
+    cleanup()
+    const turned = message({ turns: [{ id: 't', agentId: assistant.id, status: 'done', sessionId: 'ses_42' } as never] })
+    render(<WebMessage message={turned} header agents={agents} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />)
+    expect(screen.queryByTestId('turn-trace')).toBeNull()
+  })
+})
