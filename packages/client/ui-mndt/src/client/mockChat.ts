@@ -62,6 +62,12 @@ export interface MockSeed {
   /** The memory's notes as the core would serve them; absent, the double serves no memory route. */
   readonly memory?: readonly Record<string, unknown>[]
   readonly mounted?: readonly MountedConnector[]
+  /**
+   * The reader's connections as the core serves them (`GET /me/connections`); absent, the double
+   * serves no connection route. A key starting with `bad` is refused (`key-rejected`); the double
+   * never keeps a key.
+   */
+  readonly connections?: readonly Record<string, unknown>[]
 }
 
 /** The double, with its clock step. */
@@ -97,6 +103,12 @@ export function createMockChat(
   const skills = new Map((seed.skills ?? []).map(k => [k.slug, k]))
   const memory = new Map((seed.memory ?? []).map(n => [String(n.id), n]))
   const schedules = new Map((seed.schedules ?? []).map(s => [String(s.id), s]))
+  const connections = new Map((seed.connections ?? []).map(c => [String(c.connector), c]))
+  const connectionOfId = (connector: string): Record<string, unknown> => {
+    const row = connections.get(connector)
+    if (row === undefined) throw new ChatRefusal(`no connector ${connector}`, 404, 'not-in-catalog')
+    return row
+  }
   const scheduleOfId = (id: string): Record<string, unknown> => {
     const row = schedules.get(id)
     if (row === undefined) throw new ChatRefusal(`no schedule ${id}`, 404)
@@ -376,6 +388,28 @@ export function createMockChat(
         return agent
       })
     },
+    ...(seed.connections === undefined ? {} : {
+      connections() {
+        return settle(() => ({ connections: [...connections.values()] }))
+      },
+      connectKey(connector: string, key: string) {
+        return settle(() => {
+          const row = connectionOfId(connector)
+          const can = row.can as { connect?: boolean } | undefined
+          if (row.kind !== 'key' || can?.connect !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
+          if (key.startsWith('bad')) throw new ChatRefusal('the provider refused the key', 400, 'key-rejected')
+          connections.set(connector, { ...row, state: 'connected', at: now(), can: { connect: false, disconnect: true } })
+        })
+      },
+      disconnect(connector: string) {
+        return settle(() => {
+          const row = connectionOfId(connector)
+          if ((row.can as { disconnect?: boolean } | undefined)?.disconnect !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
+          const { account: _account, at: _at, expiresAt: _expires, ...kept } = row
+          connections.set(connector, { ...kept, state: 'missing', can: { connect: true, disconnect: false } })
+        })
+      },
+    }),
     ...(seed.memory === undefined ? {} : {
       memory(query: { readonly scope: string; readonly q?: string }) {
         return settle(() => ({

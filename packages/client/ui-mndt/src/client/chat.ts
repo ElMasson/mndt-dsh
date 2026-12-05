@@ -307,6 +307,15 @@ export interface ChatFace {
    */
   /** Erase a note for good (`DELETE /memory/:id`, owner). */
   eraseMemory?(id: string): Promise<void>
+  /**
+   * The reader's own connections (`GET /me/connections`, personal connectors), as served: read row
+   * by row by connections.tsx. Never a value. Optional: the team page only.
+   */
+  connections?(): Promise<unknown>
+  /** Connect with a key (`POST /me/connections/:connector/key`): sent once, never read back. */
+  connectKey?(connector: string, key: string): Promise<void>
+  /** Take a connection away (`DELETE /me/connections/:connector`). */
+  disconnect?(connector: string): Promise<void>
   /** The space's domains and who has which (tenth jump, owner), as served: read by domains.tsx. */
   domains?(): Promise<unknown>
   addDomain?(id: string): Promise<void>
