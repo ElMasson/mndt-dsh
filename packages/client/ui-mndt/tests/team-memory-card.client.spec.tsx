@@ -31,6 +31,7 @@ const draw = (card: ThreadCard, isOwner?: boolean): ReturnType<typeof vi.fn> => 
   const onDecide = vi.fn(async () => undefined)
   render((
     <WebCard
+      you={undefined}
       card={card} canDecide onDecide={onDecide} names={{ [you]: 'Stéphane' }} channel={channel}
       agents={new Map([[agent.id, agent]])} isOwner={isOwner} t={chatFrench}
     />
@@ -243,7 +244,7 @@ describe('a memory card in the light view (C on #196)', () => {
     expect(screen.getByTestId('memory-unreadable')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Approuver' })).toBeNull()
     light(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
-    expect((screen.getByRole('button', { name: 'Approuver' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approuver' }).disabled).toBe(true)
     expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
     expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
   })

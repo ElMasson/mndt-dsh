@@ -103,6 +103,16 @@ export function createMockChat(
   const skills = new Map((seed.skills ?? []).map(k => [k.slug, k]))
   const memory = new Map((seed.memory ?? []).map(n => [String(n.id), n]))
   const schedules = new Map((seed.schedules ?? []).map(s => [String(s.id), s]))
+  // The cards, kept: a proposed connection is marked done once its connection changes, as the core does.
+  const cardList: ChatCard[] = [...(seed.cards ?? [])]
+  const settleConnectionCards = (connector: string, action: 'connect' | 'disconnect'): void => {
+    for (const [index, card] of cardList.entries()) {
+      const proposed = card.connectionProposal as { connector?: unknown; action?: unknown } | undefined
+      if (card.kind !== 'propose_connection' || card.state !== 'pending' || card.requestedBy.toLowerCase() !== seed.you.toLowerCase()) continue
+      if (proposed?.connector !== connector || proposed.action !== action) continue
+      cardList[index] = { ...card, state: 'approved', decidedBy: seed.you, decidedAt: now(), canDecide: false }
+    }
+  }
   const connections = new Map((seed.connections ?? []).map(c => [String(c.connector), c]))
   const connectionOfId = (connector: string): Record<string, unknown> => {
     const row = connections.get(connector)
@@ -247,7 +257,7 @@ export function createMockChat(
       })
     },
     cards() {
-      return settle(() => [...(seed.cards ?? [])])
+      return settle(() => [...cardList])
     },
     addAgents(channelId, agentIds) {
       return settle(() => {
@@ -399,6 +409,7 @@ export function createMockChat(
           if (row.kind !== 'key' || can?.connect !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
           if (key.startsWith('bad')) throw new ChatRefusal('the provider refused the key', 400, 'key-rejected')
           connections.set(connector, { ...row, state: 'connected', at: now(), can: { connect: false, disconnect: true } })
+          settleConnectionCards(connector, 'connect')
         })
       },
       disconnect(connector: string) {
@@ -407,6 +418,7 @@ export function createMockChat(
           if ((row.can as { disconnect?: boolean } | undefined)?.disconnect !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
           const { account: _account, at: _at, expiresAt: _expires, ...kept } = row
           connections.set(connector, { ...kept, state: 'missing', can: { connect: true, disconnect: false } })
+          settleConnectionCards(connector, 'disconnect')
         })
       },
     }),

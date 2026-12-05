@@ -7,7 +7,8 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
-import { ConnectionsScreen, connectionsOf } from './connections.tsx'
+import { ConnectionsContext, ConnectionsScreen, connectionCardIsYours, connectionsOf, refusalOf as connectionRefusal } from './connections.tsx'
+import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
 import { scheduleRowOf } from './schedule.tsx'
@@ -188,6 +189,18 @@ export interface TeamFrame {
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
 type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections'
+
+/**
+ * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
+ * (`canDecide`, else whoever administers). A proposed connection is a person's account, never a
+ * decision of the space: only its requester has it to do, whatever their role.
+ * @param card - a card. @param you - the reader. @param canAdmin - whether they administer.
+ */
+export function awaitsReader(card: ThreadCard, you: string | undefined, canAdmin: boolean): boolean {
+  if (card.state !== undefined && card.state !== 'pending') return false
+  if (card.kind === 'propose_connection') return connectionCardIsYours(card, you)
+  return card.canDecide ?? canAdmin
+}
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
@@ -561,12 +574,49 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat?.domains === undefined || team?.owner !== true || view !== 'settings') return
     void chat.domains().then((raw) => { setDomainsOn(catalogueOf(raw) !== undefined) }, () => { setDomainsOn(false) })
   }, [chat, team?.owner, view])
-  // « Mes connecteurs » for every member, only where the core serves their connections.
-  const [connectionsOn, setConnectionsOn] = useState(false)
-  useEffect(() => {
-    if (chat?.connections === undefined || team === undefined || view !== 'settings') return
-    void chat.connections().then((raw) => { setConnectionsOn(connectionsOf(raw) !== undefined) }, () => { setConnectionsOn(false) })
-  }, [chat, team, view])
+  // The reader's connections, read again at each move of the page: « Mes connecteurs » shows for every
+  // member only where the core serves them, and the thread's cards and turns read their rows (B2).
+  const [connectionRows, setConnectionRows] = useState<readonly Connection[] | undefined>(undefined)
+  const readConnections = useCallback(async (): Promise<void> => {
+    if (chat?.connections === undefined || team === undefined) return
+    try {
+      setConnectionRows(connectionsOf(await chat.connections()))
+    } catch {
+      setConnectionRows(undefined)
+    }
+  }, [chat, team])
+  useEffect(() => { void readConnections() }, [readConnections, view])
+  const connectionsOn = connectionRows !== undefined
+  // The connector whose key field opens when a card or a turn leads to « Mes connecteurs ».
+  const [connectionOpen, setConnectionOpen] = useState<string | undefined>(undefined)
+  useEffect(() => { if (view !== 'connections') setConnectionOpen(undefined) }, [view])
+  const connectionsReach = useMemo((): ConnectionsReach | undefined => {
+    const face = chat
+    if (face?.connections === undefined || team === undefined) return undefined
+    // Absent route, absent gesture: the thread then offers no « Déconnecter ».
+    const leave = face.disconnect?.bind(face)
+    return {
+      rows: connectionRows,
+      open: (connector) => {
+        setConnectionOpen(connector)
+        setView('connections')
+      },
+      disconnect: leave === undefined ? undefined : async (connector) => {
+        // The catalogue's label only: never the raw id, which may have come with the card.
+        const label = connectionRows?.find(c => c.connector === connector)?.label ?? tc('proposeConnectionTitle')
+        let refused: string | undefined
+        try {
+          await leave(connector)
+        } catch (failure) {
+          refused = connectionRefusal(failure, label, tc, 'disconnect')
+        }
+        await readConnections()
+        // The core marks the card done once it sees the disconnection: its thread is read again.
+        settled()
+        return refused
+      },
+    }
+  }, [chat, team, connectionRows, readConnections, settled, tc])
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   const [readsTasks, setReadsTasks] = useState(false)
@@ -922,7 +972,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         scheduled={scheduledOn}
         machine={machinesOn}
       >
-        {page}
+        <ConnectionsContext.Provider value={connectionsReach}>{page}</ConnectionsContext.Provider>
       </TeamShell>
     )
   }
@@ -931,7 +981,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // Without the channels, the page state's cards count only for whoever decides.
   const pendingCards: readonly ThreadCard[] = chatCards === undefined
     ? (state?.canAdmin === true ? state.approvals : [])
-    : chatCards.filter(card => (card.state === undefined || card.state === 'pending') && (card.canDecide ?? state?.canAdmin === true))
+    : chatCards.filter(card => awaitsReader(card, state?.you, state?.canAdmin === true))
 
   if (state === undefined) {
     return frame(
@@ -1842,6 +1892,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                           )}
                           <WebCard
                             card={card}
+                            you={state.you}
                             canDecide={card.canDecide ?? state.canAdmin === true}
                             onDecide={decideCard}
                             names={team.names}
@@ -2071,7 +2122,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             />
           )}
           {view !== 'connections' || chat?.connections === undefined ? undefined : (
-            <ConnectionsScreen face={chat} t={tc} />
+            <ConnectionsScreen key={connectionOpen ?? ''} face={chat} open={connectionOpen} t={tc} />
           )}
           {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
             <DomainsScreen face={chat} names={team.names} t={tc} />
