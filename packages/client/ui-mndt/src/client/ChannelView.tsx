@@ -28,7 +28,7 @@ import { isHostDown } from './hostDown.ts'
 import { renderBrief } from './markdown.tsx'
 import { authorName, mergeThread, personName, settledTurns } from './thread.ts'
 import { clock, euros, pageLanguage } from './format.ts'
-import { DaySeparator, WebCard, WebMessage, placeOf, publishedMissionOf } from './TeamFeed.tsx'
+import { DaySeparator, WebCard, WebMessage, leftOf, placeOf, publishedMissionOf, shownName } from './TeamFeed.tsx'
 
 export { euros } from './format.ts'
 
@@ -349,6 +349,11 @@ function MessageView(props: {
       {error === undefined ? undefined : <span role="alert" className="mndt-error">{error}</span>}
       {m.deletedAt !== undefined ? (
         <p className="mndt-message-text mndt-hint">{t('deleted')}</p>
+      ) : m.author.kind === 'system' && m.systemEvent !== undefined ? (
+        // An event of the host: a fixed sentence from its fields, never the message's text; an unknown one says nothing.
+        leftOf(m) === undefined ? undefined : (
+          <p className="mndt-message-text mndt-hint" data-testid="direct-left">{t('directLeft', { name: shownName(leftOf(m) ?? '', undefined) })}</p>
+        )
       ) : m.author.kind === 'agent' ? (
         // An agent writes Markdown (tables, lists, bold): read, never shown as raw markers.
         <div className="mndt-message-text mndt-message-markdown" data-testid="chat-markdown">{renderBrief(m.text)}</div>
@@ -565,6 +570,9 @@ export function ChannelThread(props: {
               onAgent={(handle) => { setSeed({ text: `@${handle} `, at: Date.now() }) }}
               t={t}
             />
+          ) : web && channel.kind === 'direct' ? (
+            // A direct has no agent to add: its agents are those every participant may use (the core's).
+            <p className="mw-feed-empty" data-testid="chat-empty">{t('directEmpty')}</p>
           ) : web && channel.kind !== 'solo' && !props.agents.some(a => channel.agents.includes(a.id) && a.retiredAt === undefined) ? (
             // A new channel no agent reads says so, with the gesture when the person may add one:
             // never a silent channel where a question waits for an answer that cannot come.
@@ -646,7 +654,10 @@ export function ChannelThread(props: {
           </div>
         )}
       </div>
-      <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} look={props.look} seed={latestSeed} />
+      {channel.kind === 'direct' && channel.members.length < 2 ? (
+        // Everyone else left: the conversation stays readable, nobody is left to write to.
+        <p className="mw-feed-empty" data-testid="direct-alone">{t('directAlone')}</p>
+      ) : <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} look={props.look} seed={latestSeed} />}
     </section>
   )
 }
@@ -911,7 +922,7 @@ function Composer(props: {
               </>
             ) : (
               <>
-                <b># {channel.title || channel.name}</b>{' '}
+                <b>{channel.kind === 'direct' ? t('directKind') : `# ${channel.title || channel.name}`}</b>{' '}
                 {here.length === 0
                   ? t(people === 1 ? 'visibleOneNoAgent' : 'visibleManyNoAgent', { n: people })
                   : `${t('visiblePeopleAgents', {
