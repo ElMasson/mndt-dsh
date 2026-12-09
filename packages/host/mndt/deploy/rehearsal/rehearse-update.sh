@@ -109,7 +109,9 @@ cleanup() {
 trap cleanup EXIT
 # Before the harness restarts the workbench itself, the web log of this start is kept
 # aside: the entrypoint keeps one previous log only (.1), and seed-team.sh may already
-# have used it (operator_log reads both).
+# have used it (operator_log reads both). Emptied first: a line of another run never
+# counts (the root is refused when not empty; this does not lean on it).
+: > "$root/operator-kept.log"
 keep_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG" 2>/dev/null' >> "$root/operator-kept.log" 2>/dev/null || true; }
 # Everything said goes to the screen and to output.log, which the total counts.
 : > "$root/output.log"
@@ -491,10 +493,11 @@ migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2
 migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
 if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ]; then echo "OK  memory-migrated  memory-migrate exited 0 ($migrate_said)"
 else echo "KO  memory-migrated  memory-migrate exit $migrate_code « ${migrate_said:-no schema line} »"; fi
-# The operator's lines go to the web log, which each start keeps once as .1. Two restarts
-# can come between the update's start and here (seed-team.sh, then the renderer's): the
-# log the harness kept before its own restart (keep_log) is read too, and a .2 if any.
-operator_log() { cat "$root/operator-kept.log" 2>/dev/null; docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.2" "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
+# The operator's lines go to the web log, which each start keeps once as .1 (the
+# entrypoint keeps no .2). Two restarts can come between the update's start and here
+# (seed-team.sh, then the renderer's): the log the harness kept before its own restart
+# (keep_log) is read too.
+operator_log() { cat "$root/operator-kept.log" 2>/dev/null; docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
 this_start_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
 copied=""
 for _ in $(seq 1 60); do
