@@ -153,6 +153,10 @@ function chatFace(served: Promise<Probe>): ChatFace {
   }
   return {
     channels: () => route(next => next.channels()),
+    // Directs (B5): forwarded, so the page can probe them; a face without them refuses, never succeeds.
+    openDirect: members => route(next => next.openDirect?.(members) ?? Promise.reject(new Error('openDirect is not served here'))),
+    directLimits: () => route(next => next.directLimits?.() ?? Promise.reject(new Error('directLimits is not served here'))),
+    leaveChannel: channelId => route(next => next.leaveChannel?.(channelId) ?? Promise.reject(new Error('leaveChannel is not served here'))),
     createChannel: input => route(next => next.createChannel(input)),
     messages: channelId => route(next => next.messages(channelId)),
     changes: (channelId, since) => route(next => next.changes(channelId, since)),
