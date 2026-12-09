@@ -155,6 +155,11 @@ function chatFace(served: Promise<Probe>): ChatFace {
     channels: () => route(next => next.channels()),
     createChannel: input => route(next => next.createChannel(input)),
     messages: channelId => route(next => next.messages(channelId)),
+    // The roles catalogue (B6): forwarded, so the page can probe it; a face without them refuses, never succeeds.
+    roles: () => route(next => next.roles?.() ?? Promise.reject(new Error('roles is not served here'))),
+    roleTemplates: () => route(next => next.roleTemplates?.() ?? Promise.reject(new Error('roleTemplates is not served here'))),
+    proposeRoleTemplate: templateId =>
+      route(next => next.proposeRoleTemplate?.(templateId) ?? Promise.reject(new Error('proposeRoleTemplate is not served here'))),
     changes: (channelId, since) => route(next => next.changes(channelId, since)),
     post: (channelId, text, replyTo) => route(next => next.post(channelId, text, replyTo)),
     remove: (channelId, messageId) => route(next => next.remove(channelId, messageId)),
