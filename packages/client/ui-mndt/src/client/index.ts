@@ -159,6 +159,11 @@ function chatFace(served: Promise<Probe>): ChatFace {
     post: (channelId, text, replyTo) => route(next => next.post(channelId, text, replyTo)),
     remove: (channelId, messageId) => route(next => next.remove(channelId, messageId)),
     cards: () => route(next => next.cards()),
+    // My connections (B1): forwarded, so the page can probe them; a face without them refuses, never succeeds.
+    connections: () => route(next => next.connections?.() ?? Promise.reject(new Error('connections is not served here'))),
+    connectKey: (connector, key) =>
+      route(next => next.connectKey?.(connector, key) ?? Promise.reject(new Error('connectKey is not served here'))),
+    disconnect: connector => route(next => next.disconnect?.(connector) ?? Promise.reject(new Error('disconnect is not served here'))),
     agents: () => route(next => next.agents()),
     addAgents: (channelId, agentIds) => route(next => next.addAgents(channelId, agentIds)),
   }
