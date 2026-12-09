@@ -63,7 +63,8 @@ touch "$root/.mndt-rehearsal"
 # screenshots and the logs.
 cleanup() {
   if [ "${KEEP:-0}" != 1 ]; then
-    docker rm -f $project-gateway $project-workbench $project-fakellm $project-signer >/dev/null 2>&1
+    docker rm -f $project-gateway $project-workbench $project-fakellm $project-signer \
+      $project-memory-db $project-memory-migrate $project-memory-backup >/dev/null 2>&1
     docker network rm ${project}_front ${project}_ingress ${project}_outside >/dev/null 2>&1
     machines_cleanup
   fi
@@ -83,10 +84,21 @@ cleanup() {
   grep -aE '^(OK|KO) ' "$root/output.log" 2>/dev/null \
     | grep -avE '^KO +(aborted|drive-exit|missing-checks|duplicate-check|unexpected-check) ' \
     | awk '{ print $2 }' > "$root/checks-seen.txt"
-  grep -v '^#' "$EXPECTED_CHECKS" | sort -u > "$root/checks-expected.txt"
+  # A line « a|b » expects exactly one of its checks (the starting point the old version
+  # gave: its brief shared or already private); it counts once, as the one seen.
+  : > "$root/checks-expected.txt"; : > "$root/checks-allowed.txt"
+  grep -v '^#' "$EXPECTED_CHECKS" | grep . | while IFS= read -r line; do
+    echo "$line" | tr '|' '\n' >> "$root/checks-allowed.txt"
+    case "$line" in
+      *'|'*) hit=$(echo "$line" | tr '|' '\n' | grep -xF -f - "$root/checks-seen.txt" | head -1)
+             echo "${hit:-$line}" >> "$root/checks-expected.txt" ;;
+      *) echo "$line" >> "$root/checks-expected.txt" ;;
+    esac
+  done
+  sort -u -o "$root/checks-expected.txt" "$root/checks-expected.txt"; sort -u -o "$root/checks-allowed.txt" "$root/checks-allowed.txt"
   expected=$(grep -c . "$root/checks-expected.txt") || expected=0
   missing=$(sort -u "$root/checks-seen.txt" | comm -23 "$root/checks-expected.txt" - | tr '\n' ' ')
-  unexpected=$(sort -u "$root/checks-seen.txt" | comm -13 "$root/checks-expected.txt" - | tr '\n' ' ')
+  unexpected=$(sort -u "$root/checks-seen.txt" | comm -13 "$root/checks-allowed.txt" - | tr '\n' ' ')
   if [ -n "$missing" ]; then echo "KO missing-checks ${missing% }"; total_ko=$((total_ko + 1)); fi
   for name in $(sort "$root/checks-seen.txt" | uniq -d); do echo "KO duplicate-check $name"; total_ko=$((total_ko + 1)); done
   if [ -n "$unexpected" ]; then echo "KO unexpected-check ${unexpected% }  printed, not declared in $(basename "$EXPECTED_CHECKS")"; total_ko=$((total_ko + 1)); fi
@@ -95,6 +107,10 @@ cleanup() {
   if [ "$total_ko" -gt 0 ] || [ "${verdict:-1}" != 0 ]; then exit 1; fi
 }
 trap cleanup EXIT
+# Before the harness restarts the workbench itself, the web log of this start is kept
+# aside: the entrypoint keeps one previous log only (.1), and seed-team.sh may already
+# have used it (operator_log reads both).
+keep_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG" 2>/dev/null' >> "$root/operator-kept.log" 2>/dev/null || true; }
 # Everything said goes to the screen and to output.log, which the total counts.
 : > "$root/output.log"
 exec 3>&1 4>&2
@@ -433,7 +449,7 @@ MNDT_HOME=$data RENDER_SCRIPT="$app/gateway/render-connectors.py" CONNECTOR_CATA
 patch_before=$(sha256sum < "$web_patch" 2>/dev/null)
 MNDT_HOME=$data python3 "$app/gateway/render-connectors.py"; rendered=$?; echo "installed renderer exit $rendered"
 # As install-connectors.sh: a restart only when the renderer changed the patch.
-if [ "$(sha256sum < "$web_patch" 2>/dev/null)" != "$patch_before" ]; then echo "the renderer changed the patch: restart"; docker restart $project-workbench >/dev/null; else echo "the renderer changed nothing"; fi
+if [ "$(sha256sum < "$web_patch" 2>/dev/null)" != "$patch_before" ]; then echo "the renderer changed the patch: restart"; keep_log; docker restart $project-workbench >/dev/null; else echo "the renderer changed nothing"; fi
 if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; fi
 
 # The proof that the plugin loaded (the tenth jump's lesson): dsh's log of this
@@ -475,8 +491,10 @@ migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2
 migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
 if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ]; then echo "OK  memory-migrated  memory-migrate exited 0 ($migrate_said)"
 else echo "KO  memory-migrated  memory-migrate exit $migrate_code « ${migrate_said:-no schema line} »"; fi
-# The operator's lines go to the web log, which each start keeps once as .1 (seed-team.sh may have restarted it).
-operator_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
+# The operator's lines go to the web log, which each start keeps once as .1. Two restarts
+# can come between the update's start and here (seed-team.sh, then the renderer's): the
+# log the harness kept before its own restart (keep_log) is read too, and a .2 if any.
+operator_log() { cat "$root/operator-kept.log" 2>/dev/null; docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.2" "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
 this_start_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
 copied=""
 for _ in $(seq 1 60); do
@@ -522,9 +540,13 @@ recopied=$(this_start_log | grep -c 'copied, once') || recopied=0
 if [ -n "$again" ] && [ "$recopied" = 0 ] && [ "$owner_again" = "$owner_count" ]; then echo "OK  memory-notes-once  after a restart: « $again »; the owner reads $owner_again note(s), as before"
 else echo "KO  memory-notes-once  after a restart: « ${again:-no line} », $recopied copy line(s); the owner reads ${owner_again:-?} note(s), $owner_count before"; fi
 # A dump made now (backup.sh --once, the rollback's) carries the copied notes, and a restore lists them.
+# The dump is the one --once says it wrote, never the newest on the disk: a --once that
+# failed would otherwise be read on the dump made at start (C on #201).
 dumped=$(docker exec $project-memory-backup sh /opt/memory/backup.sh --once 2>&1 | tr '\n' ';')
-last=$(docker exec $project-memory-backup sh -c 'ls -t /backups/mndt-*.dump 2>/dev/null | head -1' 2>/dev/null || true)
-in_dump=$( [ -n "$last" ] && docker exec $project-memory-backup sh -c "pg_restore --data-only --table=note -f - '$last' | grep -c 'Repetition: '" 2>/dev/null || echo 0)
+last=$(echo "$dumped" | grep -o 'mndt-[0-9TZ:-]*\.dump written' | tail -1 | sed 's/ written$//')
+[ -n "$last" ] && last=/backups/$last
+in_dump=$( [ -n "$last" ] && docker exec $project-memory-backup sh -c "pg_restore --data-only --table=note -f - '$last' | grep -c 'Repetition: ' || true" 2>/dev/null)
+in_dump=${in_dump:-0}
 if [ -n "$last" ] && [ "${in_dump:-0}" -ge 5 ]; then echo "OK  memory-dump-notes  ${last##*/}: $in_dump note(s) of the old version in the dump"
 else echo "KO  memory-dump-notes  « ${last:-no dump} », $in_dump note(s) of the old version; --once « $dumped »"; fi
 

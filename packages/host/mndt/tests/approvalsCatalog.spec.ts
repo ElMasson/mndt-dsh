@@ -108,6 +108,8 @@ describe('a listing the API did not answer is followed up', () => {
   /** The server, as the tests below drive it. */
   interface Started {
     readonly lines: string[]
+    /** What it wrote to stderr, line by line. */
+    readonly warnings: string[]
     readonly next: (match: (line: string) => boolean) => Promise<string>
     readonly send: (message: object) => void
   }
@@ -118,9 +120,11 @@ describe('a listing the API did not answer is followed up', () => {
    */
   function start(port: number, follow: Record<string, string> = {}): Started {
     const env = { ...process.env, MNDT_API: `http://127.0.0.1:${port}`, MNDT_ACTOR: 'duke@datanalysis.re', MNDT_APPROVALS_FOLLOW_FAST_MS: '200', ...follow }
-    const child = spawn(process.execPath, [APPROVALS], { stdio: ['pipe', 'pipe', 'ignore'], env })
+    const child = spawn(process.execPath, [APPROVALS], { stdio: ['pipe', 'pipe', 'pipe'], env })
     children.push(child)
     const lines: string[] = []
+    const warnings: string[] = []
+    createInterface({ input: child.stderr }).on('line', (line) => { warnings.push(line) })
     const waiting: { match: (line: string) => boolean; resolve: (line: string) => void }[] = []
     createInterface({ input: child.stdout }).on('line', (line) => {
       lines.push(line)
@@ -128,6 +132,7 @@ describe('a listing the API did not answer is followed up', () => {
     })
     return {
       lines,
+      warnings,
       next: match => new Promise((resolve) => {
         const seen = lines.find(match)
         if (seen !== undefined) resolve(seen); else waiting.push({ match, resolve })
@@ -195,5 +200,28 @@ describe('a listing the API did not answer is followed up', () => {
     expect(server.lines.some(line => line.includes('list_changed'))).toBe(false)
     await memoryApi(port)
     expect(JSON.parse(await server.next(line => line.includes('list_changed')))).toEqual({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+  })
+
+  it('an API that never answers: one line in the logs after the first minute, never one per try (C on #197)', async () => {
+    const port = await freePort()
+    const server = start(port, { MNDT_APPROVALS_FOLLOW_FAST_FOR_MS: '300', MNDT_APPROVALS_FOLLOW_SLOW_MS: '200' })
+    server.send({ id: 1, method: 'tools/list', params: {} })
+    await server.next(line => line.includes('"id":1'))
+    await new Promise((resolve) => { setTimeout(resolve, 250) })
+    expect(server.warnings.filter(line => line.includes('never answered'))).toEqual([])
+    await new Promise((resolve) => { setTimeout(resolve, 1500) })
+    const said = server.warnings.filter(line => line.includes('never answered'))
+    expect(said).toHaveLength(1)
+    expect(said[0]).toContain('/connectors in the first minute')
+  })
+
+  it('an API that answers within the first minute: no line in the logs', async () => {
+    const port = await freePort()
+    const server = start(port, { MNDT_APPROVALS_FOLLOW_FAST_FOR_MS: '2000' })
+    server.send({ id: 1, method: 'tools/list', params: {} })
+    await server.next(line => line.includes('"id":1'))
+    await memoryApi(port)
+    await server.next(line => line.includes('list_changed'))
+    expect(server.warnings.filter(line => line.includes('never answered'))).toEqual([])
   })
 })
