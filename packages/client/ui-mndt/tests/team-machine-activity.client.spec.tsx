@@ -104,7 +104,7 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
       const chat = createMockChat({ you: actor, agents: [], channels: [channel], messages: [asking] }, () => Date.parse(at))
       render((
         <ChannelThread
-          chat={chat} channel={channel} agents={[]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" you={you}
+          chat={chat} channel={channel} agents={[]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} you={you}
         />
       ))
       expect((await screen.findByTestId('machine-activity')).tagName).toBe(you === actor ? 'DETAILS' : 'P')

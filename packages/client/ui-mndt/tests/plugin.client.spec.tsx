@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { Context } from '@deepseek-ai/cordis'
+import { CSS } from '../src/client/styles.ts'
+import { TEAM_CSS } from '../src/client/teamStyles.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, inject } from '../src/client/index.ts'
 import type { MndtFace } from '../src/client/face.ts'
@@ -25,11 +27,13 @@ interface Bench {
 /**
  * @param mounted - the Remote face, when the bench has one.
  * @param layout - the layout service: what it selects, and the page already open.
+ * @param services - other services the plugin reads through `ctx.get` (the workspace's, for a trace).
  * @returns a client context that records what the plugin registers.
  */
 function bench(
   mounted?: Record<string, (...args: never[]) => unknown>,
   layout: { selectPanel?: (id: string | null) => void; active?: string | null } = {},
+  services: Readonly<Record<string, unknown>> = {},
 ): Bench {
   const ctx = new Context()
   // The layout service the plugin injects: where the page opens at arrival. Selecting a panel
@@ -54,7 +58,7 @@ function bench(
   })
   const registrations: Registration[] = []
   const disposers: (() => void)[] = []
-  Object.defineProperty(ctx, 'get', { value: (name: string) => (name === 'remote.mndt' ? mounted : undefined) })
+  Object.defineProperty(ctx, 'get', { value: (name: string) => (name === 'remote.mndt' ? mounted : services[name]) })
   Object.defineProperty(ctx, 'effect', {
     value: (run: () => unknown) => {
       const dispose = run()
@@ -94,6 +98,10 @@ describe('client plugin wiring', () => {
     expect(b.registrations.map(entry => entry.component)).toBeTruthy()
     expect((b.registrations[1]?.options.label as () => string)()).toBe('title')
     expect(document.querySelector('#mndt-workbench-styles')).toBeTruthy()
+    // The advanced page draws the team's thread: its rules come with the page's own.
+    const sheet = document.querySelector('#mndt-workbench-styles')?.textContent ?? ''
+    expect(sheet.endsWith(TEAM_CSS)).toBe(true)
+    expect(sheet.startsWith(CSS)).toBe(true)
     for (const dispose of b.disposers) dispose()
     expect(document.querySelector('#mndt-workbench-styles')).toBeNull()
   })
@@ -317,5 +325,22 @@ describe('client plugin wiring', () => {
     const b = bench()
     apply(b.ctx)
     await expect(faceOf(b).state()).rejects.toThrow(/neither the product API/)
+  })
+})
+
+describe('a turn\'s trace in the advanced page (C on #198)', () => {
+  it('opens its session through the workspace service; without it, no opener (the id is shown)', () => {
+    const opened: string[] = []
+    const withWorkspace = bench(undefined, {}, { uiWorkspace: { openSession: (id: string) => { opened.push(id) } } })
+    apply(withWorkspace.ctx)
+    const injected = (withWorkspace.registrations[0]?.options.inject as () => { openTrace?: (id: string) => void })()
+    expect(typeof injected.openTrace).toBe('function')
+    injected.openTrace?.('ses_turn_1')
+    expect(opened).toEqual(['ses_turn_1'])
+    for (const dispose of withWorkspace.disposers) dispose()
+    const without = bench()
+    apply(without.ctx)
+    expect((without.registrations[0]?.options.inject as () => { openTrace?: unknown })().openTrace).toBeUndefined()
+    for (const dispose of without.disposers) dispose()
   })
 })

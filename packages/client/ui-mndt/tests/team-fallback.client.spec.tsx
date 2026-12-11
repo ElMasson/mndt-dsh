@@ -74,14 +74,11 @@ describe('a route that did not answer (#182)', () => {
     ].map((over, i) => ({
       id: `msg_${i}`, channelId: 'chn_1', text: 'x', mentions: [], createdAt: at, updatedAt: at, ...over,
     }) as unknown as ChatMessage)
-    for (const look of [undefined, 'mndt-web'] as const) {
-      cleanup()
-      const chat = createMockChat({ you: 'a@x.re', agents: [], channels: [channel], messages: rows }, () => Date.parse(at))
-      render((
-        <ChannelThread chat={chat} channel={channel} agents={[]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look={look} />
-      ))
-      expect((await screen.findByTestId('turn-fallback')).textContent).toBe('La route qwen ne répondait pas : joué sur son repli.')
-      expect(screen.getByTestId('mission-fallback').textContent).toBe('La route glm ne répondait pas : joué sur son repli.')
-    }
+    const chat = createMockChat({ you: 'a@x.re', agents: [], channels: [channel], messages: rows }, () => Date.parse(at))
+    render((
+      <ChannelThread chat={chat} channel={channel} agents={[]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />
+    ))
+    expect((await screen.findByTestId('turn-fallback')).textContent).toBe('La route qwen ne répondait pas : joué sur son repli.')
+    expect(screen.getByTestId('mission-fallback').textContent).toBe('La route glm ne répondait pas : joué sur son repli.')
   })
 })

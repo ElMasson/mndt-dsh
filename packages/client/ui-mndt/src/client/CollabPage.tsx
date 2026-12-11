@@ -60,7 +60,7 @@ export interface CollabPageProps {
   readonly chat?: ChatFace | undefined
   /** The channels' copy (namespace `mndt.chat`). */
   readonly tc?: ChatTranslate | undefined
-  /** Open a turn's DSH session, where this workstation can show it. */
+  /** Open a turn's DSH session, where this workstation can show it (the advanced page). */
   readonly openTrace?: ((sessionId: string) => void) | undefined
   /**
    * Draw the page in the team screen's frame, as mndt-web does (top bar, one navigation): the
@@ -194,7 +194,25 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [channelId, setChannelId] = useState('team')
   // The team frame starts on its own place (the lane, once read), never on the old feed: otherwise the
   // owner's first landing would be taken for a request of the old feed and moved to Tâches planifiées.
-  const [view, setView] = useState<View>(team === undefined ? 'channel' : 'chat')
+  // The thread first, in both pages; the advanced page shows its missions' channel only when the
+  // workstation serves no team channel to read (no chat face, none served, or the read refused).
+  const [view, setView] = useState<View>(team === undefined && chat === undefined ? 'channel' : 'chat')
+  // Whether the missions' channel on screen is the page's own fallback (no team channel readable),
+  // so a read that succeeds later brings the person back to the thread; any move of theirs since
+  // (another view, another channel) makes it their choice, and a later read leaves it alone.
+  const fallback = useRef<'none' | 'set' | 'shown'>('none')
+  const fallBack = (): void => {
+    setView((held) => {
+      if (held !== 'chat') return held
+      fallback.current = 'set'
+      return 'channel'
+    })
+  }
+  useEffect(() => {
+    // The render that shows the fallback marks it shown; the next move (view or channel) is the person's.
+    if (fallback.current === 'set') fallback.current = 'shown'
+    else if (fallback.current === 'shown') fallback.current = 'none'
+  }, [view, channelId])
   // On a narrow screen the channel's context opens over the page (the team frame only).
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
@@ -326,10 +344,16 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         // neither, on the arrival screen that says so (never on a page of the advanced mode).
         const first = channels.find(c => c.kind === 'solo') ?? channels[0]
         if (first !== undefined) setChatId(held => held ?? first.id)
-        if (first !== undefined || team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
+        if (team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
+        else if (first === undefined) fallBack()
+        else if (fallback.current !== 'none') {
+          fallback.current = 'none'
+          setView(held => (held === 'channel' ? 'chat' : held))
+        }
       }
     } catch (failure) {
       setChatError(reasonOf(failure, tc))
+      if (!arrived.current && team === undefined) fallBack()
     }
   }, [chat, tc, loadCards, loadMounted, loadOffered])
 
@@ -1351,6 +1375,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             </section>
           )
         }
+        if (chat !== undefined && team === undefined && chatChannels === undefined && chatError === undefined) {
+          // Before the first read of the team channels: said, never an empty page.
+          return (
+            <section className="mndt-main mndt-chat" style={{ display: view === 'chat' ? undefined : 'none' }} data-testid="advanced-loading">
+              <p className="mndt-hint">{tc('loading')}</p>
+            </section>
+          )
+        }
         if (chat === undefined || current === undefined) return undefined
         if (team !== undefined) {
           // As mndt-web draws a channel: a large title and its kind, the feed with its composer, and
@@ -1375,7 +1407,6 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   cardsError={cardsError}
                   canDecide={state.canAdmin === true}
                   onDecide={decideCard}
-                  openTrace={openTrace}
                   you={state.you}
                   onSettled={settled}
                   t={tc}
@@ -1399,7 +1430,6 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                       },
                     } : {}),
                   }}
-                  look="mndt-web"
                 />
               </section>
               <aside className="mw-aside" data-open={contextOpen ? 'true' : undefined} aria-label={tc('channelContext')}>
@@ -1444,19 +1474,24 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 </div>
                 <div className="mndt-channel-head-side">{mobileSwitcher}</div>
               </header>
-              <ChannelThread
-                chat={chat}
-                channel={current}
-                agents={chatAgents}
-                cards={chatCards ?? state.approvals}
-                cardsError={cardsError}
-                canDecide={state.canAdmin === true}
-                onDecide={decideCard}
-                openTrace={openTrace}
-                you={state.you}
-                onSettled={settled}
-                t={tc}
-              />
+              {/* The same thread as the team's page: its look, scoped by mw-app, carried by the same component. */}
+              <div className="mw-app mw-embedded" data-testid="advanced-thread">
+                <ChannelThread
+                  chat={chat}
+                  channel={current}
+                  agents={chatAgents}
+                  cards={chatCards ?? state.approvals}
+                  cardsError={cardsError}
+                  canDecide={state.canAdmin === true}
+                  onDecide={decideCard}
+                  you={state.you}
+                  onSettled={settled}
+                  isOwner={state.role === 'owner'}
+                  canAnswer={state.canWrite}
+                  trace={{ open: openTrace }}
+                  t={tc}
+                />
+              </div>
             </section>
             <aside className="mndt-context" aria-label={t('ui.contexte')} style={{ display: view === 'chat' ? undefined : 'none' }}>
               <ChannelAgents channel={current} agents={chatAgents} onAdd={addChatAgent} t={tc} />

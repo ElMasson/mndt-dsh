@@ -22,6 +22,7 @@ import type { ChatFace } from './chat.ts'
 import { CHAT_NS, chatEn, chatFr, chatZh } from './chatLocales.ts'
 import type { ChatKey } from './chatLocales.ts'
 import { CSS } from './styles.ts'
+import { TEAM_CSS } from './teamStyles.ts'
 import { en, fr, zh } from './locales.ts'
 import type { MndtKey } from './locales.ts'
 
@@ -243,6 +244,24 @@ function rememberView(view: 'team' | 'conversation'): void {
   }
 }
 
+/** What this page reads of the workspace service: opening a session, as the shell does. */
+interface SessionOpener {
+  readonly openSession: (target: string) => void
+}
+
+/**
+ * How a turn's trace opens: the session in the shell's conversation view, where this workstation
+ * has the workspace service (read through `ctx.get`, never declared in `inject`, so the page
+ * never waits for it); else nothing, and the page shows the session's id to look up.
+ * @param ctx - client root context.
+ * @returns the opener, or undefined.
+ */
+export function traceOpener(ctx: ClientContext): ((sessionId: string) => void) | undefined {
+  const workspace = ctx.get('uiWorkspace') as Partial<SessionOpener> | undefined
+  if (typeof workspace?.openSession !== 'function') return undefined
+  return (sessionId) => { workspace.openSession?.(sessionId) }
+}
+
 /**
  * Install the page.
  * @param ctx - client root context.
@@ -260,7 +279,8 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.id = 'mndt-workbench-styles'
-    style.textContent = CSS
+    // The thread is the team's in both pages: its rules, all scoped under .mw-app, come too.
+    style.textContent = CSS + TEAM_CSS
     document.head.append(style)
     return () => { style.remove() }
   }, 'ui-mndt: styles')
@@ -273,7 +293,7 @@ export function apply(ctx: ClientContext): void {
       name: 'main',
       key: PAGE,
       locale: NS,
-      inject: () => ({ api: face(ctx, served), t: ctx.locale.bind(NS), chat, tc: ctx.locale.bind(CHAT_NS) }),
+      inject: () => ({ api: face(ctx, served), t: ctx.locale.bind(NS), chat, tc: ctx.locale.bind(CHAT_NS), openTrace: traceOpener(ctx) }),
     }, CollabPage)
     let live = true
     let decided = false
