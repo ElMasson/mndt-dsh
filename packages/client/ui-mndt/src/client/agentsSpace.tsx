@@ -290,7 +290,6 @@ export function AgentsSpaceScreen(props: {
             />
           ),
         }}
-        look="mndt-web"
         t={t}
       />
     </section>

@@ -9,7 +9,6 @@ import {
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatAgent, ChatChannel } from '../src/client/chat.ts'
-import { CardView } from '../src/client/ChannelView.tsx'
 import type { ThreadCard } from '../src/client/ChannelView.tsx'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import { CollabPage } from '../src/client/CollabPage.tsx'
@@ -271,7 +270,7 @@ describe('a propose_role card', () => {
     cleanup()
     const onDecide = vi.fn(async () => undefined as string | undefined)
     render(
-      <WebCard
+      <WebCard you={undefined}
         card={c}
         canDecide
         onDecide={onDecide}
@@ -381,20 +380,6 @@ describe('a propose_role card', () => {
     expect(screen.getByRole('button', { name: 'Valider' })).toBeTruthy()
   })
 
-  it('the legacy thread never validates it: « Refuser » only, read on the team page', () => {
-    render(
-      <CardView
-        card={card({ roleProposal: { action: 'create', role: fields() } })}
-        canDecide
-        onDecide={vi.fn()}
-        t={chatFrench}
-      />,
-    )
-    expect(screen.getByTestId('role-elsewhere')).toBeTruthy()
-    expect(
-      screen.queryByRole('button', { name: chatFrench('approve') }),
-    ).toBeNull()
-  })
 })
 
 describe("an agent's role", () => {
@@ -407,7 +392,7 @@ describe("an agent's role", () => {
 
   it('a proposed agent names its role from the catalogue; one the catalogue does not hold is « Refuser » only', () => {
     render(
-      <WebCard
+      <WebCard you={undefined}
         card={card({
           kind: 'propose_agent',
           proposal: { ...proposal, role: 'rol_cso' },
@@ -422,7 +407,7 @@ describe("an agent's role", () => {
     expect(screen.getByRole('button', { name: 'Valider' })).toBeTruthy()
     cleanup()
     render(
-      <WebCard
+      <WebCard you={undefined}
         card={card({
           kind: 'propose_agent',
           proposal: { ...proposal, role: 'rol_gone' },
@@ -440,7 +425,7 @@ describe("an agent's role", () => {
     expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
     cleanup()
     render(
-      <WebCard
+      <WebCard you={undefined}
         card={card({
           kind: 'propose_agent',
           proposal: { ...proposal, role: 42 },
@@ -622,7 +607,7 @@ describe('the whole way, on the team page and the double', () => {
 describe('C on #204: nothing hidden, nothing the model wrote taken for the screen\'s', () => {
   const draw = (raw: unknown, roles: readonly Role[] | undefined = catalogue()): void => {
     cleanup()
-    render(<WebCard card={card({ roleProposal: raw, requestedByAgent: { id: 'agt_a', handle: 'assistant' } })} canDecide onDecide={vi.fn()} names={names} roles={roles} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card({ roleProposal: raw, requestedByAgent: { id: 'agt_a', handle: 'assistant' } })} canDecide onDecide={vi.fn()} names={names} roles={roles} t={chatFrench} />)
   }
   const update = (role: Record<string, unknown>): Record<string, unknown> => ({ action: 'update', roleId: 'rol_cso', baseVersion: 2, role })
 

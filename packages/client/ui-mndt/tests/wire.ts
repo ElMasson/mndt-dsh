@@ -177,9 +177,13 @@ export function pluginFaces(): {
     },
   })
   Object.defineProperty(ctx, 'get', { value: () => undefined })
+  // The plugin's effects (its stylesheets among them) are undone once the faces are read: jsdom
+  // does not evaluate media queries, so the team sheet's narrow rules would hide the rail.
+  const disposers: (() => void)[] = []
   Object.defineProperty(ctx, 'effect', {
     value: (run: () => unknown) => {
-      run()
+      const dispose = run()
+      if (typeof dispose === 'function') disposers.push(dispose as () => void)
       return () => undefined
     },
   })
@@ -206,5 +210,6 @@ export function pluginFaces(): {
   apply(ctx)
   const injected = registrations[0]?.inject?.()
   if (injected === undefined) throw new Error('the plugin registered no page')
+  for (const dispose of disposers) dispose()
   return { api: injected.api, chat: injected.chat }
 }

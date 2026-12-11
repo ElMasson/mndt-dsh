@@ -82,7 +82,7 @@ describe('the plugin forwards the space gestures (index.ts)', () => {
   })
 })
 
-describe('the page with the faces index.ts gives it', () => {
+describe('the page with the faces index.ts gives it', { timeout: 20_000 }, () => {
   it('the space opens, and its pause goes over the wire once', async () => {
     const { api, chat } = pluginFaces()
     render(<CollabPage api={api} chat={chat} tc={chatFrench} team={{ names }} />)

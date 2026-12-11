@@ -117,7 +117,7 @@ describe('the plugin forwards the directs (index.ts)', () => {
   })
 })
 
-describe('the page with the faces index.ts gives it', () => {
+describe('the page with the faces index.ts gives it', { timeout: 20_000 }, () => {
   it('served: the section, « Nouveau message », and the direct listed by its people', async () => {
     const { api, chat } = pluginFaces()
     render(

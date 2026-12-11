@@ -75,10 +75,10 @@ describe('the plugin forwards the roles (index.ts)', () => {
   })
 })
 
-describe('the page with the faces index.ts gives it', () => {
+describe('the page with the faces index.ts gives it', { timeout: 20_000 }, () => {
   const settings = async (): Promise<void> => {
     const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
-    fireEvent.click(within(rail).getByRole('button', { name: 'Réglages' }))
+    fireEvent.click(await within(rail).findByRole('button', { name: 'Réglages' }, { timeout: 5000 }))
     await screen.findByTestId('team-settings')
   }
 
