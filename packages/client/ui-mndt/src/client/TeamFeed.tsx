@@ -12,7 +12,7 @@ import type { MemoryNote } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
-import { Fragment, useState } from 'react'
+import { Fragment, useContext, useState } from 'react'
 import type { ReactNode } from 'react'
 import { cardStateOf } from './chat.ts'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
@@ -30,18 +30,15 @@ import { Icon } from './Icons.tsx'
 import { renderBrief } from './markdown.tsx'
 import { endWordOf, turnEndWords } from './turnReason.ts'
 import { ScheduleSheet, scheduleProposalOf } from './schedule.tsx'
+import { shownName } from './names.ts'
+import { ConnectionsContext, MissingConnection, connectableHere, connectionCardIsYours, connectionLabel, disconnectableHere } from './connections.tsx'
+
+// Re-exported for the screens that already read it here; it lives in names.ts (no import cycle).
+export { shownName }
 
 /** How long the same author's next message joins the previous one without its own header. */
 const GROUP_MS = 5 * 60 * 1000
 
-/** @param email - an address. @param names - the team's names. @returns the name, else the part before @. */
-export function shownName(email: string, names: Readonly<Record<string, string>> | undefined): string {
-  // Only the team's own entries: an address such as « constructor@… » never reads a prototype member.
-  const key = email.toLowerCase()
-  if (names !== undefined && Object.hasOwn(names, key)) return names[key] ?? email
-  const at = email.indexOf('@')
-  return at > 0 ? email.slice(0, at) : email
-}
 
 /** @param m - a message. @returns who wrote it, as a stable key (to group messages). */
 function authorKey(m: ChatMessage): string {
@@ -201,7 +198,9 @@ function StatusBadge(props: { readonly state: unknown; readonly t: ChatTranslate
  * A card a turn asked for. Pending, it is decided by its buttons: approve, or refuse with a reason,
  * which the core requires too (a refusal without one is refused). Decided, it says who and when.
  */
-export function WebCard(props: {
+export interface WebCardProps {
+  /** The reader's address (undefined while unknown): a proposed connection is acted on by its requester alone. */
+  readonly you: string | undefined
   readonly card: ThreadCard
   readonly canDecide: boolean
   readonly onDecide: (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions) => Promise<string | undefined>
@@ -219,7 +218,112 @@ export function WebCard(props: {
   /** The space's agents, to name the one a proposed task would run on. */
   readonly agents?: ReadonlyMap<string, ChatAgent> | undefined
   readonly t: ChatTranslate
-}): ReactNode {
+}
+
+/**
+ * A card a turn asked for: a proposed connection has its own gestures (the person's account, never
+ * a decision of the space); every other card is decided by its buttons.
+ */
+export function WebCard(props: WebCardProps): ReactNode {
+  return props.card.kind === 'propose_connection' ? <ConnectionCard {...props} /> : <DecisionCard {...props} />
+}
+
+/**
+ * A proposed connection (B2): its requester alone acts on it. « Connecter » leads to Réglages →
+ * Mes connecteurs, the key field open (a key is never typed in the thread); « Déconnecter » is
+ * confirmed on the card; « Pas maintenant » sets it aside, without a reason to give. The core marks
+ * it done once it sees the connection change: the card never says done on a click.
+ */
+function ConnectionCard(props: WebCardProps): ReactNode {
+  const { card, t } = props
+  const reach = useContext(ConnectionsContext)
+  const state = cardStateOf(card.state)
+  const proposal = connectionProposalOf(card)
+  const label = proposal === undefined ? undefined : connectionLabel(reach, proposal.connector)
+  const yours = connectionCardIsYours(card, props.you)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const handle = agentHandleOf(card)
+  const askedBy = handle === undefined
+    ? t('webAskedBy', { name: shownName(card.requestedBy, props.names) })
+    : t('webAskedByAgent', { agent: `@${handle}`, name: shownName(card.requestedBy, props.names) })
+  const act = async (gesture: () => Promise<string | undefined>): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setError(await gesture())
+    setBusy(false)
+  }
+  const connectable = proposal?.action === 'connect' ? connectableHere(reach, proposal.connector) : undefined
+  const disconnectable = proposal?.action === 'disconnect' ? disconnectableHere(reach, proposal.connector) : undefined
+  return (
+    <article className="mw-card-box" data-testid="chat-card" data-state={state} data-kind="propose_connection">
+      <div className="mw-card-head">
+        <p className="mw-card-title">
+          {proposal === undefined || label === undefined ? t('proposeConnectionTitle')
+            : t(proposal.action === 'connect' ? 'proposeConnectTitle' : 'proposeDisconnectTitle', { label })}
+        </p>
+        <StatusBadge state={card.state} t={t} />
+      </div>
+      <p className="mw-card-meta">{askedBy} · {when(card.requestedAt)}</p>
+      {proposal === undefined ? <p className="mw-decide-error" data-testid="connection-unreadable">{t('proposeConnectionUnreadable')}</p> : undefined}
+      {state === 'approved' || state === 'rejected' ? (
+        <p className="mw-decided" data-testid="chat-card-decision">
+          {t(state === 'approved' ? 'proposeConnectionDone' : 'proposeConnectionDeclined', { date: when(card.decidedAt ?? '') })}
+        </p>
+      ) : state !== 'pending' ? (
+        <p className="mw-cannot" data-testid="card-state-unknown">{t('cardStateUnknown')}</p>
+      ) : !yours || reach === undefined ? (
+        <p className="mw-cannot" data-testid="card-raised">{t('webCannotDecide')}</p>
+      ) : (
+        <div className="mw-decide">
+          {proposal?.action === 'connect' ? (
+            <p className="mw-ctx-muted">{connectable === undefined ? t('proposeConnectNotHere') : t('proposeConnectionHint')}</p>
+          ) : undefined}
+          {proposal?.action === 'disconnect' && disconnectable === undefined ? <p className="mw-ctx-muted">{t('proposeConnectNotHere')}</p> : undefined}
+          {confirming && proposal !== undefined && label !== undefined ? (
+            <div className="mw-decide-buttons" data-testid="connection-card-leave">
+              <p className="mw-ctx-small">{t('myConnConfirmDisconnect', { label })}</p>
+              <button type="button" className="mw-primary" disabled={busy || reach.disconnect === undefined} onClick={() => { const leave = reach.disconnect; if (leave !== undefined) void act(() => leave(proposal.connector)).then(() => { setConfirming(false) }) }}>
+                {t('myConnDisconnect')}
+              </button>
+              <button type="button" className="mw-secondary" disabled={busy} onClick={() => { setConfirming(false) }}>{t('cancel')}</button>
+            </div>
+          ) : (
+            <div className="mw-decide-buttons">
+              {connectable === undefined || proposal === undefined ? undefined : (
+                <button type="button" className="mw-primary" disabled={busy} onClick={() => { reach.open(proposal.connector) }}>{t('myConnConnect')}</button>
+              )}
+              {disconnectable === undefined ? undefined : (
+                <button type="button" className="mw-primary" disabled={busy} onClick={() => { setConfirming(true) }}>{t('myConnDisconnect')}</button>
+              )}
+              <button type="button" className="mw-secondary" disabled={busy} onClick={() => { void act(() => props.onDecide(card.id, 'rejected')) }}>
+                {t('proposeConnectionNotNow')}
+              </button>
+            </div>
+          )}
+          {error === undefined ? undefined : <p role="alert" className="mw-decide-error">{error}</p>}
+        </div>
+      )}
+    </article>
+  )
+}
+
+/**
+ * What a propose_connection card proposes, read field by field.
+ * @param card - a card. @returns the connector and the action, or undefined when unreadable.
+ */
+export function connectionProposalOf(card: ThreadCard): { readonly connector: string; readonly action: 'connect' | 'disconnect' } | undefined {
+  if (card.kind !== 'propose_connection') return undefined
+  const raw: unknown = card.connectionProposal
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const { connector, action } = raw as { readonly connector?: unknown; readonly action?: unknown }
+  if (typeof connector !== 'string' || connector.trim() === '') return undefined
+  return action === 'connect' || action === 'disconnect' ? { connector: connector.trim(), action } : undefined
+}
+
+/** Any card but a proposed connection: decided by its buttons. */
+function DecisionCard(props: WebCardProps): ReactNode {
   const { card, t } = props
   const state = cardStateOf(card.state)
   const proposal = card.kind === 'propose_agent' ? proposalOf(card.proposal) : undefined
@@ -636,6 +740,7 @@ export function WebMessage(props: {
           <Fragment key={turn.id}>
             <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} trace={props.trace} t={t} />
             <ToolsUnavailable turn={turn} t={t} />
+            <MissingConnection turn={turn} you={props.you} names={props.names} t={t} />
             {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="turn-fallback">{fallbackWords(turn.fallbackFrom, t)}</p>
             )}
@@ -680,6 +785,7 @@ export function WebMessage(props: {
         <WebCard
           key={card.id}
           card={card}
+          you={props.you}
           canDecide={card.canDecide ?? props.canDecide}
           onDecide={props.onDecide}
           names={props.names}

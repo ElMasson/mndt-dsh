@@ -157,7 +157,7 @@ describe('the feed, as mndt-web draws it', () => {
 describe('a card in the feed', () => {
   it('waits for a decision: « Valider » approves it', async () => {
     const onDecide = vi.fn(async () => undefined)
-    render(<WebCard card={card()} canDecide onDecide={onDecide} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide onDecide={onDecide} t={chatFrench} />)
     expect(screen.getByText('En attente de décision')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Valider' }))
     await waitFor(() => { expect(onDecide).toHaveBeenCalledWith('apr_1', 'approved', undefined) })
@@ -165,7 +165,7 @@ describe('a card in the feed', () => {
 
   it('a refusal needs its reason, as the core does: asked first, then sent with it', async () => {
     const onDecide = vi.fn(async () => undefined)
-    render(<WebCard card={card()} canDecide onDecide={onDecide} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide onDecide={onDecide} t={chatFrench} />)
     fireEvent.click(screen.getByRole('button', { name: 'Refuser' }))
     expect(screen.getByRole('alert').textContent).toBe('Indiquez un motif de refus.')
     expect(onDecide).not.toHaveBeenCalled()
@@ -175,7 +175,7 @@ describe('a card in the feed', () => {
   })
 
   it('shows the core\'s refusal when the decision is refused', async () => {
-    render(<WebCard card={card()} canDecide onDecide={async () => 'déjà décidée'} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide onDecide={async () => 'déjà décidée'} t={chatFrench} />)
     fireEvent.click(screen.getByRole('button', { name: 'Valider' }))
     expect((await screen.findByRole('alert')).textContent).toBe('déjà décidée')
   })
@@ -184,6 +184,7 @@ describe('a card in the feed', () => {
     const names = { [you]: 'Stéphane Masson' }
     const { rerender } = render((
       <WebCard
+        you={undefined}
         card={card({ state: 'approved', decidedBy: you, decidedAt: '2026-11-14T09:05:00.000Z' })}
         canDecide
         onDecide={vi.fn()}
@@ -195,6 +196,7 @@ describe('a card in the feed', () => {
     expect(screen.queryByRole('button')).toBeNull()
     rerender((
       <WebCard
+        you={undefined}
         card={card({ state: 'rejected', decidedBy: you, decidedAt: '2026-11-14T09:05:00.000Z', reason: 'pas avant la revue' })}
         canDecide
         onDecide={vi.fn()}
@@ -208,7 +210,7 @@ describe('a card in the feed', () => {
 
   it('a card a turn asked for says the agent, for the person accountable', () => {
     const asked = card({ requestedBy: 'duke@datanalysis.re', requestedByAgent: { id: 'agt_3', handle: 'qwen' } })
-    render(<WebCard card={asked} canDecide={false} onDecide={vi.fn()} names={{ 'duke@datanalysis.re': 'Duke' }} t={chatFrench} />)
+    render(<WebCard you={undefined} card={asked} canDecide={false} onDecide={vi.fn()} names={{ 'duke@datanalysis.re': 'Duke' }} t={chatFrench} />)
     expect(screen.getByText(/^Demandée par @qwen, pour Duke · /u)).toBeTruthy()
   })
 
@@ -217,7 +219,7 @@ describe('a card in the feed', () => {
       const odd = card({ requestedBy: 'duke@datanalysis.re', requestedByAgent: requestedByAgent as never })
       expect(agentHandleOf(odd)).toBeUndefined()
       const names = { 'duke@datanalysis.re': 'Duke' }
-      const { unmount } = render(<WebCard card={odd} canDecide={false} onDecide={vi.fn()} names={names} t={chatFrench} />)
+      const { unmount } = render(<WebCard you={undefined} card={odd} canDecide={false} onDecide={vi.fn()} names={names} t={chatFrench} />)
       expect(screen.getByText(/^Demandée par Duke · /u)).toBeTruthy()
       expect(document.body.textContent).not.toMatch(/@undefined|@\[object|par @,/u)
       unmount()
@@ -225,7 +227,7 @@ describe('a card in the feed', () => {
   })
 
   it('someone who may not decide is told so', () => {
-    render(<WebCard card={card()} canDecide={false} onDecide={vi.fn()} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide={false} onDecide={vi.fn()} t={chatFrench} />)
     expect(screen.getByText('Vous ne pouvez pas décider de cette approbation.')).toBeTruthy()
     expect(screen.queryByRole('button')).toBeNull()
   })
@@ -253,7 +255,7 @@ describe('the feed, after review', () => {
   })
 
   it('names who asked a card as it names who decided it', () => {
-    render(<WebCard card={card({ requestedBy: 'smarion@datanalysis.re' })} canDecide={false} onDecide={vi.fn()} names={{ 'smarion@datanalysis.re': 'Sophie Marion' }} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card({ requestedBy: 'smarion@datanalysis.re' })} canDecide={false} onDecide={vi.fn()} names={{ 'smarion@datanalysis.re': 'Sophie Marion' }} t={chatFrench} />)
     expect(screen.getByText(/^Demandée par Sophie Marion · /u)).toBeTruthy()
   })
 
@@ -391,16 +393,16 @@ describe('a briefing that failed says why from the host\'s category', () => {
 describe('a card raised from a lane, for its member', () => {
   const lane = { id: 'chn_0', name: 'solo', title: 'Ma lane', kind: 'solo' as const, members: [you], agents: [], connectors: [], createdBy: you, createdAt: '2026-11-25T08:00:00.000Z' }
   it('waits for an owner or an admin, said so', () => {
-    render(<WebCard card={card()} canDecide={false} onDecide={vi.fn()} channel={lane} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide={false} onDecide={vi.fn()} channel={lane} t={chatFrench} />)
     expect(screen.getByTestId('card-raised').textContent).toBe('En attente de décision par un owner ou un admin.')
   })
   it('a decider\'s raised card reads « À décider », never « en attente »', () => {
     const up = { ...card(), origin: { kind: 'lane' } } as unknown as ThreadCard
-    render(<WebCard card={up} canDecide={false} onDecide={vi.fn()} t={chatFrench} />)
+    render(<WebCard you={undefined} card={up} canDecide={false} onDecide={vi.fn()} t={chatFrench} />)
     expect(screen.getByTestId('card-raised').textContent).toBe('À décider.')
   })
   it('in a team channel without origin, the usual sentence', () => {
-    render(<WebCard card={card()} canDecide={false} onDecide={vi.fn()} channel={{ ...lane, kind: 'team' }} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide={false} onDecide={vi.fn()} channel={{ ...lane, kind: 'team' }} t={chatFrench} />)
     expect(screen.getByTestId('card-raised').textContent).toBe('Vous ne pouvez pas décider de cette approbation.')
   })
 })
