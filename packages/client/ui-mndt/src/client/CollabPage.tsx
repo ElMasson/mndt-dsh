@@ -7,7 +7,7 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
-import { ConnectionsContext, ConnectionsScreen, connectionCardIsYours, connectionsOf, refusalOf as connectionRefusal } from './connections.tsx'
+import { ConnectionsContext, ConnectionsScreen, TeamConnectionsScreen, connectionCardIsYours, connectionsOf, refusalOf as connectionRefusal, teamConnectionsOf } from './connections.tsx'
 import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
@@ -188,7 +188,7 @@ export interface TeamFrame {
 }
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
-type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections'
+type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections' | 'team-connections'
 
 /**
  * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
@@ -611,6 +611,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   }, [chat, team])
   useEffect(() => { void readConnections() }, [readConnections, view])
   const connectionsOn = connectionRows !== undefined
+  // « Connexions de l'équipe » only where the core serves the grid to this reader (deciders): a refusal hides it.
+  const [teamConnectionsOn, setTeamConnectionsOn] = useState(false)
+  useEffect(() => {
+    if (chat?.teamConnections === undefined || team === undefined || view !== 'settings') return
+    void chat.teamConnections().then(
+      (raw) => { setTeamConnectionsOn(teamConnectionsOf(raw) !== undefined) },
+      () => { setTeamConnectionsOn(false) },
+    )
+  }, [chat, team, view])
   // The connector whose key field opens when a card or a turn leads to « Mes connecteurs ».
   const [connectionOpen, setConnectionOpen] = useState<string | undefined>(undefined)
   useEffect(() => { if (view !== 'connections') setConnectionOpen(undefined) }, [view])
@@ -2159,6 +2168,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           {view !== 'connections' || chat?.connections === undefined ? undefined : (
             <ConnectionsScreen key={connectionOpen ?? ''} face={chat} open={connectionOpen} t={tc} />
           )}
+          {view !== 'team-connections' || chat?.teamConnections === undefined ? undefined : (
+            <TeamConnectionsScreen face={chat} catalogue={connectionRows} names={team.names} t={tc} />
+          )}
           {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
             <DomainsScreen face={chat} names={team.names} t={tc} />
           )}
@@ -2185,6 +2197,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     <button type="button" className="mw-tile mw-tile-link" data-testid="settings-connections" onClick={() => { setView('connections') }}>
                       <span className="mw-tile-title"><Icon name="Plug" className="mw-slate" />{tc('myConnTitle')}</span>
                       <span className="mw-tile-text">{tc('myConnTile')}</span>
+                    </button>
+                  </li>
+                )}
+                {!teamConnectionsOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-team-connections" onClick={() => { setView('team-connections') }}>
+                      <span className="mw-tile-title"><Icon name="Plug" className="mw-slate" />{tc('teamConnTitle')}</span>
+                      <span className="mw-tile-text">{tc('teamConnTile')}</span>
                     </button>
                   </li>
                 )}
