@@ -4,8 +4,8 @@
  *
  * Not an intelligence of the message (rule n°2): a technical recognition of secrets,
  * as the logs' `token=` redaction. Two parts:
- * - the writer's own keys, as the vault holds them, wherever they appear, even cut by
- *   blanks or line breaks (a paste wrapped by a client);
+ * - the writer's own keys, as the vault holds them, wherever they appear, raw or
+ *   %-encoded (`%2B`, `%2f`…), even cut by blanks or line breaks (a paste wrapped by a client);
  * - in the text and in a link's query or fragment (never its scheme, host or path), a
  *   token shaped like an API key: at least 32 characters of a key's alphabet (base64's
  *   « / » and « + » included), with lower case, upper case and digits mixed, possibly
@@ -62,9 +62,20 @@ function looksLikeKey(token: string): boolean {
   return token.length >= 32 && letters.length >= 24 && /[a-z]/.test(letters) && /[A-Z]/.test(letters) && /[0-9]/.test(letters)
 }
 
-/** @param key - a known key. @returns a pattern that finds it even cut by blanks or line breaks. */
+/**
+ * @param key - a known key.
+ * @returns a pattern that finds it raw or %-encoded (encodeURIComponent's form, `%2b` as
+ * `%2B`, mixed forms included), even cut by blanks or line breaks.
+ */
 function knownPattern(key: string): RegExp {
-  const chars = key.replace(/\s+/g, '').split('').map(char => char.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+  const chars = key.replace(/\s+/g, '').split('').map((char) => {
+    const raw = char.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    const encoded = encodeURIComponent(char)
+    if (encoded === char) return raw
+    // Each %xx, its hexadecimal letters in either case.
+    const hex = encoded.replace(/[A-F]/g, letter => `[${letter}${letter.toLowerCase()}]`)
+    return `(?:${raw}|${hex})`
+  })
   return new RegExp(chars.join('\\s*'), 'g')
 }
 
@@ -123,11 +134,15 @@ function maskLink(link: string): { readonly text: string; readonly masked: numbe
   const cut = link.search(/[?#]/)
   if (cut < 0) return { text: link, masked: 0 }
   let masked = 0
-  const rest = link.slice(cut).split(/([?#&;=])/).map((piece) => {
-    if (/^[?#&;=]$/.test(piece)) return piece
-    const one = maskShapes(piece)
+  // Parameters split on `?#&;` alone; in each, the value after its first `=` is read whole
+  // (a key may hold a `=` inside, base64's padding or not).
+  const rest = link.slice(cut).split(/([?#&;])/).map((piece) => {
+    if (/^[?#&;]$/.test(piece)) return piece
+    const equals = piece.indexOf('=')
+    const name = equals < 0 ? '' : piece.slice(0, equals + 1)
+    const one = maskShapes(piece.slice(name.length))
     masked += one.masked
-    return one.text
+    return name + one.text
   })
   return { text: link.slice(0, cut) + rest.join(''), masked }
 }

@@ -344,6 +344,103 @@ describe('the vault key, read again', () => {
   })
 })
 
+describe('the vault key, its earlier versions', () => {
+  const ID = '11111111-2222-3333-4444-555555555555'
+  const TOKEN = '66666666-7777-8888-9999-000000000000'
+  const readerFile = (): string => {
+    const file = join(mkdtempSync(join(tmpdir(), 'mndt-reader-')), 'vault-reader.env')
+    writeFileSync(file, `SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`, { mode: 0o600 })
+    return file
+  }
+  const keyFor = (revision: string): Buffer => createHash('sha256').update(`v${revision}`).digest()
+
+  it('only a refusal (401, 404) of the listing purges the earlier versions read; an outage (503, 500) keeps them', async () => {
+    let listing = 200
+    const fetcher = (async (url: string) => {
+      if (url.includes('?status=enabled')) {
+        return listing === 200
+          ? new Response(JSON.stringify({ versions: [{ revision: 3 }, { revision: 2 }, { revision: 1 }], total_count: 3 }), { status: 200 })
+          : new Response('{}', { status: listing })
+      }
+      const which = /versions\/([^/]+)\/access/.exec(url)?.[1] ?? 'latest'
+      const revision = which === 'latest' ? '3' : which
+      return new Response(JSON.stringify({ data: keyFor(revision).toString('base64'), revision: Number(revision) }), { status: 200 })
+    }) as unknown as typeof fetch
+    const said: string[] = []
+    const source = new VaultKeySource({ readerFile: readerFile(), fetch: fetcher, warn: line => said.push(line), retryMs: 3_600_000 })
+    try {
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['3', '2', '1'])
+      for (const status of [503, 500]) {
+        listing = status
+        await source.load()
+        expect(source.keys().map(key => key.version)).toEqual(['3', '2', '1'])
+      }
+      expect(said.at(-1)).toBe('mndt: vault key loaded (version 3; earlier versions 2, 1); earlier versions not read (unreachable)')
+      listing = 401
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['3'])
+      expect(said.at(-1)).toBe('mndt: vault key loaded (version 3); earlier versions not read (unauthorized)')
+      listing = 200
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['3', '2', '1'])
+      listing = 404
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['3'])
+    } finally {
+      source.stop()
+    }
+  })
+
+  it('more than 10 pages of enabled versions: too-many-versions said, the latest still read', async () => {
+    let pages = 0
+    const fetcher = (async (url: string) => {
+      if (url.includes('?status=enabled')) {
+        pages += 1
+        return new Response(JSON.stringify({ versions: [{ revision: 1000 + pages }], total_count: 5000 }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ data: keyFor('9').toString('base64'), revision: 9 }), { status: 200 })
+    }) as unknown as typeof fetch
+    const said: string[] = []
+    const source = new VaultKeySource({ readerFile: readerFile(), fetch: fetcher, warn: line => said.push(line), retryMs: 3_600_000 })
+    try {
+      expect(await source.load()).toBe(true)
+      expect(pages).toBe(10)
+      expect(source.keys().map(key => key.version)).toEqual(['9'])
+      expect(said.at(-1)).toBe('mndt: vault key loaded (version 9); earlier versions not read (too-many-versions)')
+    } finally {
+      source.stop()
+    }
+  })
+
+  it('stop() during a read in flight arms no further read', async () => {
+    let calls = 0
+    let release: (() => void) | undefined
+    let entered: (() => void) | undefined
+    const inFlight = new Promise<void>((resolve) => { entered = resolve })
+    const fetcher = (async (url: string) => {
+      calls += 1
+      if (calls === 1) {
+        const held = new Promise<void>((resolve) => { release = resolve })
+        entered?.()
+        await held
+      }
+      if (url.includes('?status=enabled')) return new Response(JSON.stringify({ versions: [], total_count: 0 }), { status: 200 })
+      return new Response(JSON.stringify({ data: keyFor('1').toString('base64'), revision: 1 }), { status: 200 })
+    }) as unknown as typeof fetch
+    const source = new VaultKeySource({ readerFile: readerFile(), fetch: fetcher, warn: () => undefined, retryMs: 20 })
+    const loading = source.load()
+    // Stopped while its first request is in flight, whatever the machine's load.
+    await inFlight
+    source.stop()
+    release?.()
+    expect(await loading).toBe(true)
+    const after = calls
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(calls).toBe(after)
+  })
+})
+
 describe('masking a key pasted in a thread', () => {
   it('masks the writer\'s own keys and key-shaped tokens; leaves hashes, UUIDs, links and prose', () => {
     expect(maskPastedKeys(`voici ${QONTO_KEY} merci`, [QONTO_KEY]).text).toBe(`voici ${MASKED} merci`)
@@ -396,6 +493,30 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys(`https://api.exemple.fr/x?key=${raw}&p=1`).text).toBe(`https://api.exemple.fr/x?key=${MASKED}&p=1`)
     expect(maskPastedKeys(`https://api.exemple.fr/x?key=${encoded}&p=1`).text).toBe(`https://api.exemple.fr/x?key=${MASKED}&p=1`)
     expect(maskPastedKeys('remise de 50% sur la facture').masked).toBe(0)
+  })
+
+  it('a key holding a « = » inside, in a query: the value after the parameter\'s first « = » is read whole', () => {
+    // C's case: each half on its own is shorter than a key.
+    const key = 'AbCdEf1234567890AbCd=Ef1234567890abcdEFGH'
+    expect(maskPastedKeys(`https://api.exemple.fr/v1?token=${key}&page=2`).text).toBe(`https://api.exemple.fr/v1?token=${MASKED}&page=2`)
+    // A short known key (24 characters) with a « = » inside, in a query and in prose.
+    const short = 'Ab3dEf6h=Ij9kLm2nOp5qRs8'
+    expect(short).toHaveLength(24)
+    expect(maskPastedKeys(`https://api.exemple.fr/v1?token=${short}&page=2`, [short]).text).toBe(`https://api.exemple.fr/v1?token=${MASKED}&page=2`)
+    expect(maskPastedKeys(`la clé ${short} merci`, [short]).text).toBe(`la clé ${MASKED} merci`)
+  })
+
+  it('a short known key (24 characters) %-encoded is masked, whatever the case of its %xx', () => {
+    const short = 'Ab+cD/eF1234GhIjKl5678Mn'
+    expect(short).toHaveLength(24)
+    const encoded = encodeURIComponent(short)
+    expect(encoded).toBe('Ab%2BcD%2FeF1234GhIjKl5678Mn')
+    for (const form of [encoded, encoded.replace(/%2B/g, '%2b').replace(/%2F/g, '%2f'), 'Ab%2BcD/eF1234GhIjKl5678Mn']) {
+      expect(maskPastedKeys(`https://api.exemple.fr/v1?key=${form}&p=1`, [short]).text).toBe(`https://api.exemple.fr/v1?key=${MASKED}&p=1`)
+      expect(maskPastedKeys(`collée : ${form}`, [short]).text).toBe(`collée : ${MASKED}`)
+    }
+    // Unknown to the vault, 24 characters are too short to read as a key: said in the conception.
+    expect(maskPastedKeys(`https://api.exemple.fr/v1?key=${encoded}`).masked).toBe(0)
   })
 
   it('a key cut whose tail has no digit is masked whole', () => {

@@ -85,6 +85,8 @@ export class VaultKeySource {
   #cause: VaultKeyCause | undefined
   #said: string | undefined
   #timer: ReturnType<typeof setTimeout> | undefined
+  /** Stopped (the plugin unloads): a read in flight arms no further one. */
+  #stopped = false
 
   /**
    * @param options - where the reader's settings are (absent: the vault is off, said once),
@@ -124,8 +126,9 @@ export class VaultKeySource {
    * enabled since is taken in, a version disabled or deleted stops opening anything.
    * While Secret Manager cannot be reached, the keys already read are kept (an outage is
    * not a revocation); when it answers that the reader may no longer read (unauthorized,
-   * not found, its file exposed or malformed), they are dropped. Each fact is said once
-   * until it changes.
+   * not found, its file exposed or malformed), they are dropped. The earlier versions
+   * follow the same rule: only a refusal (401, 404) purges those already read; a listing
+   * that fails otherwise keeps them. Each fact is said once until it changes.
    * @returns whether a key is loaded.
    */
   async load(): Promise<boolean> {
@@ -134,9 +137,14 @@ export class VaultKeySource {
     const every = `read again every ${Math.round(this.#retryMs / 60_000)} min`
     if ('key' in outcome) {
       this.#key = outcome.key
-      this.#older = outcome.older
+      const latest = outcome.key.version
+      const purged = outcome.olderCause === undefined || outcome.olderCause === 'unauthorized' || outcome.olderCause === 'not-found'
+      // Read now, plus (unless refused) those already read that this read could not reach.
+      const readNow = new Set(outcome.older.map(key => key.version))
+      const kept = purged ? [] : this.#older.filter(key => key.version !== latest && !readNow.has(key.version))
+      this.#older = [...outcome.older, ...kept]
       this.#cause = undefined
-      const older = outcome.older.map(key => key.version).join(', ')
+      const older = this.#older.map(key => key.version).join(', ')
       this.#say(`mndt: vault key loaded (version ${outcome.key.version}${older === '' ? '' : `; earlier versions ${older}`})${outcome.olderCause === undefined ? '' : `; earlier versions not read (${outcome.olderCause})`}`)
     } else if (outcome.cause === 'unconfigured') {
       this.#key = undefined
@@ -152,13 +160,25 @@ export class VaultKeySource {
       this.#cause = outcome.cause
       this.#say(`mndt: vault key unavailable (${outcome.cause}): no personal connection is usable; ${every}`)
     }
-    this.#timer = setTimeout(() => { void this.load() }, this.#retryMs)
-    this.#timer.unref()
+    this.#arm()
     return this.#key !== undefined
   }
 
-  /** Stop reading again (the plugin unloads). */
+  /** Arm the next read, unless stopped. A read that throws is said by category, and the next one still comes. */
+  #arm(): void {
+    if (this.#stopped) return
+    this.#timer = setTimeout(() => {
+      this.load().catch((error: unknown) => {
+        this.#say(`mndt: vault key read failed (${error instanceof Error ? error.name : 'unknown'}); read again every ${Math.round(this.#retryMs / 60_000)} min`)
+        this.#arm()
+      })
+    }, this.#retryMs)
+    this.#timer.unref()
+  }
+
+  /** Stop reading again (the plugin unloads): a read in flight arms no further one. */
   stop(): void {
+    this.#stopped = true
     if (this.#timer !== undefined) clearTimeout(this.#timer)
     this.#timer = undefined
   }
