@@ -156,36 +156,19 @@ export function chatFace(served: Promise<Probe>, http: ChatFace = createHttpChat
     if ((await served) === 'absent') throw new Error('the product API is not served on this workstation')
     return pick(http)
   }
-  return {
-    channels: () => route(next => next.channels()),
-    // Directs (B5): forwarded, so the page can probe them; a face without them refuses, never succeeds.
-    openDirect: members => route(next => next.openDirect?.(members) ?? Promise.reject(new Error('openDirect is not served here'))),
-    directLimits: () => route(next => next.directLimits?.() ?? Promise.reject(new Error('directLimits is not served here'))),
-    leaveChannel: channelId => route(next => next.leaveChannel?.(channelId) ?? Promise.reject(new Error('leaveChannel is not served here'))),
-    createChannel: input => route(next => next.createChannel(input)),
-    messages: channelId => route(next => next.messages(channelId)),
-    // The roles catalogue (B6): forwarded, so the page can probe it; a face without them refuses, never succeeds.
-    roles: () => route(next => next.roles?.() ?? Promise.reject(new Error('roles is not served here'))),
-    roleTemplates: () => route(next => next.roleTemplates?.() ?? Promise.reject(new Error('roleTemplates is not served here'))),
-    proposeRoleTemplate: templateId =>
-      route(next => next.proposeRoleTemplate?.(templateId) ?? Promise.reject(new Error('proposeRoleTemplate is not served here'))),
-    changes: (channelId, since) => route(next => next.changes(channelId, since)),
-    post: (channelId, text, replyTo) => route(next => next.post(channelId, text, replyTo)),
-    // The agents' space (B7): forwarded, so the page has the gesture; a face without it refuses, never succeeds.
-    pauseChannel: channelId => route(next => next.pauseChannel?.(channelId) ?? Promise.reject(new Error('pauseChannel is not served here'))),
-    resumeChannel: channelId => route(next => next.resumeChannel?.(channelId) ?? Promise.reject(new Error('resumeChannel is not served here'))),
-    remove: (channelId, messageId) => route(next => next.remove(channelId, messageId)),
-    cards: () => route(next => next.cards()),
-    // My connections (B1): forwarded, so the page can probe them; a face without them refuses, never succeeds.
-    connections: () => route(next => next.connections?.() ?? Promise.reject(new Error('connections is not served here'))),
-    connectKey: (connector, key) =>
-      route(next => next.connectKey?.(connector, key) ?? Promise.reject(new Error('connectKey is not served here'))),
-    disconnect: connector => route(next => next.disconnect?.(connector) ?? Promise.reject(new Error('disconnect is not served here'))),
-    agents: () => route(next => next.agents()),
-    // The team's connections (B3): forwarded, so the page can probe them; a face without them refuses, never succeeds.
-    teamConnections: () => route(next => next.teamConnections?.() ?? Promise.reject(new Error('teamConnections is not served here'))),
-    addAgents: (channelId, agentIds) => route(next => next.addAgents(channelId, agentIds)),
+  // Every method the HTTP face serves, derived from it, never listed by hand: a hand list forgot
+  // `memory` and `eraseMemory` (no « Effacer » on the Memory page, tenth acceptance, 11/12) and 30 more.
+  // A method the face behind lacks refuses, never succeeds.
+  const face: Record<string, (...args: unknown[]) => Promise<unknown>> = {}
+  for (const name of Object.keys(createHttpChat())) {
+    face[name] = (...args) => route((next) => {
+      const method: unknown = (next as unknown as Record<string, unknown>)[name]
+      return typeof method === 'function'
+        ? (method as (...a: unknown[]) => Promise<unknown>).apply(next, args)
+        : Promise.reject(new Error(`${name} is not served here`))
+    })
   }
+  return face as unknown as ChatFace
 }
 
 /**
