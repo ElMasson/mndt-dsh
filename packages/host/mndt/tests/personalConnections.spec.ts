@@ -14,8 +14,8 @@ import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { TurnScheduler } from '../src/turns.ts'
 import {
-  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, missingConnections, myConnections, readerOf,
-  teamConnections, VaultDamaged, VaultKeySource, VaultUnavailable,
+  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, MAX_MASKED_LENGTH, MessageTooLong, missingConnections,
+  myConnections, readerOf, teamConnections, VaultDamaged, VaultKeySource, VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
 
@@ -580,6 +580,42 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys('Le budget 2026 Prévisionnel Consolidated Revenue Analysis').masked).toBe(0)
   })
 
+  it('a known key %-encoded where encodeURIComponent leaves it raw (%21 !, %27 \', %28 (, %29 ), %2A *, %41 A) is masked', () => {
+    // C's case: « ( » written %28 in a query.
+    const key = 'Ab3(dEf6hIj9kLm2nOp5q'
+    expect(maskPastedKeys('https://api.exemple.fr/v1?k=Ab3%28dEf6hIj9kLm2nOp5q&p=1', [key]).text).toBe(`https://api.exemple.fr/v1?k=${MASKED}&p=1`)
+    for (const [char, escape] of [['!', '%21'], ['\'', '%27'], ['(', '%28'], [')', '%29'], ['*', '%2A'], ['*', '%2a']] as const) {
+      const known = `Ab3${char}dEf6hIj9kLm2nOp5q`
+      expect(encodeURIComponent(known)).toBe(known)
+      expect(maskPastedKeys(`https://api.exemple.fr/v1?k=Ab3${escape}dEf6hIj9kLm2nOp5q`, [known]).text).toBe(`https://api.exemple.fr/v1?k=${MASKED}`)
+      expect(maskPastedKeys(`collée : Ab3${escape}dEf6hIj9kLm2nOp5q fin`, [known]).text).toBe(`collée : ${MASKED} fin`)
+    }
+    // An unreserved character %-encoded all the same, by an encoder that escapes everything.
+    expect(maskPastedKeys('?k=%41b3%28dEf6hIj9kLm2nOp5q', [key]).text).toBe(`?k=${MASKED}`)
+  })
+
+  it('masking is linear: a 64 KiB message of the costliest shapes is masked in less than 200 ms', () => {
+    const fill = (unit: string, prefix = '') => (prefix + unit.repeat(Math.ceil(MAX_MASKED_LENGTH / unit.length))).slice(0, MAX_MASKED_LENGTH)
+    const known = [QONTO_KEY, BREVO_KEY, 'Ab3(dEf6hIj9kLm2nOp5q', `${'a'.repeat(40)}b`]
+    const shapes = [
+      fill('ab1cd '), fill('abc1d\n', 'https://x.exemple.fr/?a='), fill('a1b2&', 'https://x.exemple.fr/?'), fill('https://a.fr/?k=Ab1 '),
+      fill('Ab3dEf6hIj9kLm2nOp5q '), fill('Ab3%28dEf6 '), fill('a'), fill('%2'), fill(' \n'),
+    ]
+    for (const text of shapes) {
+      expect(text).toHaveLength(MAX_MASKED_LENGTH)
+      for (const keys of [[], known]) {
+        // The best of three: the cost of the masking, not the scheduler's of a loaded machine.
+        const spent = Math.min(...[0, 1, 2].map(() => {
+          const start = performance.now()
+          maskPastedKeys(text, keys)
+          return performance.now() - start
+        }))
+        expect(spent).toBeLessThan(200)
+      }
+    }
+    expect(() => maskPastedKeys(`${'a'.repeat(MAX_MASKED_LENGTH)}b`)).toThrow(MessageTooLong)
+  })
+
   it('a link is left whole: a Google Docs identifier is not a key; a known key in a link is still masked', () => {
     const link = 'https://docs.google.com/document/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit'
     expect(maskPastedKeys(`le doc : ${link} à relire`)).toEqual({ text: `le doc : ${link} à relire`, masked: 0 })
@@ -784,6 +820,16 @@ describe('the routes, the card and the grid', () => {
     // A writer without any connection writes, the vault closed or not.
     keys = []
     expect((await call('POST', `/channels/${channel.id}/messages`, 'max', { text: 'bonjour' })).status).toBe(201)
+  })
+
+  it('a message longer than the masking reads is refused whole (413), neither kept nor echoed', async () => {
+    const before = (await service.messages(channel.id)).length
+    const long = `${QONTO_KEY} ${'x'.repeat(MAX_MASKED_LENGTH)}`
+    const refused = await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: long })
+    expect([refused.status, refused.body.code]).toEqual([413, 'message-too-long'])
+    expect(JSON.stringify(refused.body)).not.toContain(QONTO_KEY.slice(0, 12))
+    expect((await service.messages(channel.id)).length).toBe(before)
+    expect((await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'x'.repeat(MAX_MASKED_LENGTH) })).status).toBe(201)
   })
 
   it('a damaged connection is said on the person\'s row and on the grid, never as missing', async () => {

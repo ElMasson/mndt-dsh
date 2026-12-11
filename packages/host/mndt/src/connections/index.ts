@@ -5,6 +5,6 @@ export { ConnectionBusy, ConnectionVault, memberKey, VaultDamaged, VaultUnavaila
 export type { ConnectionRecord, VaultKey } from './vault.ts'
 export { keyOf, readerOf, VAULT_KEY_RETRY_MS, VaultKeySource } from './vault-key.ts'
 export type { VaultKeyCause, VaultReader } from './vault-key.ts'
-export { MASKED, maskPastedKeys } from './mask.ts'
+export { MASKED, MAX_MASKED_LENGTH, maskPastedKeys, MessageTooLong } from './mask.ts'
 export { keysOf, missingConnections, myConnections, stateOf, teamConnections } from './rows.ts'
 export type { ConnectionState, MyConnectionRow, PersonalConnections, TeamConnectionCell } from './rows.ts'

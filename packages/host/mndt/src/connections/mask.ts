@@ -17,12 +17,37 @@
  *
  * Not masked (said in the conception): the memory's notes and the cards' titles,
  * which an agent writes, never a person's paste. Accepted residue for a key UNKNOWN to
- * the vault: one in a link's path or userinfo, and a cut key whose tail is lower case
- * alone. The vault's own keys are masked everywhere, links included.
+ * the vault: one in a link's path or userinfo, a cut key whose tail is lower case alone,
+ * and a cut key whose fragment at its start or in its middle carries no digit. The vault's own
+ * keys are masked everywhere, links included, in any %-encoded form.
+ *
+ * Linear in the text: one pattern for all the writer's keys, built once per message; a cut key
+ * joined from 8 fragments at most; a text of 64 KiB at most (longer: refused whole, 413).
  */
 
 /** What replaces a masked key. */
 export const MASKED = '[clé masquée]'
+
+/**
+ * The longest text masked, in characters (64 KiB). The masking is linear in the text, bounded
+ * here: a longer message is refused whole (413, never echoed), never masked in part.
+ */
+export const MAX_MASKED_LENGTH = 64 * 1024
+
+/** A text longer than {@link MAX_MASKED_LENGTH}: refused, never masked in part. */
+export class MessageTooLong extends Error {
+  constructor() {
+    super('a message longer than the masking reads')
+    this.name = 'MessageTooLong'
+  }
+}
+
+/** The most fragments joined into one cut key (a key wrapped over 8 lines at most), and their length. */
+const MAX_JOINED = 8
+const MAX_JOINED_LENGTH = 1024
+
+/** The longest cut between two fragments of a key (one line break and its indentation). */
+const MAX_CUT = 16
 
 /** A link: its scheme, host and path are left whole (a document's identifier is not a key); its query and fragment are not. */
 const LINK = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi
@@ -35,18 +60,10 @@ const FRAGMENT = /[A-Za-z0-9_\-+=.:/%]{4,}/g
  * line break, then a run of a link's characters. The link's span takes it in, so a key cut
  * inside a query is read whole.
  */
-const LINK_CONTINUED = /^(?:[ \t]*\r?\n[ \t]*|[ \t])[A-Za-z0-9_\-+=.:/%&?#;~]{4,}/
+const LINK_CONTINUED = /(?:[ \t]*\r?\n[ \t]*|[ \t])[A-Za-z0-9_\-+=.:/%&?#;~]{4,}/y
 
 /** What may cut a pasted key: one blank, or one line break with its blanks. */
 const CUT = /^(?:[ \t]*\r?\n[ \t]*|[ \t])$/
-
-/**
- * A fragment a key may continue after: one that carries a digit. Prose's words carry
- * none, so they never run on.
- */
-function carries(fragment: string): boolean {
-  return /[0-9]/.test(fragment)
-}
 
 /**
  * A fragment that may continue a key: a digit, or a case change inside it (a key's tail
@@ -64,25 +81,49 @@ function looksLikeKey(token: string): boolean {
 
 /**
  * @param key - a known key.
- * @returns a pattern that finds it raw or %-encoded (encodeURIComponent's form, `%2b` as
- * `%2B`, mixed forms included), even cut by blanks or line breaks.
+ * @returns the pattern of its characters, each raw or %-encoded: a `%xx` for every UTF-8 byte of
+ * EVERY character (any encoder's form: `%41` for `A`, `%21` `%27` `%28` `%29` `%2A` that
+ * encodeURIComponent leaves raw, `%2B`…), its hexadecimal in either case, a blank or a line break
+ * allowed between any two characters, escapes included.
  */
-function knownPattern(key: string): RegExp {
-  const chars = key.replace(/\s+/g, '').split('').map((char) => {
+function knownSource(key: string): string {
+  // By code point: an emoji stays whole, its four bytes encoded together.
+  const chars = Array.from(key.replace(/\s+/g, '')).map((char) => {
     const raw = char.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-    let encoded: string
-    try {
-      encoded = encodeURIComponent(char)
-    } catch {
-      // Half of a surrogate pair (an emoji split by split('')): it has no encoded form alone; the raw one is sought.
-      return raw
-    }
-    if (encoded === char) return raw
-    // Each %xx, its hexadecimal letters in either case, a blank or a line break allowed between its characters.
-    const hex = encoded.split('').map(one => (/[A-F]/.test(one) ? `[${one}${one.toLowerCase()}]` : one)).join('\\s*')
-    return `(?:${raw}|${hex})`
+    const encoded = Array.from(Buffer.from(char, 'utf8')).map((byte) => {
+      const hex = byte.toString(16).toUpperCase().padStart(2, '0').split('')
+      return ['%', ...hex.map(one => (/[A-F]/.test(one) ? `[${one}${one.toLowerCase()}]` : one))].join('\\s*')
+    }).join('\\s*')
+    return `(?:${raw}|${encoded})`
   })
-  return new RegExp(chars.join('\\s*'), 'g')
+  return chars.join('\\s*')
+}
+
+/**
+ * @param known - the writer's keys.
+ * @returns one pattern for all of them, built once per message (the longest first: a key that
+ * contains another is masked whole), or none.
+ */
+function knownPattern(known: readonly string[]): RegExp | undefined {
+  const keys = [...new Set(known)].filter(candidate => candidate.replace(/\s+/g, '').length >= 8).sort((a, b) => b.length - a.length)
+  return keys.length === 0 ? undefined : new RegExp(keys.map(knownSource).join('|'), 'g')
+}
+
+/** A fragment of a key's alphabet, with what the join weighs of it. */
+interface Fragment {
+  readonly start: number
+  readonly end: number
+  readonly length: number
+  /** Its letters and digits, without `/+=-_.:%`. */
+  readonly letters: number
+  readonly lower: boolean
+  readonly upper: boolean
+  /** It carries a digit: a key may continue after it (prose's words carry none, so they never run on). */
+  readonly digit: boolean
+  readonly continues: boolean
+  readonly key: boolean
+  /** A cut (one blank, or one line break with its blanks) between it and the fragment before. */
+  readonly cutBefore: boolean
 }
 
 /**
@@ -90,33 +131,50 @@ function knownPattern(key: string): RegExp {
  * @returns the text, and how many were masked.
  */
 function maskShapes(text: string): { readonly text: string; readonly masked: number } {
-  const fragments: { start: number; end: number; text: string }[] = []
-  for (const match of text.matchAll(FRAGMENT)) fragments.push({ start: match.index, end: match.index + match[0].length, text: match[0] })
+  // Each fragment read once: what the join needs of it, kept, so a run is weighed without rereading.
+  const fragments: Fragment[] = []
+  let previousEnd = -1
+  for (const match of text.matchAll(FRAGMENT)) {
+    const fragment = match[0]
+    const start = match.index
+    const gap = previousEnd < 0 ? '' : text.slice(previousEnd, Math.min(start, previousEnd + MAX_CUT + 1))
+    fragments.push({
+      start, end: start + fragment.length, length: fragment.length,
+      letters: fragment.replace(/[^A-Za-z0-9]/g, '').length,
+      lower: /[a-z]/.test(fragment), upper: /[A-Z]/.test(fragment), digit: /[0-9]/.test(fragment),
+      continues: continues(fragment), key: looksLikeKey(fragment),
+      cutBefore: previousEnd >= 0 && start - previousEnd <= MAX_CUT && CUT.test(gap),
+    })
+    previousEnd = start + fragment.length
+  }
   const spans: { start: number; end: number }[] = []
   let i = 0
   while (i < fragments.length) {
-    const first = fragments[i] as { start: number; end: number; text: string }
+    const first = fragments[i] as Fragment
     // A key whole, on its own.
-    if (looksLikeKey(first.text)) {
+    if (first.key) {
       spans.push({ start: first.start, end: first.end })
       i += 1
       continue
     }
     // A key cut by single blanks or line breaks: the fragments joined, the whole read as a key
-    // (the longest run). Every fragment but the last carries a digit; the tail may be letters alone.
+    // (the longest run, of MAX_JOINED fragments at most). Every fragment but the last carries a
+    // digit; the tail may be letters alone.
     let best = -1
-    let joined = first.text
-    let j = i
-    for (;;) {
-      const here = fragments[j] as { end: number; text: string }
+    const run = { length: first.length, letters: first.letters, lower: first.lower, upper: first.upper, digit: first.digit }
+    for (let j = i; j - i < MAX_JOINED && run.length <= MAX_JOINED_LENGTH; j += 1) {
+      const here = fragments[j] as Fragment
       const next = fragments[j + 1]
-      if (next === undefined || !carries(here.text) || !continues(next.text) || !CUT.test(text.slice(here.end, next.start))) break
-      j += 1
-      joined += next.text
-      if (looksLikeKey(joined)) best = j
+      if (next === undefined || !next.cutBefore || !here.digit || !next.continues) break
+      run.length += next.length
+      run.letters += next.letters
+      run.lower ||= next.lower
+      run.upper ||= next.upper
+      run.digit ||= next.digit
+      if (run.length >= 32 && run.letters >= 24 && run.lower && run.upper && run.digit) best = j + 1
     }
     if (best > i) {
-      spans.push({ start: first.start, end: (fragments[best] as { end: number }).end })
+      spans.push({ start: first.start, end: (fragments[best] as Fragment).end })
       i = best + 1
     } else {
       i += 1
@@ -159,15 +217,13 @@ function maskLink(link: string): { readonly text: string; readonly masked: numbe
  * @returns the text with every key masked, and how many were.
  */
 export function maskPastedKeys(text: string, known: readonly string[] = []): { readonly text: string; readonly masked: number } {
+  if (text.length > MAX_MASKED_LENGTH) throw new MessageTooLong()
   let masked = 0
-  let out = text
-  // The longest first: a key that contains another is masked whole.
-  for (const key of [...new Set(known)].filter(candidate => candidate.replace(/\s+/g, '').length >= 8).sort((a, b) => b.length - a.length)) {
-    out = out.replace(knownPattern(key), () => {
-      masked += 1
-      return MASKED
-    })
-  }
+  const pattern = knownPattern(known)
+  const out = pattern === undefined ? text : text.replace(pattern, () => {
+    masked += 1
+    return MASKED
+  })
   // Key shapes, between the links and in their query and fragment (`?api_key=…`, `#token=…`).
   let result = ''
   let at = 0
@@ -177,7 +233,9 @@ export function maskPastedKeys(text: string, known: readonly string[] = []): { r
     let end = link.index + link[0].length
     // A query or fragment cut by a blank or a line break continues past it: the span takes the rest in.
     if (/[?#]/.test(link[0])) {
-      for (let more = LINK_CONTINUED.exec(out.slice(end)); more !== null; more = LINK_CONTINUED.exec(out.slice(end))) end += more[0].length
+      // Sticky, read where the span ends: never a copy of the rest of the text.
+      LINK_CONTINUED.lastIndex = end
+      for (let more = LINK_CONTINUED.exec(out); more !== null; more = LINK_CONTINUED.exec(out)) end = LINK_CONTINUED.lastIndex
     }
     const part = maskShapes(out.slice(at, link.index))
     const inLink = maskLink(out.slice(link.index, end))

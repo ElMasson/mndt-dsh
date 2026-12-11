@@ -49,7 +49,7 @@ import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
-import { ConnectionBusy, connectionEntry, keyShape, keysOf, maskPastedKeys, myConnections, stateOf, teamConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
+import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
 
 /** One request as the handler sees it. */
@@ -800,6 +800,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'messages') {
       // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
       const written = typeof input.text === 'string' ? input.text : ''
+      // The masking reads a bounded text: a longer one is refused whole, never kept in part nor echoed.
+      if (written.length > MAX_MASKED_LENGTH) return respond(413, { error: 'message trop long', code: 'message-too-long' })
       // Fails closed: a writer whose keys cannot be opened now is refused, never kept in clear (its text is not echoed).
       let known: readonly string[] = []
       if (options.connections !== undefined) {
