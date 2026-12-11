@@ -109,7 +109,7 @@ describe("reading the team's grid, defensively", () => {
         ],
       }),
     ).toEqual([
-      { member: you, connector: 'qonto', connected: false, at: undefined },
+      { member: you, connector: 'qonto', connected: false, damaged: false, at: undefined },
     ])
     expect(
       teamConnectionsOf({

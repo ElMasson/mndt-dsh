@@ -21,7 +21,8 @@ export interface Connection {
   readonly connector: string
   readonly label: string
   readonly kind: 'key' | 'oauth'
-  readonly state: 'missing' | 'connected' | 'expired'
+  /** `damaged` (A1, 11/12): a file is there that does not open as this connection; never « not connected ». */
+  readonly state: 'missing' | 'connected' | 'expired' | 'damaged'
   /** `true` only when served so: the vault's key read (absent or anything else, not usable). */
   readonly usable: boolean
   readonly account?: string | undefined
@@ -56,7 +57,7 @@ function connectionOf(raw: unknown): Connection | undefined {
   const { kind, state } = row
   if (connector === undefined) return undefined
   if (kind !== 'key' && kind !== 'oauth') return undefined
-  if (state !== 'missing' && state !== 'connected' && state !== 'expired') return undefined
+  if (state !== 'missing' && state !== 'connected' && state !== 'expired' && state !== 'damaged') return undefined
   const can = recordOf(row.can)
   return {
     connector,
@@ -97,6 +98,7 @@ function stateOf(c: Connection, t: ChatTranslate): string {
   if (!c.usable) return t('myConnUnavailable')
   if (c.state === 'missing') return t('myConnMissing')
   if (c.state === 'expired') return t('myConnExpired')
+  if (c.state === 'damaged') return t('myConnDamaged')
   return [
     t('myConnConnected'),
     c.account,
@@ -187,8 +189,9 @@ export function ConnectionsScreen(props: {
           {rows.length === 0 ? <p className="mw-memory-none">{t('myConnNone')}</p> : rows.map((c) => {
             const error = errors[c.connector]
             // A gesture the core does not serve is never offered: absent route, no button (never a click that does nothing).
-            const keyOpen = keyFor === c.connector && c.kind === 'key' && c.usable && c.can.connect && face.connectKey !== undefined
-            const offersConnect = c.kind === 'key' && c.usable && c.can.connect && face.connectKey !== undefined && !keyOpen
+            // A damaged connection is cleaned by « Déconnecter » alone: never a key typed over it (coordination, 11/12).
+            const keyOpen = keyFor === c.connector && c.kind === 'key' && c.state !== 'damaged' && c.usable && c.can.connect && face.connectKey !== undefined
+            const offersConnect = c.kind === 'key' && c.state !== 'damaged' && c.usable && c.can.connect && face.connectKey !== undefined && !keyOpen
             return (
               <div key={c.connector} className="mw-ctx-row" data-testid="connection-row" data-connector={c.connector} data-state={c.state}>
                 <p className="mw-ctx-small">
@@ -300,7 +303,7 @@ export function connectionCardIsYours(
  */
 export function connectableHere(reach: ConnectionsReach | undefined, connector: string): Connection | undefined {
   const row = reach?.rows?.find(c => c.connector === connector)
-  return row !== undefined && row.kind === 'key' && row.usable && row.can.connect ? row : undefined
+  return row !== undefined && row.kind === 'key' && row.state !== 'damaged' && row.usable && row.can.connect ? row : undefined
 }
 
 /** @param reach - the page's connections. @param connector - an id. @returns the row, when it may be disconnected. */
@@ -365,6 +368,8 @@ export interface TeamConnection {
   readonly member: string
   readonly connector: string
   readonly connected: boolean
+  /** `damaged: true` served (A1, 11/12) on a cell not connected: said apart, never « not connected ». */
+  readonly damaged: boolean
   readonly at?: string | undefined
 }
 
@@ -381,7 +386,8 @@ export function teamConnectionsOf(raw: unknown): readonly TeamConnection[] | und
     const member = textOf(row.member)
     const connector = textOf(row.connector)
     if (member === undefined || connector === undefined) return []
-    return [{ member, connector, connected: row.connected === true, at: instantOf(row.at) }]
+    const connected = row.connected === true
+    return [{ member, connector, connected, damaged: !connected && row.damaged === true, at: instantOf(row.at) }]
   })
 }
 
@@ -451,10 +457,10 @@ export function TeamConnectionsScreen(props: {
                     const cell = cellOf(member, connector)
                     const said = cell?.connected === true
                       ? (cell.at === undefined ? t('teamConnYes') : t('teamConnYesSince', { date: dayLong(cell.at) }))
-                      : t('teamConnNo')
+                      : cell?.damaged === true ? t('teamConnDamaged') : t('teamConnNo')
                     return (
-                      <td key={connector} data-connector={connector} data-connected={cell?.connected === true} title={said}>
-                        <span aria-hidden="true">{cell?.connected === true ? '✓' : '—'}</span>
+                      <td key={connector} data-connector={connector} data-connected={cell?.connected === true} data-damaged={cell?.damaged === true ? 'true' : undefined} title={said}>
+                        <span aria-hidden="true">{cell?.connected === true ? '✓' : cell?.damaged === true ? '!' : '—'}</span>
                         <span className="mw-visually-hidden">{said}</span>
                       </td>
                     )

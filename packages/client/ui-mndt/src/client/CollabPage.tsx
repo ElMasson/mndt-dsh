@@ -672,6 +672,11 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       void loadChat()
       return tc('proposeContextStale')
     }
+    // Decided meanwhile (the core settles a connection card itself): fixed words, the cards read again.
+    if (outcome.code === 'decided') {
+      void loadCards()
+      return tc('cardAlreadyDecided')
+    }
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
