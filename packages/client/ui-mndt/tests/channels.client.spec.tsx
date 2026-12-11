@@ -143,7 +143,12 @@ describe('the thread', () => {
     act(() => { chat.tick() })
     await waitFor(() => { expect(screen.getAllByTestId('chat-message')).toHaveLength(2) })
     expect(screen.getByTestId('chat-turn').textContent).toBe('The agent\'s turn was refused : Plafond mensuel atteint')
-    expect(screen.getAllByTestId('chat-message')[1]!.textContent).toContain('Plafond mensuel atteint pour @assistant')
+    expect(screen.getByTestId('chat-turn-reason').textContent).toBe('Plafond mensuel atteint')
+    // The core's reply is a system message without an event: found by its author, it shows no text of
+    // its own (C, 11/12); the refusal is said once, by the turn's line above.
+    const system = screen.getAllByTestId('chat-message').find(m => m.dataset['author'] === 'system')!
+    expect(system).toBeTruthy()
+    expect(system.textContent).not.toContain('Plafond mensuel atteint pour @assistant')
   })
 
   it('a card asked during a turn sits under its message, decided only by its button', async () => {
@@ -416,12 +421,11 @@ describe('the cause of a turn, said in the page\'s words first', () => {
     })
     chat.changes = () => Promise.resolve({ messages: [], cursor: AT })
     render(thread(chat))
-    await waitFor(() => { expect(screen.getAllByTestId('chat-turn')).toHaveLength(2) })
-    const [first, second] = screen.getAllByTestId('chat-turn')
+    await waitFor(() => { expect(screen.getAllByTestId('chat-turn-reason')).toHaveLength(2) })
+    const [first, second] = screen.getAllByTestId('chat-turn-reason')
     // An older turn without the core's category: never the provider's raw text, « unexpected ending ».
-    expect(first!.textContent).toContain('unexpected ending')
-    expect(first!.textContent).not.toContain('no credential')
-    expect(second!.textContent).toContain('Plafond mensuel atteint pour @assistant')
+    expect(first!.textContent).toBe('unexpected ending')
+    expect(second!.textContent).toBe('Plafond mensuel atteint pour @assistant')
   })
 
   it('every ending passes the one rule: a category without a sentence says its word, in any status', async () => {
@@ -437,10 +441,10 @@ describe('the cause of a turn, said in the page\'s words first', () => {
     })
     chat.changes = () => Promise.resolve({ messages: [], cursor: AT })
     render(thread(chat))
-    await waitFor(() => { expect(screen.getAllByTestId('chat-turn')).toHaveLength(2) })
-    const [restart, cut] = screen.getAllByTestId('chat-turn')
-    expect(restart!.textContent).toContain('interrupted by a restart')
-    expect(cut!.textContent).toContain('answer cut off: length limit reached')
+    await waitFor(() => { expect(screen.getAllByTestId('chat-turn-reason')).toHaveLength(2) })
+    const [restart, cut] = screen.getAllByTestId('chat-turn-reason')
+    expect(restart!.textContent).toBe('interrupted by a restart')
+    expect(cut!.textContent).toBe('answer cut off: length limit reached')
   })
 })
 

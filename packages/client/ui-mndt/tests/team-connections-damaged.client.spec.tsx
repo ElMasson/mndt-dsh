@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * A1's answers to the security review of #207 (contract of 11/12), on the screen:
- * - §1 `damaged`: a fixed sentence, « Déconnecter » alone (never « Connecter »);
+ * - §1 `damaged`: a fixed sentence, « Reconnecter » and « Déconnecter » as the core offers them;
  * - §7 `damaged: true` on the grid: a cell of its own, never « Non connecté »;
  * - §6 `vault-unavailable` on a post: the composer keeps the text, fixed words, no echo;
  * - `decided` on a card's decision: fixed words, never the core's sentence.
@@ -85,52 +85,52 @@ describe('« Mes connecteurs »: a damaged connection (§1)', () => {
     return face
   }
 
-  it('is read, not left out: its fixed sentence, « Déconnecter » alone, never « Connecter »', async () => {
+  it('is read, not left out: its fixed sentence, « Reconnecter » and « Déconnecter » as the core offers them', async () => {
     await draw()
     expect(row('qonto').dataset.state).toBe('damaged')
-    expect(row('qonto').querySelector('p')?.textContent).toBe(
-      'Qonto · Connexion endommagée : déconnecte-la pour la nettoyer.',
-    )
-    expect(gestures(row('qonto'))).toEqual(['Déconnecter'])
+    expect(row('qonto').querySelector('p')?.textContent).toBe('Qonto · Connexion endommagée.')
+    expect(gestures(row('qonto'))).toEqual(['Reconnecter', 'Déconnecter'])
+  })
+
+  it('« Reconnecter » opens the key field; the new key replaces the file: one call, for this connector', async () => {
+    const face = await draw()
+    fireEvent.click(within(row('qonto')).getByRole('button', { name: 'Reconnecter' }))
+    const form = screen.getByTestId('connection-key')
+    fireEvent.input(within(form).getByLabelText(/Clé d'API/u), { target: { value: 'sk_live_replacement-key' } })
+    fireEvent.submit(form)
+    await waitFor(() => { expect(face.connectKey).toHaveBeenCalledTimes(1) })
+    expect(face.connectKey).toHaveBeenCalledWith('qonto', 'sk_live_replacement-key')
+    expect(face.disconnect).not.toHaveBeenCalled()
   })
 
   it('« Déconnecter » confirmed cleans it: one call, for this connector', async () => {
     const face = await draw()
-    fireEvent.click(
-      within(row('qonto')).getByRole('button', { name: 'Déconnecter' }),
-    )
-    fireEvent.click(
-      within(screen.getByTestId('connection-leave')).getByRole('button', {
-        name: 'Déconnecter',
-      }),
-    )
-    await waitFor(() => {
-      expect(face.disconnect).toHaveBeenCalledTimes(1)
-    })
+    fireEvent.click(within(row('qonto')).getByRole('button', { name: 'Déconnecter' }))
+    fireEvent.click(within(screen.getByTestId('connection-leave')).getByRole('button', { name: 'Déconnecter' }))
+    await waitFor(() => { expect(face.disconnect).toHaveBeenCalledTimes(1) })
     expect(face.disconnect).toHaveBeenCalledWith('qonto')
     expect(face.connectKey).not.toHaveBeenCalled()
   })
 
-  it('without `can.disconnect`, or with a closed vault: no gesture at all', async () => {
+  it('each gesture only where the core offers it; a closed vault: none at all', async () => {
     await draw([{ ...DAMAGED, can: { connect: true, disconnect: false } }])
-    expect(gestures(row('qonto'))).toEqual([])
+    expect(gestures(row('qonto'))).toEqual(['Reconnecter'])
+    cleanup()
+    await draw([{ ...DAMAGED, can: { connect: false, disconnect: true } }])
+    expect(gestures(row('qonto'))).toEqual(['Déconnecter'])
     cleanup()
     await draw([{ ...DAMAGED, usable: false }])
     expect(gestures(row('qonto'))).toEqual([])
-    expect(row('qonto').querySelector('p')?.textContent).toBe(
-      'Qonto · Momentanément indisponible.',
-    )
+    expect(row('qonto').querySelector('p')?.textContent).toBe('Qonto · Momentanément indisponible.')
   })
 
-  it('a card or a turn never offers to connect over it; disconnecting it stays possible', () => {
-    const reach = {
-      rows: connectionsOf({ connections: ROWS }),
-      open: vi.fn(),
-      disconnect: vi.fn(async () => undefined),
-    }
-    expect(connectableHere(reach, 'qonto')).toBeUndefined()
-    expect(connectableHere(reach, 'lemlist')?.connector).toBe('lemlist')
+  it('a card or a turn may lead to the key field where the core offers it; disconnecting stays possible', () => {
+    const reach = { rows: connectionsOf({ connections: ROWS }), open: vi.fn(), disconnect: vi.fn(async () => undefined) }
+    expect(connectableHere(reach, 'qonto')?.connector).toBe('qonto')
     expect(disconnectableHere(reach, 'qonto')?.connector).toBe('qonto')
+    const closed = { ...reach, rows: connectionsOf({ connections: [{ ...DAMAGED, usable: false }] }) }
+    expect(connectableHere(closed, 'qonto')).toBeUndefined()
+    expect(disconnectableHere(closed, 'qonto')).toBeUndefined()
   })
 })
 
@@ -296,4 +296,51 @@ describe('a card decided meanwhile (409 decided)', () => {
     expect(decide).toHaveBeenCalledTimes(1)
     expect(said.textContent).toBe('Cette carte a déjà été décidée.')
   }, 20_000)
+})
+
+describe('« Mes connecteurs »: after a vault key rotation, and a refused DELETE (#207 at 3e65374062)', () => {
+  const CONNECTED = {
+    connector: 'lemlist', label: 'Lemlist', kind: 'key', state: 'connected', usable: true,
+    can: { connect: true, disconnect: true },
+  }
+
+  it('a `locked` row is read: « Momentanément indisponible. », no gesture, even with every `can` served', async () => {
+    const rows = [{ ...DAMAGED, state: 'locked', usable: false }, { ...DAMAGED, connector: 'pennylane', label: 'Pennylane', state: 'locked' }]
+    const face: ConnectionsFace = { connections: async () => ({ connections: rows }), connectKey: vi.fn(), disconnect: vi.fn() }
+    render(<ConnectionsScreen face={face} t={chatFrench} />)
+    await screen.findAllByTestId('connection-row')
+    for (const name of ['qonto', 'pennylane']) {
+      expect(row(name).dataset.state).toBe('locked')
+      expect(gestures(row(name))).toEqual([])
+    }
+    expect(row('qonto').querySelector('p')?.textContent).toBe('Qonto · Momentanément indisponible.')
+    expect(row('pennylane').querySelector('p')?.textContent).toBe('Pennylane · Momentanément indisponible.')
+    const reach = { rows: connectionsOf({ connections: rows }), open: vi.fn(), disconnect: vi.fn(async () => undefined) }
+    expect(connectableHere(reach, 'pennylane')).toBeUndefined()
+    expect(disconnectableHere(reach, 'pennylane')).toBeUndefined()
+  })
+
+  it('a DELETE refused with a 500 without a code: the generic refusal, and the row kept as it was', async () => {
+    let reads = 0
+    const face: ConnectionsFace = {
+      connections: async () => {
+        reads += 1
+        if (reads > 1) throw new ChatRefusal('down', 500)
+        return { connections: [CONNECTED] }
+      },
+      connectKey: vi.fn(async () => undefined),
+      disconnect: vi.fn(async () => { throw new ChatRefusal('internal', 500) }),
+    }
+    render(<ConnectionsScreen face={face} t={chatFrench} />)
+    await screen.findAllByTestId('connection-row')
+    fireEvent.click(within(row('lemlist')).getByRole('button', { name: 'Déconnecter' }))
+    fireEvent.click(within(screen.getByTestId('connection-leave')).getByRole('button', { name: 'Déconnecter' }))
+    const said = await within(row('lemlist')).findByRole('alert')
+    expect(said.textContent).toBe('Déconnexion refusée.')
+    expect(face.disconnect).toHaveBeenCalledTimes(1)
+    expect(row('lemlist').dataset.state).toBe('connected')
+    expect(gestures(row('lemlist'))).toContain('Déconnecter')
+    expect(screen.queryByText('internal')).toBeNull()
+    expect(reads).toBe(1)
+  })
 })

@@ -273,7 +273,7 @@ describe('a failed turn in the feed', () => {
     }
     const failed = message({ turns: [turn] })
     render(<WebMessage message={failed} header agents={agents} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />)
-    const line = screen.getByText(/Réponse coupée/u)
+    const line = screen.getByText(/Réponse coupée/u).closest('[data-testid="chat-turn"]')!
     // With a category, the host's sentence as written.
     expect(line.textContent).toContain('n\'a pas abouti : Réponse coupée.')
     expect(line.getAttribute('title')).toBeNull()

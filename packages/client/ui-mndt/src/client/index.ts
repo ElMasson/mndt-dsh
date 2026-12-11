@@ -145,8 +145,12 @@ function remoteFace(ctx: ClientContext): MndtFace | undefined {
  * @param served - what the gateway says of the API on this origin, probed once for the page.
  * @returns the channel face.
  */
-function chatFace(served: Promise<Probe>): ChatFace {
-  const http = createHttpChat()
+/**
+ * The channel face the page receives: every method of the HTTP face, routed through the probe.
+ * @param served - the probe of the product API. @param http - the face behind (the HTTP one; a test's).
+ * @returns the face; an optional method the face behind lacks refuses, never succeeds.
+ */
+export function chatFace(served: Promise<Probe>, http: ChatFace = createHttpChat()): ChatFace {
   const route = async <T>(pick: (face: ChatFace) => Promise<T>): Promise<T> => {
     // A workspace that is down keeps the HTTP face: its calls say so, and recover when it is back.
     if ((await served) === 'absent') throw new Error('the product API is not served on this workstation')

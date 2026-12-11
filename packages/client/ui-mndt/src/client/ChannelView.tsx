@@ -372,6 +372,7 @@ export function ChannelThread(props: {
               {place.newDay ? <DaySeparator at={m.createdAt} /> : undefined}
               <WebMessage
                 message={m}
+                inThread
                 foot={props.closed?.foot(m)}
                 staleAfterFailure={turnFailedFor(m, thread)}
                 noticed={noticedBy(m, thread, t)}
@@ -415,6 +416,7 @@ export function ChannelThread(props: {
                 roles={props.roles}
                 channel={channel}
                 agents={byAgent}
+                inThread
                 t={t}
               />
             ))}

@@ -22,7 +22,8 @@ export interface Connection {
   readonly label: string
   readonly kind: 'key' | 'oauth'
   /** `damaged` (A1, 11/12): a file is there that does not open as this connection; never « not connected ». */
-  readonly state: 'missing' | 'connected' | 'expired' | 'damaged'
+  /** `locked`: the vault's key rotated and this row is not readable yet (A1, #207); never a gesture. */
+  readonly state: 'missing' | 'connected' | 'expired' | 'damaged' | 'locked'
   /** `true` only when served so: the vault's key read (absent or anything else, not usable). */
   readonly usable: boolean
   readonly account?: string | undefined
@@ -57,14 +58,15 @@ function connectionOf(raw: unknown): Connection | undefined {
   const { kind, state } = row
   if (connector === undefined) return undefined
   if (kind !== 'key' && kind !== 'oauth') return undefined
-  if (state !== 'missing' && state !== 'connected' && state !== 'expired' && state !== 'damaged') return undefined
+  if (state !== 'missing' && state !== 'connected' && state !== 'expired' && state !== 'damaged' && state !== 'locked') return undefined
   const can = recordOf(row.can)
   return {
     connector,
     label: textOf(row.label) ?? connector,
     kind,
     state,
-    usable: row.usable === true,
+    // A locked row is never usable, whatever else is served: « Momentanément indisponible. », no gesture.
+    usable: row.usable === true && state !== 'locked',
     account: textOf(row.account),
     at: instantOf(row.at),
     expiresAt: instantOf(row.expiresAt),
@@ -153,7 +155,8 @@ export function ConnectionsScreen(props: {
     } catch (failure) {
       setErrors(held => ({ ...held, [c.connector]: refusalOf(failure, c.label, t, gesture) }))
     }
-    await load()
+    // Refused (a DELETE's 500 without a code, say): the row stays as it was read, never re-read into a gap.
+    if (done) await load()
     inFlight.current = false
     setBusy(false)
     return done
@@ -189,9 +192,10 @@ export function ConnectionsScreen(props: {
           {rows.length === 0 ? <p className="mw-memory-none">{t('myConnNone')}</p> : rows.map((c) => {
             const error = errors[c.connector]
             // A gesture the core does not serve is never offered: absent route, no button (never a click that does nothing).
-            // A damaged connection is cleaned by « Déconnecter » alone: never a key typed over it (coordination, 11/12).
-            const keyOpen = keyFor === c.connector && c.kind === 'key' && c.state !== 'damaged' && c.usable && c.can.connect && face.connectKey !== undefined
-            const offersConnect = c.kind === 'key' && c.state !== 'damaged' && c.usable && c.can.connect && face.connectKey !== undefined && !keyOpen
+            // A damaged connection: « Reconnecter » (a new key replaces the file) where the core offers it,
+            // « Déconnecter » where it offers that; a closed vault, nothing (coordination, 11/12).
+            const keyOpen = keyFor === c.connector && c.kind === 'key' && c.usable && c.can.connect && face.connectKey !== undefined
+            const offersConnect = c.kind === 'key' && c.usable && c.can.connect && face.connectKey !== undefined && !keyOpen
             return (
               <div key={c.connector} className="mw-ctx-row" data-testid="connection-row" data-connector={c.connector} data-state={c.state}>
                 <p className="mw-ctx-small">
@@ -222,7 +226,7 @@ export function ConnectionsScreen(props: {
                       />
                     </label>
                     <p className="mw-ctx-muted">{t('myConnKeyHint')}</p>
-                    <button type="submit" className="mw-secondary" disabled={busy || !filled}>{t('myConnConnect')}</button>
+                    <button type="submit" className="mw-secondary" disabled={busy || !filled}>{t(c.state === 'damaged' ? 'myConnReconnect' : 'myConnConnect')}</button>
                     <button type="button" className="mw-text-button" onClick={() => { forget(); setKeyFor(undefined) }}>{t('cancel')}</button>
                   </form>
                 ) : leaving === c.connector ? (
@@ -235,7 +239,7 @@ export function ConnectionsScreen(props: {
                   <div className="mw-ctx-actions">
                     {offersConnect ? (
                       <button type="button" className="mw-secondary" disabled={busy} onClick={() => { setLeaving(undefined); setKeyFor(c.connector) }}>
-                        {t('myConnConnect')}
+                        {t(c.state === 'damaged' ? 'myConnReconnect' : 'myConnConnect')}
                       </button>
                     ) : undefined}
                     {c.usable && c.can.disconnect && c.state !== 'missing' && face.disconnect !== undefined ? (
@@ -303,7 +307,7 @@ export function connectionCardIsYours(
  */
 export function connectableHere(reach: ConnectionsReach | undefined, connector: string): Connection | undefined {
   const row = reach?.rows?.find(c => c.connector === connector)
-  return row !== undefined && row.kind === 'key' && row.state !== 'damaged' && row.usable && row.can.connect ? row : undefined
+  return row !== undefined && row.kind === 'key' && row.usable && row.can.connect ? row : undefined
 }
 
 /** @param reach - the page's connections. @param connector - an id. @returns the row, when it may be disconnected. */

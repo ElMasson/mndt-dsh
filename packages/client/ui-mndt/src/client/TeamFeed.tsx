@@ -128,7 +128,11 @@ function WebTurn(props: {
       <p className="mw-turn-failed" data-testid="chat-turn" data-status={turn.status}>
         <Icon name="AlertTriangle" size={14} />
         <span>
-          {t(word)}{turnEndWords(turn, t) === undefined ? '' : ` : ${turnEndWords(turn, t) ?? ''}`}{turn.eur === undefined ? '' : ` · ${euros(turn.eur)}`}
+          {t(word)}
+          {turnEndWords(turn, t) === undefined ? undefined : (
+            <>{' : '}<span data-testid="chat-turn-reason">{turnEndWords(turn, t)}</span></>
+          )}
+          {turn.eur === undefined ? '' : ` · ${euros(turn.eur)}`}
         </span>
         {traced}
       </p>
@@ -233,6 +237,11 @@ export interface WebCardProps {
   readonly fromHelp?: boolean | undefined
   /** The space's agents, to name the one a proposed task would run on. */
   readonly agents?: ReadonlyMap<string, ChatAgent> | undefined
+  /**
+   * Drawn in a channel's thread (ChannelThread says so): a proposed role is never validated there,
+   * « Refuser » only; it is read and validated in « À traiter », its gap shown (C on integ, 11/12).
+   */
+  readonly inThread?: boolean | undefined
   readonly t: ChatTranslate
 }
 
@@ -380,7 +389,8 @@ function DecisionCard(props: WebCardProps): ReactNode {
   const roleBlocked = card.kind === 'propose_role' && roleProposalBlock(roleProposal, props.roles) !== undefined
   const agentRole = proposal?.role === undefined ? undefined : props.roles?.find(r => r.id === proposal.role)
   const agentRoleUnknown = proposal?.role !== undefined && agentRole === undefined
-  const refuseOnly = roleBlocked || agentRoleUnknown || unreadable || modelGone || unmountedNow.length > 0
+  const roleElsewhere = card.kind === 'propose_role' && props.inThread === true
+  const refuseOnly = roleElsewhere || roleBlocked || agentRoleUnknown || unreadable || modelGone || unmountedNow.length > 0
     || contextUnreadable || contextStale || scheduleUnreadable || memoryUnreadable || moveUnreadable
   // The turn's agent asked, on behalf of the person who mentioned it and holds the rights; a field
   // the screen cannot read falls back to the person's line.
@@ -512,6 +522,7 @@ function DecisionCard(props: WebCardProps): ReactNode {
           )}
           {ownerOnly ? <p className="mw-decide-error" data-testid="proposal-owner-only">{t('proposeAgentOwnerOnly', { max: ADMIN_CEILING_EUR })}</p> : undefined}
           {memoryRefused === undefined ? undefined : <p className="mw-decide-error" data-testid="memory-refused">{memoryRefused}</p>}
+          {roleElsewhere ? <p className="mw-decide-error" data-testid="role-elsewhere">{t('roleProposalElsewhere')}</p> : undefined}
           <div className="mw-decide-buttons">
             {refuseOnly ? undefined : (
               <button type="button" className="mw-primary" disabled={busy || ownerOnly || memoryRefused !== undefined} onClick={() => { void decide('approved') }}>{t('webValidate')}</button>
@@ -636,6 +647,8 @@ export function WebMessage(props: {
   readonly foot?: ReactNode
   /** An agent's answer whose turn then failed: shown greyed, with what it announced said void. */
   readonly staleAfterFailure?: boolean | undefined
+  /** Drawn in a channel's thread: its cards are told so (a proposed role is not validated there). */
+  readonly inThread?: boolean | undefined
   /** The reader's address: what their own computer did unfolds for them alone. */
   readonly you?: string | undefined
   /** By agent, what the notice of its answer to this message already says. */
@@ -747,6 +760,9 @@ export function WebMessage(props: {
         m.text.trim() === ''
           ? <p className="mw-message-body mw-ctx-muted">{t('briefingEmpty')}</p>
           : <div className="mw-message-body mw-agent-text" data-testid="mission-report">{renderBrief(m.text, { plainHeadings: true })}</div>
+      ) : m.author.kind === 'system' ? (
+        // A host message this screen cannot read (no event, no published mission): nothing, never its text (C, 11/12).
+        undefined
       ) : (
         <p className="mw-message-body">{m.text}</p>
       )}
@@ -840,6 +856,7 @@ export function WebMessage(props: {
           offered={props.offered}
           roles={props.roles}
           channel={props.channel}
+          inThread={props.inThread}
           fromHelp={fromHelp}
           agents={agents}
           t={t}

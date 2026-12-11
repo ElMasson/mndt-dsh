@@ -179,6 +179,7 @@ describe('a memory card being written (`writing`, #195)', () => {
       draw(cardOf(company, { state: odd, canDecide: true }))
       const card = screen.getByTestId('chat-card')
       expect(card.getAttribute('data-state')).toBe('unknown')
+      expect(within(card).getByTestId('card-state-unknown').textContent).toBe('Cette carte est dans un état que cette page ne connaît pas : rien à faire ici.')
       expect(card.textContent).toContain('État inconnu')
       expect(card.textContent).not.toContain('Rejetée')
       expect(within(card).queryAllByRole('button')).toHaveLength(0)
