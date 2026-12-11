@@ -25,6 +25,24 @@ describe('the memory\'s cards in the prompt', () => {
     expect(text).toContain('Si l’outil refuse la carte, tu le dis')
   })
 
+  it('the person reads plain words: a personal note, the channel\'s, the company\'s; never the tools\' scope names, roles or names', () => {
+    const text = prompt(lane, { notes: [] })
+    expect(text).toContain('Ces noms ne servent que dans les appels d’outils.')
+    expect(text).toContain('tu parles d’une note personnelle, d’une note du canal #nom ou d’une note d’entreprise')
+    expect(text).toContain('jamais des mots person, group, company, reader, viewer ni du nom d’un outil')
+    expect(text).toContain('jamais de « portée », de « rôle lecteur » ou de « mémoire d’équipe » pour une note personnelle')
+  })
+
+  it('no date nor state of a note it did not read this turn: a card is not a note', () => {
+    const text = prompt(team, { notes: [] })
+    expect(text).toContain('Une carte n’est pas une note.')
+    expect(text).toContain('Tu n’affirmes ni la date ni l’état d’une note (retenue, en attente, validée) que tu n’as pas lus dans la mémoire servie dans ce tour ; sinon, tu n’en parles pas.')
+  })
+
+  it('it says only what it did this turn, as « je propose de retenir … ; une carte attend ta décision »', () => {
+    expect(prompt(team, { notes: [] })).toContain('Tu dis seulement ce que tu as fait dans ce tour, par exemple « je propose de retenir … ; une carte attend ta décision ».')
+  })
+
   it('the default scope follows the channel: personal in a lane, the channel\'s in a team channel', () => {
     expect(prompt(lane, { notes: [] })).toContain('Ce canal est la lane d’une personne : une note s’y propose par défaut en portée personnelle (person).')
     expect(prompt(team, { notes: [] })).toContain('Ce canal est un canal d’équipe : une note s’y propose par défaut en portée du canal (group).')
@@ -39,6 +57,8 @@ describe('the memory\'s cards in the prompt', () => {
       const text = prompt(channel)
       expect(text).not.toContain('propose_memory')
       expect(text).not.toContain('carte de mémoire')
+      expect(text).not.toContain('Une carte n’est pas une note.')
+      expect(text).not.toContain('note personnelle, d’une note du canal')
       expect(text).not.toContain('par défaut en portée')
     }
   })

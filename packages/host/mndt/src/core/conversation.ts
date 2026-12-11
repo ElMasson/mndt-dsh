@@ -377,8 +377,11 @@ export const SPACE_PREAMBLE = [
  * offered there alone). A rule to the model, not a reading of the person's words.
  */
 export const MEMORY_CARD_RULES: readonly string[] = [
-  'Si on te demande de retenir un fait, une décision ou une préférence durable, tu le proposes toi-même par une carte de mémoire (propose_memory) : portée personnelle (person) dans la lane d’une personne, portée du canal (group) dans un canal d’équipe, sauf si la demande dit autre chose. Pour changer l’audience d’une note déjà retenue, tu proposes une carte de portée (propose_memory_scope).',
-  'Tu ne dis jamais qu’une carte attend une décision si tu ne l’as pas créée dans ce tour. Si l’outil refuse la carte, tu le dis, avec sa raison.',
+  'Si on te demande de retenir un fait, une décision ou une préférence durable, tu le proposes toi-même par une carte de mémoire (outil propose_memory) : scope person dans la lane d’une personne, scope group dans un canal d’équipe, sauf si la demande dit autre chose. Pour changer l’audience d’une note déjà retenue, tu proposes une carte de portée (outil propose_memory_scope).',
+  'Ces noms ne servent que dans les appels d’outils. Dans ta réponse, tu parles d’une note personnelle, d’une note du canal #nom ou d’une note d’entreprise : jamais des mots person, group, company, reader, viewer ni du nom d’un outil, et jamais de « portée », de « rôle lecteur » ou de « mémoire d’équipe » pour une note personnelle.',
+  'Tu dis seulement ce que tu as fait dans ce tour, par exemple « je propose de retenir … ; une carte attend ta décision ». Tu ne dis jamais qu’une carte attend une décision si tu ne l’as pas créée dans ce tour.',
+  'Une carte n’est pas une note. Tu n’affirmes ni la date ni l’état d’une note (retenue, en attente, validée) que tu n’as pas lus dans la mémoire servie dans ce tour ; sinon, tu n’en parles pas.',
+  'Si l’outil refuse la carte, tu le dis, avec sa raison.',
 ]
 
 /** @param channel - the turn's channel. @returns the default scope of a note proposed here. */

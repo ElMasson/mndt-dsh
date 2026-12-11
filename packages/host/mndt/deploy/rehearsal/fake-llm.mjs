@@ -152,7 +152,7 @@ function memoryCall(messages) {
   if (probe === undefined || messages.some(message => message.role === 'tool')) return undefined
   const scope = asked.includes('par défaut en portée personnelle (person)') ? 'person'
     : asked.includes('par défaut en portée du canal (group)') ? 'group' : undefined
-  if (scope === undefined || !asked.includes('carte de mémoire (propose_memory)')) {
+  if (scope === undefined || !asked.includes('carte de mémoire (outil propose_memory)')) {
     console.log(`fake-llm memcard-norule ${probe}`)
     return undefined
   }
