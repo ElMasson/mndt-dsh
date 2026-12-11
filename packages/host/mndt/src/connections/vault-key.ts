@@ -1,0 +1,165 @@
+/**
+ * The vault's key, read from Scaleway's Secret Manager (acces_secret_manager_25-11.md).
+ *
+ * Read once at start, then every 5 minutes while it is missing, with an API key of an
+ * IAM application that may only read this secret's versions. The key stays in memory:
+ * never on the disk, in a log, or in the state. Without it the workbench runs, and no
+ * personal connection is usable (`usable: false`); nothing falls back to a clear text.
+ *
+ * The reader's settings come from a file outside /state (MNDT_VAULT_READER_FILE, mode
+ * 600, read-only in the workbench), never from the environment, which every child
+ * process inherits: SCW_SECRET_KEY, MNDT_VAULT_SECRET_ID and MNDT_VAULT_REGION.
+ */
+import { readFile } from 'node:fs/promises'
+import type { VaultKey } from './vault.ts'
+
+/** Why the key is not loaded, by category: the operator's log says it, never the answer. */
+export type VaultKeyCause = 'unconfigured' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed'
+
+/** The reader's settings. */
+export interface VaultReader {
+  /** The IAM application's secret key (X-Auth-Token). */
+  readonly token: string
+  readonly secretId: string
+  readonly region: string
+}
+
+/** How long between two reads while the key is missing. */
+export const VAULT_KEY_RETRY_MS = 5 * 60_000
+
+/** A Secret Manager identifier: a UUID. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A Scaleway region (fr-par, nl-ams, pl-waw). */
+const REGION = /^[a-z]{2}-[a-z]{3}$/
+
+/**
+ * @param text - the reader file's text (KEY=value lines).
+ * @returns its settings, or undefined when one is missing or malformed.
+ */
+export function readerOf(text: string): VaultReader | undefined {
+  const values = new Map<string, string>()
+  for (const line of text.split('\n')) {
+    const at = line.indexOf('=')
+    if (line.trim().startsWith('#') || at < 1) continue
+    values.set(line.slice(0, at).trim(), line.slice(at + 1).trim().replace(/^(['"])(.*)\1$/, '$2'))
+  }
+  const token = values.get('SCW_SECRET_KEY') ?? ''
+  const secretId = values.get('MNDT_VAULT_SECRET_ID') ?? ''
+  const region = values.get('MNDT_VAULT_REGION') ?? 'fr-par'
+  if (!UUID.test(token) || !UUID.test(secretId) || !REGION.test(region)) return undefined
+  return { token, secretId, region }
+}
+
+/**
+ * @param payload - the secret version's data, decoded from the API's base64.
+ * @returns the 32-byte key: the payload itself, or the base64 text of 32 bytes.
+ */
+export function keyOf(payload: Buffer): Buffer | undefined {
+  if (payload.length === 32) return payload
+  const text = payload.toString('utf8').trim()
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(text)) return undefined
+  const decoded = Buffer.from(text, 'base64')
+  return decoded.length === 32 ? decoded : undefined
+}
+
+/** The source of the vault's key. */
+export class VaultKeySource {
+  readonly #readerFile: string | undefined
+  readonly #fetch: typeof fetch
+  readonly #warn: (line: string) => void
+  readonly #retryMs: number
+  #key: VaultKey | undefined
+  #cause: VaultKeyCause | undefined
+  #said: string | undefined
+  #timer: ReturnType<typeof setTimeout> | undefined
+
+  /**
+   * @param options - where the reader's settings are (absent: the vault is off, said once),
+   * the fetch to use, where the operator is told, how long between two reads.
+   */
+  constructor(options: {
+    readonly readerFile?: string | undefined
+    readonly fetch?: typeof fetch
+    readonly warn: (line: string) => void
+    readonly retryMs?: number
+  }) {
+    this.#readerFile = options.readerFile === '' ? undefined : options.readerFile
+    this.#fetch = options.fetch ?? fetch
+    this.#warn = options.warn
+    this.#retryMs = options.retryMs ?? VAULT_KEY_RETRY_MS
+  }
+
+  /** @returns the keys read now (the current one), none while it is missing. */
+  keys(): readonly VaultKey[] {
+    return this.#key === undefined ? [] : [this.#key]
+  }
+
+  /** @returns why the key is missing, when it is. */
+  cause(): VaultKeyCause | undefined {
+    return this.#key === undefined ? this.#cause : undefined
+  }
+
+  /** @param line - a fact for the operator, said once until it changes. */
+  #say(line: string): void {
+    if (this.#said === line) return
+    this.#said = line
+    this.#warn(line)
+  }
+
+  /** Read the key now; while it is missing, read again later. @returns whether it is loaded. */
+  async load(): Promise<boolean> {
+    if (this.#timer !== undefined) { clearTimeout(this.#timer); this.#timer = undefined }
+    const outcome = await this.#read()
+    if ('key' in outcome) {
+      this.#key = outcome.key
+      this.#cause = undefined
+      this.#say(`mndt: vault key loaded (version ${outcome.key.version})`)
+      return true
+    }
+    this.#cause = outcome.cause
+    if (outcome.cause === 'unconfigured') {
+      this.#say('mndt: no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off')
+      return false
+    }
+    this.#say(`mndt: vault key unavailable (${outcome.cause}): no personal connection is usable; read again every ${Math.round(this.#retryMs / 60_000)} min`)
+    this.#timer = setTimeout(() => { void this.load() }, this.#retryMs)
+    this.#timer.unref()
+    return false
+  }
+
+  /** Stop reading again (the plugin unloads). */
+  stop(): void {
+    if (this.#timer !== undefined) clearTimeout(this.#timer)
+    this.#timer = undefined
+  }
+
+  /** @returns the key read, or why not. */
+  async #read(): Promise<{ readonly key: VaultKey } | { readonly cause: VaultKeyCause }> {
+    if (this.#readerFile === undefined) return { cause: 'unconfigured' }
+    let reader: VaultReader | undefined
+    try {
+      reader = readerOf(await readFile(this.#readerFile, 'utf8'))
+    } catch {
+      return { cause: 'unconfigured' }
+    }
+    if (reader === undefined) return { cause: 'malformed' }
+    const url = `https://api.scaleway.com/secret-manager/v1beta1/regions/${reader.region}/secrets/${reader.secretId}/versions/latest/access`
+    let response: Response
+    try {
+      response = await this.#fetch(url, { headers: { 'x-auth-token': reader.token }, signal: AbortSignal.timeout(15_000) })
+    } catch {
+      return { cause: 'unreachable' }
+    }
+    if (response.status === 401 || response.status === 403) return { cause: 'unauthorized' }
+    if (response.status === 404) return { cause: 'not-found' }
+    if (!response.ok) return { cause: 'unreachable' }
+    let body: unknown
+    try { body = await response.json() } catch { return { cause: 'malformed' } }
+    const data = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).data : undefined
+    const revision = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).revision : undefined
+    if (typeof data !== 'string') return { cause: 'malformed' }
+    const key = keyOf(Buffer.from(data, 'base64'))
+    if (key === undefined) return { cause: 'malformed' }
+    return { key: { key, version: typeof revision === 'number' || typeof revision === 'string' ? String(revision) : 'latest' } }
+  }
+}

@@ -6,6 +6,7 @@
  * service, so the page and the HTTP face never disagree about the state, and it
  * starts the HTTP face only when the deployment gives it a port.
  */
+import { ConnectionVault, missingConnections, VaultKeySource } from './connections/index.ts'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -324,6 +325,17 @@ export class WorkbenchGateway extends TypertRemoteService {
       return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined),
         person => held.get(person.trim().toLowerCase())?.domains ?? [])
     }
+    // The members' personal connections (contract of 04/12): a vault beside the state, its key read
+    // from Secret Manager with the reader file outside /state (MNDT_VAULT_READER_FILE).
+    const vaultKey = new VaultKeySource({ readerFile: process.env.MNDT_VAULT_READER_FILE, warn: (line) => { warnOperator(ctx, line) } })
+    const vault = new ConnectionVault(join(dirname(this.statePath), 'vault'), () => vaultKey.keys())
+    ctx.effect(() => {
+      void vaultKey.load()
+      return () => { vaultKey.stop() }
+    }, 'mndt: vault key')
+    // Enforced only when the space says so (MNDT_PERSONAL_CONNECTIONS=1): until each connector's
+    // launcher takes its actor's secret, a turn keeps the space's own account.
+    const enforced = process.env.MNDT_PERSONAL_CONNECTIONS === '1'
     const turns = new TurnScheduler({
       service: this.service,
       engine,
@@ -334,6 +346,9 @@ export class WorkbenchGateway extends TypertRemoteService {
       timeZone: this.timeZoneFor(ctx),
       modelRoles,
       ...(turnMemory === undefined ? {} : { memory: turnMemory }),
+      ...(enforced
+        ? { connections: { missing: (actor: string, servers: readonly string[]) => missingConnections(vault, actor, servers) } }
+        : {}),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
@@ -385,6 +400,7 @@ export class WorkbenchGateway extends TypertRemoteService {
           ...(gatewaySecret === undefined ? {} : { gatewaySecret }),
         },
         grants: this.grants,
+        connections: { vault },
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),

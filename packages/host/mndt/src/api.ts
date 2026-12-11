@@ -48,7 +48,9 @@ import type { PageState } from './types.ts'
 import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
-import type { Channel, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
+import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
+import { ConnectionBusy, connectionEntry, keyShape, keysOf, maskPastedKeys, myConnections, stateOf, teamConnections, VaultUnavailable } from './connections/index.ts'
+import type { PersonalConnections } from './connections/index.ts'
 
 /** One request as the handler sees it. */
 export interface MndtApiRequest {
@@ -167,6 +169,11 @@ export interface MndtApiOptions {
   readonly connectors?: () => Promise<readonly ConnectorInfo[]>
   /** The models an agent may be given (the priced routes), for the agent form. */
   readonly models?: () => Promise<readonly ModelChoice[]>
+  /**
+   * The members' personal connections (contract of 04/12): their vault, sealed under a
+   * key read from Secret Manager. Absent: /me/connections and /connections answer 404.
+   */
+  readonly connections?: PersonalConnections
   /** Agent turns of mentions; without it, a mention queues a turn nobody runs. */
   readonly turns?: TurnScheduler
   /** Runs a task by hand (POST /schedules/:id/run). */
@@ -223,6 +230,24 @@ export type MndtApi = (request: MndtApiRequest) => Promise<MndtApiResponse>
 /** @param status - HTTP status. @param body - JSON body. @returns the response. */
 function respond(status: number, body: unknown): MndtApiResponse {
   return { status, body }
+}
+
+/** The closed list of a connection's refusals (contract of 04/12, §6), with their statuses. */
+const CONNECTION_REFUSALS = {
+  'not-in-catalog': { status: 404, error: 'ce connecteur n’est pas au catalogue' },
+  'key-rejected': { status: 400, error: 'cette clé est refusée' },
+  'connector-busy': { status: 409, error: 'ce connecteur est en cours de changement' },
+  'not-allowed': { status: 403, error: 'refusé' },
+  'vault-unavailable': { status: 503, error: 'le coffre des connexions est momentanément indisponible' },
+} as const
+
+/**
+ * @param code - a code of the closed list.
+ * @returns its refusal: the screen reads its code alone, never its text, which names no key.
+ */
+function connectionRefusal(code: keyof typeof CONNECTION_REFUSALS): MndtApiResponse {
+  const refusal = CONNECTION_REFUSALS[code]
+  return respond(refusal.status, { error: refusal.error, code })
 }
 
 /** @param error - a thrown value. @returns its message. */
@@ -773,7 +798,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     }
 
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'messages') {
-      const text = typeof input.text === 'string' ? input.text : ''
+      // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
+      const written = typeof input.text === 'string' ? input.text : ''
+      const known = options.connections === undefined ? [] : await keysOf(options.connections.vault, identity).catch(() => [])
+      const text = maskPastedKeys(written, known).text
       const replyTo = typeof input.replyTo === 'string' ? input.replyTo : undefined
       const message = await service.postMessage(channel.id, identity, text, replyTo)
       // A reply to an agent's escalated question, by a member who may write,
@@ -1343,7 +1371,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const snapshot = await service.snapshot()
         const visible = (await service.listApprovals(state))
           .filter(approval => canReadApproval(reader, approval))
-          .map(approval => servedCard(reader, { ...approval, canDecide: reader.decider && approval.state === 'pending', ...cardRuns(approval, snapshot) }, snapshot))
+          .map(approval => servedCard(reader, {
+            ...approval,
+            // A connection card is decided by its requester alone, never by a role (contract of 04/12, §4).
+            canDecide: approval.kind === 'propose_connection'
+              ? approval.state === 'pending' && approval.requestedBy.trim().toLowerCase() === identity.trim().toLowerCase()
+              : reader.decider && approval.state === 'pending',
+            ...cardRuns(approval, snapshot),
+          }, snapshot))
         // A memory card is decided by whoever the base lets write its note (B's canApprove), not by role.
         const memory = options.memory?.ready()
         const withMemory = memory === undefined || options.memory === undefined
@@ -1426,12 +1461,15 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       }
 
       if (request.method === 'POST' && path === '/approvals') {
-        const denied = await authorise(identity, 'workflows.write')
-        if (denied !== undefined) return denied
         const input = parseBody(request.body)
+        // A connection card is its actor's own account: any member may be offered to connect theirs (checked below).
+        if (input.kind !== 'propose_connection') {
+          const denied = await authorise(identity, 'workflows.write')
+          if (denied !== undefined) return denied
+        }
         const kind = input.kind
         if (kind !== 'send-email' && kind !== 'publish' && kind !== 'spend' && kind !== 'delete' && kind !== 'propose_agent' && kind !== 'propose_context'
-          && kind !== 'propose_schedule' && kind !== 'propose_memory' && kind !== 'propose_memory_scope') {
+          && kind !== 'propose_schedule' && kind !== 'propose_memory' && kind !== 'propose_memory_scope' && kind !== 'propose_connection') {
           return respond(400, { error: `unknown approval kind: ${String(kind)}` })
         }
         // A propose_agent card carries the agent to create: the fields of POST /agents,
@@ -1524,6 +1562,40 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             throw error
           }
         }
+        // A connection card (contract of 04/12, §4): the turn's actor's own account, filed in their lane.
+        let connectionProposal: ConnectionProposal | undefined
+        let connectionLane: string | undefined
+        let connectionAsker: string | undefined
+        if (kind === 'propose_connection') {
+          const connections = options.connections
+          if (connections === undefined) return respond(404, { error: 'cet espace n’a pas de connexions personnelles', code: 'not-in-catalog' })
+          if (thread === undefined) return respond(400, { error: 'a propose_connection card is asked from a channel turn' })
+          const rawConnection = typeof input.connectionProposal === 'object' && input.connectionProposal !== null ? input.connectionProposal as Record<string, unknown> : {}
+          const entry = typeof rawConnection.connector === 'string' ? connectionEntry(rawConnection.connector) : undefined
+          if (entry === undefined) return connectionRefusal('not-in-catalog')
+          const action = rawConnection.action
+          if (action !== 'connect' && action !== 'disconnect') return respond(400, { error: 'action must be connect or disconnect', code: 'missing-fields' })
+          const asked = ((await service.messages(thread.channelId)).find(m => m.id === thread.messageId))?.author
+          connectionAsker = asked?.kind === 'human' ? asked.email.trim().toLowerCase() : undefined
+          if (connectionAsker === undefined) return respond(400, { error: 'a propose_connection card is asked for the person of the turn', code: 'no-actor' })
+          // Asked as the turn's actor (the approvals connector acts as them), never for someone else.
+          if (connectionAsker !== identity.trim().toLowerCase()) return connectionRefusal('not-allowed')
+          // Nothing to propose: already connected (connect), or not connected (disconnect). Said to the agent.
+          const state = stateOf((await connections.vault.connectionsOf(connectionAsker)).get(entry.connector), new Date())
+          if (action === 'connect' && state === 'connected') return respond(409, { error: `${entry.label} est déjà connecté pour cette personne`, code: 'already-connected' })
+          if (action === 'disconnect' && state === 'missing') return respond(409, { error: `${entry.label} n’est pas connecté pour cette personne`, code: 'not-connected' })
+          const asker = connectionAsker
+          const cards = (await service.listApprovals('all')).filter(card => card.kind === 'propose_connection' && card.requestedBy === asker
+            && card.connectionProposal?.connector === entry.connector && card.connectionProposal.action === action)
+          if (cards.some(card => card.state === 'pending')) return respond(409, { error: 'cette carte attend déjà sa personne', code: 'already-proposed' })
+          // « Pas maintenant » holds 24 h: no identical card again before.
+          const day = Date.now() - 24 * 3600_000
+          if (cards.some(card => card.state === 'rejected' && Date.parse(card.decidedAt ?? '') > day)) {
+            return respond(409, { error: 'cette personne a répondu « pas maintenant » il y a moins de 24 h', code: 'recently-declined' })
+          }
+          connectionProposal = { connector: entry.connector, action }
+          connectionLane = (await service.laneOf(asker)).id
+        }
         // A personal note's card: in its person's lane, never in a team channel where others would read its text.
         const personalLane = memoryProposal?.scope.kind === 'person' ? (await service.laneOf(memoryProposal.scope.id)).id : undefined
         const asked = service.requestApproval({
@@ -1531,20 +1603,25 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           title: typeof input.title === 'string' && input.title.trim() !== ''
             ? input.title
             : proposal !== undefined ? `Créer l'agent ${proposal.name}` : kind === 'propose_context' ? 'Contexte du canal' : kind === 'propose_schedule' ? 'Tâche'
-              : memoryProposal !== undefined ? `Mémoire : ${memoryProposal.text.slice(0, 60)}` : memoryScopeProposal !== undefined ? 'Déplacer une note' : '',
+              : connectionProposal !== undefined ? `${connectionProposal.action === 'connect' ? 'Connecter' : 'Déconnecter'} ${connectionEntry(connectionProposal.connector)?.label ?? ''}`
+                : memoryProposal !== undefined ? `Mémoire : ${memoryProposal.text.slice(0, 60)}` : memoryScopeProposal !== undefined ? 'Déplacer une note' : '',
           payload: typeof input.payload === 'object' && input.payload !== null ? input.payload : {},
-          requestedBy: identity,
+          // A connection card is asked for the turn's actor: their account, theirs to settle.
+          requestedBy: connectionAsker ?? identity,
           ...(typeof input.missionId === 'string' ? { missionId: input.missionId } : {}),
           // The turn's agent, from the running turn itself: never what a request says. A card for someone's
           // personal note goes to their lane alone, never in the channel's thread (C on #195).
-          ...(thread === undefined ? {} : personalLane !== undefined
-            ? { channelId: personalLane, requestedByAgent: thread.agent }
-            : { channelId: thread.channelId, messageId: thread.messageId, requestedByAgent: thread.agent }),
+          ...(thread === undefined ? {} : connectionLane !== undefined
+            ? { channelId: connectionLane, requestedByAgent: thread.agent }
+            : personalLane !== undefined
+              ? { channelId: personalLane, requestedByAgent: thread.agent }
+              : { channelId: thread.channelId, messageId: thread.messageId, requestedByAgent: thread.agent }),
           ...(proposal === undefined ? {} : { proposal }),
           ...(contextProposal === undefined ? {} : { contextProposal }),
           ...(scheduleProposal === undefined ? {} : { scheduleProposal }),
           ...(memoryProposal === undefined ? {} : { memoryProposal }),
           ...(memoryScopeProposal === undefined ? {} : { memoryScopeProposal }),
+          ...(connectionProposal === undefined ? {} : { connectionProposal }),
         })
         // A card refused as asked (an invalid proposal, no title) is the caller's mistake.
         try {
@@ -1561,6 +1638,22 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // may (visibility.ts). Unreadable reads as absent, never as forbidden.
         const card = (await service.snapshot()).approvals.find(candidate => candidate.id === id)
         if (card === undefined || !canReadApproval(await readerOf(identity), card)) return respond(404, { error: `no approval ${id}` })
+        // A connection card (contract of 04/12, §4): never approved by a decision (it is when the host sees the
+        // connection made or removed); « Pas maintenant » by its requester alone, with no reason needed.
+        if (card.kind === 'propose_connection') {
+          const input = parseBody(request.body)
+          if (input.decision !== 'approved' && input.decision !== 'rejected') return respond(400, { error: 'decision must be approved or rejected' })
+          if (input.decision === 'approved' || card.requestedBy.trim().toLowerCase() !== identity.trim().toLowerCase()) return connectionRefusal('not-allowed')
+          if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+          try {
+            const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason : undefined
+            return respond(200, { approval: await service.decideApproval(id, identity, 'rejected', reason) })
+          } catch (error) {
+            const decided = isRefusal(error) && /already/.test(error.message)
+            if (decided) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+            throw error
+          }
+        }
         // A memory card: decided by whoever the base lets write its note, in their own name (B's canApprove).
         if (card.kind === 'propose_memory' || card.kind === 'propose_memory_scope') {
           const memory = options.memory
@@ -1820,6 +1913,56 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           createdBy: identity,
         })
         return respond(201, { memory: note })
+      }
+
+      // A member's own connections (contract of 04/12, §1-§3): states and gestures, never a value.
+      if (path === '/me/connections' || path.startsWith('/me/connections/')) {
+        const connections = options.connections
+        if (connections === undefined) return respond(404, { error: `no route ${request.method} ${path}` })
+        if (request.method === 'GET' && path === '/me/connections') {
+          return respond(200, { connections: await myConnections(connections.vault, identity) })
+        }
+        const parts = path.split('/')
+        const connector = decodeURIComponent(parts[3] ?? '')
+        const keyRoute = request.method === 'POST' && parts.length === 5 && parts[4] === 'key'
+        const removeRoute = request.method === 'DELETE' && parts.length === 4
+        if (!keyRoute && !removeRoute) return respond(404, { error: `no route ${request.method} ${path}` })
+        const entry = connectionEntry(connector)
+        if (entry === undefined) return connectionRefusal('not-in-catalog')
+        // A person of the space connects their own accounts: anyone with a role, never a stranger the proxy let through.
+        const table = await grants.grants()
+        if (!table.ok) return unreadableGrants(table.reason)
+        if (roleOf(table.grants, identity) === undefined) return connectionRefusal('not-allowed')
+        try {
+          if (keyRoute) {
+            if (entry.kind !== 'key') return connectionRefusal('not-allowed')
+            if (!connections.vault.usable()) return connectionRefusal('vault-unavailable')
+            const key = keyShape(parseBody(request.body).key)
+            if (key === undefined) return connectionRefusal('key-rejected')
+            await connections.vault.put(identity, entry.connector, key)
+            await service.recordConnection(identity, entry.connector, 'connected')
+            await service.settleConnectionCards(identity, entry.connector, 'connect')
+            return respond(204, undefined)
+          }
+          // The vault's file goes even when its key is not read: removing needs no key.
+          await connections.vault.remove(identity, entry.connector)
+          await service.recordConnection(identity, entry.connector, 'removed')
+          await service.settleConnectionCards(identity, entry.connector, 'disconnect')
+          return respond(204, undefined)
+        } catch (error) {
+          if (error instanceof ConnectionBusy) return connectionRefusal('connector-busy')
+          if (error instanceof VaultUnavailable) return connectionRefusal('vault-unavailable')
+          throw error
+        }
+      }
+
+      // The team's grid (contract of 04/12, §7): who connected what, for those who decide. No account, no value, no gesture.
+      if (request.method === 'GET' && path === '/connections' && options.connections !== undefined) {
+        const table = await grants.grants()
+        if (!table.ok) return unreadableGrants(table.reason)
+        if (!can(table.grants, identity, 'rights.write').allowed) return connectionRefusal('not-allowed')
+        const members = table.grants.map(grant => grant.subject)
+        return respond(200, { connections: await teamConnections(options.connections.vault, members) })
       }
 
       // « Mon ordinateur », for the agents: one action on the computer of the person
@@ -2403,7 +2546,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             outcome: answer.status === 200 ? 'applied' : `not applied: authority answered ${answer.status}`,
           })
           // The authority's own answer is not relayed: its status, with the host's words.
-          if (answer.status === 200) return respond(200, { applied: true, subject, role: next })
+          if (answer.status === 200) {
+            // A member who leaves takes no connection with them, and leaves none behind (conception §2).
+            if (next === undefined && options.connections !== undefined) {
+              const removed = await options.connections.vault.removeMember(subject).catch(() => 0)
+              if (removed > 0) await service.recordConnection(subject, '*', 'removed-with-member')
+            }
+            return respond(200, { applied: true, subject, role: next })
+          }
           warnInternal(`mndt: the role authority answered ${answer.status}: ${JSON.stringify(answer.body).slice(0, 300)}`)
           return respond(answer.status, { error: 'the authority refused the change: the role is unchanged', code: 'authority-refused' })
         })
@@ -2417,7 +2567,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       if (request.method === 'GET' && path === '/connectors') {
         const mounted = options.connectors === undefined ? [] : await options.connectors()
         // Whether the space has a memory base: the approvals connector offers the memory's cards then alone.
-        return respond(200, { connectors: mounted, memory: options.memory !== undefined })
+        // Whether its members connect their own accounts: the approvals connector offers propose_connection then alone.
+        return respond(200, { connectors: mounted, memory: options.memory !== undefined, connections: options.connections !== undefined })
       }
 
       if (path === '/agents' || path.startsWith('/agents/') || path === '/channels' || path.startsWith('/channels/')) {
