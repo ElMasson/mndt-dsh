@@ -15,6 +15,7 @@ import { RolesScreen, rolesOf } from './roles.tsx'
 import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
+import { AgentsSpaceScreen, agentsSpaceOf, isAgentsKind } from './agentsSpace.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -194,7 +195,7 @@ export interface TeamFrame {
 }
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
-type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections' | 'team-connections'
+type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections' | 'team-connections' | 'agents-space'
 
 /**
  * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
@@ -310,6 +311,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   // The thread's cards, decided ones included (who and when), read apart from the page state.
   const [chatCards, setChatCards] = useState<readonly ThreadCard[] | undefined>(undefined)
+  // The agents' space (B7), held apart: never a channel of the lists, the selects or the labels.
+  const [agentsSpace, setAgentsSpace] = useState<ChatChannel | undefined>(undefined)
+  // The space no longer served while it is shown (withdrawn, or a second one served): back to the lane's place.
+  useEffect(() => {
+    if (view === 'agents-space' && agentsSpace === undefined) setView('chat')
+  }, [view, agentsSpace])
   const [cardsError, setCardsError] = useState<string | undefined>(undefined)
   // The agents' open questions after their peers' help, across the reader's channels: À traiter.
   const [escalations, setEscalations] = useState<readonly OpenEscalation[]>([])
@@ -366,14 +373,18 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     try {
       const [channels, agents] = await Promise.all([chat.channels(), chat.agents()])
       // A read that left before the page's last change would undo what is shown of it.
-      if (started >= lastWrite.current) setChatChannels(channels)
+      // One filter at the source: the agents' space is shown by its own screen alone, on the team page.
+      if (started >= lastWrite.current) {
+        setChatChannels(channels.filter(c => !isAgentsKind(c)))
+        setAgentsSpace(team === undefined ? undefined : agentsSpaceOf(channels))
+      }
       setChatAgents(agents)
       setChatError(undefined)
       if (!arrived.current) {
         arrived.current = true
         // The person lands in their lane, or else in their first team channel; on the team page with
         // neither, on the arrival screen that says so (never on a page of the advanced mode).
-        const first = channels.find(c => c.kind === 'solo') ?? channels[0]
+        const first = channels.find(c => c.kind === 'solo') ?? channels.find(c => !isAgentsKind(c))
         if (first !== undefined) setChatId(held => held ?? first.id)
         if (team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
         else if (first === undefined) fallBack()
@@ -1055,7 +1066,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     return (
       <TeamShell
         t={t}
-        place={place}
+        place={view === 'agents-space' ? 'agents-space' : place}
         onPlace={(next) => {
           if (next === 'lane') {
             const lane = chatChannels?.find(c => c.kind === 'solo')
@@ -1083,6 +1094,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         live={error === undefined}
         scheduled={scheduledOn}
         machine={machinesOn}
+        agentsSpace={agentsSpace !== undefined}
       >
         <ConnectionsContext.Provider value={connectionsReach}>{page}</ConnectionsContext.Provider>
       </TeamShell>
@@ -2239,6 +2251,27 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 </ul>
               )}
             </section>
+          )}
+          {view !== 'agents-space' || agentsSpace === undefined || chat === undefined ? undefined : (
+            <AgentsSpaceScreen
+              chat={chat}
+              space={agentsSpace}
+              agents={chatAgents}
+              owner={state.role === 'owner'}
+              names={team.names}
+              nameOf={subject => shownName(subject, team.names)}
+              openCard={(id) => {
+                // A card opens where it is decided, if this reader can see it: its channel, or « À traiter ».
+                const card = chatCards?.find(c => c.id === id)
+                if (card === undefined) return undefined
+                const where = chatChannels?.find(c => c.id === card.channelId)
+                if (where !== undefined) return () => { setChatId(where.id); setView('chat') }
+                return pendingCards.some(c => c.id === id) ? () => { setView('pending') } : undefined
+              }}
+              you={state.you}
+              onChanged={loadChat}
+              t={tc}
+            />
           )}
           {view !== 'machine' || !machinesOn || chat === undefined ? undefined : (
             <MachineScreen face={chat} canSeeMembers={state.canAdmin === true} names={team.names} title={t('shell.machine')} t={tc} />

@@ -199,6 +199,15 @@ export function ChannelThread(props: {
   readonly isOwner?: boolean | undefined
   /** Whether the reader's answer to an agent counts (workflows.write). */
   readonly canAnswer?: boolean | undefined
+  /**
+   * A channel where people do not write (the agents' space, B7): its fixed label, the fixed line in
+   * place of the composer, and what the page puts under each message. No gesture of writing.
+   */
+  readonly closed?: {
+    readonly label: string
+    readonly says: string
+    readonly foot: (message: ChatMessage) => ReactNode
+  } | undefined
   /** A text to put in the composer from elsewhere (the panel's « Demander à @agent »). */
   readonly seed?: { readonly text: string; readonly at: number } | undefined
   /** An empty lane's welcome: the team channels open to the person, the cards waiting. */
@@ -330,7 +339,7 @@ export function ChannelThread(props: {
     .sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0))
 
   return (
-    <section className="mndt-thread" aria-label={channel.kind === 'solo' ? t('lane') : `# ${channel.title || channel.name}`}>
+    <section className="mndt-thread" aria-label={props.closed?.label ?? (channel.kind === 'solo' ? t('lane') : `# ${channel.title || channel.name}`)}>
       <div className="mndt-thread-feed" data-testid="chat-thread" ref={feed} onScroll={followed}>
         {error === undefined ? undefined : <p role="alert" className="mndt-error mndt-error-banner">{t('unreadable', { reason: error })}</p>}
         {props.cardsError === undefined ? undefined : (
@@ -349,7 +358,7 @@ export function ChannelThread(props: {
           ) : channel.kind === 'direct' ? (
             // A direct has no agent to add: its agents are those every participant may use (the core's).
             <p className="mw-feed-empty" data-testid="chat-empty">{t('directEmpty')}</p>
-          ) : channel.kind !== 'solo' && !props.agents.some(a => channel.agents.includes(a.id) && a.retiredAt === undefined) ? (
+          ) : props.closed === undefined && channel.kind !== 'solo' && !props.agents.some(a => channel.agents.includes(a.id) && a.retiredAt === undefined) ? (
             // A new channel no agent reads says so, with the gesture when the person may add one:
             // never a silent channel where a question waits for an answer that cannot come.
             <ChannelWelcome addable={props.arrival?.addable} t={t} />
@@ -361,6 +370,7 @@ export function ChannelThread(props: {
               {place.newDay ? <DaySeparator at={m.createdAt} /> : undefined}
               <WebMessage
                 message={m}
+                foot={props.closed?.foot(m)}
                 staleAfterFailure={turnFailedFor(m, thread)}
                 noticed={noticedBy(m, thread, t)}
                 header={place.header}
@@ -409,7 +419,9 @@ export function ChannelThread(props: {
           </div>
         )}
       </div>
-      {channel.kind === 'direct' && channel.members.length < 2 ? (
+      {props.closed !== undefined ? (
+        <p className="mw-ctx-muted" data-testid="thread-closed">{props.closed.says}</p>
+      ) : channel.kind === 'direct' && channel.members.length < 2 ? (
         // Everyone else left: the conversation stays readable, nobody is left to write to.
         <p className="mw-feed-empty" data-testid="direct-alone">{t('directAlone')}</p>
       ) : <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} seed={latestSeed} />}

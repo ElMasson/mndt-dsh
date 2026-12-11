@@ -71,6 +71,8 @@ export interface ChatChannel {
   readonly coordination?: unknown
   /** What the channel's agents read before answering (lot 3), read through `contextOf`. Members only. */
   readonly context?: unknown
+  /** The agents' space only (B7): whether it is paused, read through `pausedOf`; absent, no gesture. */
+  readonly paused?: unknown
 }
 
 /** Who wrote a message. */
@@ -168,6 +170,8 @@ export interface ChatMessage {
   /** Moves at the creation, at each step of a turn and at the deletion. */
   readonly updatedAt: string
   readonly deletedAt?: string
+  /** In the agents' space (B7): the cards this message produced, read through `cardRefsOf`. */
+  readonly cardRefs?: unknown
 }
 
 /** A card a turn asked for, decided or not, as `GET /approvals?state=all` serves it. */
@@ -273,6 +277,10 @@ export interface ChatFace {
   ): Promise<ChatChannel>
   /** Take agents out of a channel; they stop answering there. Optional: the team page only. */
   removeAgents?(channelId: string, agentIds: readonly string[]): Promise<ChatChannel>
+  /** Pause the agents' space (`POST /channels/:id/pause`, owners, B7): no turn starts there until resumed. */
+  pauseChannel?(channelId: string): Promise<void>
+  /** Resume the agents' space (`POST /channels/:id/resume`, owners). */
+  resumeChannel?(channelId: string): Promise<void>
   /** Set a channel's connectors, the whole list. Optional: the team page only. */
   setConnectors?(channelId: string, servers: readonly string[]): Promise<ChatChannel>
   /**

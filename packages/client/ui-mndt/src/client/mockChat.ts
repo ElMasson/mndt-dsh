@@ -163,6 +163,17 @@ export function createMockChat(
       throw new Error('channel_not_found')
     return c
   }
+  /** @param c - a channel. @returns whether it is the agents' space (a kind the type does not list yet). */
+  const spaceKind = (c: ChatChannel): boolean => {
+    const kind: string = c.kind
+    return kind === 'agents'
+  }
+  /** Pause or resume the agents' space; any other channel is not found (as the core would say). */
+  const setPaused = (channelId: string, paused: boolean): void => {
+    const c = channelOf(channelId)
+    if (!spaceKind(c)) throw new ChatRefusal('not the agents space', 404, 'not-found')
+    channels.set(c.id, { ...c, paused })
+  }
 
   const face: MockChat = {
     channels() {
@@ -245,6 +256,12 @@ export function createMockChat(
         return { messages: page, cursor: now() }
       })
     },
+    pauseChannel(channelId: string) {
+      return settle(() => { setPaused(channelId, true) })
+    },
+    resumeChannel(channelId: string) {
+      return settle(() => { setPaused(channelId, false) })
+    },
     changes(channelId, since): Promise<ChatChanges> {
       return settle(() => {
         channelOf(channelId)
@@ -257,6 +274,8 @@ export function createMockChat(
     post(channelId, text, replyTo) {
       return settle(() => {
         const c = channelOf(channelId)
+        // The agents' space (B7): only agents write there; the core refuses a person, the page is not the guard.
+        if (spaceKind(c)) throw new ChatRefusal('only agents write here', 403, 'not-allowed')
         if (!text.trim()) throw new Error('text_empty')
         // The Host's part: which of this channel's agents the text mentions.
         const mentioned = c.agents.filter((id) => {
