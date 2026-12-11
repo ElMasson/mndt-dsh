@@ -1959,7 +1959,16 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             return respond(204, undefined)
           }
           // The vault's file goes even when its key is not read: removing needs no key.
-          await connections.vault.remove(identity, entry.connector)
+          // A failure is said to the operator and journalled, never swallowed.
+          try {
+            await connections.vault.remove(identity, entry.connector)
+          } catch (error) {
+            if (error instanceof ConnectionBusy) throw error
+            const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+            warnInternal(`mndt: a connection could not be removed (${code}): its file stays in the vault`)
+            await service.recordConnection(identity, entry.connector, 'removal-failed')
+            return respond(500, { error: 'la déconnexion a échoué' })
+          }
           await service.recordConnection(identity, entry.connector, 'removed')
           await service.settleConnectionCards(identity, entry.connector, 'disconnect')
           return respond(204, undefined)

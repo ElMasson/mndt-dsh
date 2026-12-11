@@ -6,11 +6,14 @@
  * as the logs' `token=` redaction. Two parts:
  * - the writer's own keys, as the vault holds them, wherever they appear, even cut by
  *   blanks or line breaks (a paste wrapped by a client);
- * - outside links, a token shaped like an API key: at least 32 characters of a key's
- *   alphabet (base64's « / » and « + » included), with lower case, upper case and
- *   digits mixed, possibly cut by single blanks or line breaks into fragments that each
- *   carry a digit. Shapes a conversation carries (a commit, a UUID, a hash: one case
- *   only; prose: no digit in its words; a link, its identifiers included) never match.
+ * - in the text and in a link's query or fragment (never its scheme, host or path), a
+ *   token shaped like an API key: at least 32 characters of a key's alphabet (base64's
+ *   « / » and « + » included), with lower case, upper case and digits mixed, possibly
+ *   cut by single blanks or line breaks: the fragments are joined and the whole is read
+ *   (each fragment before the last carries a digit; the tail may be letters alone,
+ *   with a case change inside: a plain word after a key is never joined). Shapes a
+ *   conversation carries (a commit, a UUID, a hash: one case only; prose: no digit in
+ *   its words; a link's path, a document's identifier) never match.
  *
  * Not masked (said in the conception): the memory's notes and the cards' titles,
  * which an agent writes, never a person's paste.
@@ -19,7 +22,7 @@
 /** What replaces a masked key. */
 export const MASKED = '[clé masquée]'
 
-/** A link: left whole (a document's identifier is not a key). */
+/** A link: its scheme, host and path are left whole (a document's identifier is not a key); its query and fragment are not. */
 const LINK = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi
 
 /** A fragment of a key's alphabet, then single blanks or line breaks between fragments. */
@@ -27,6 +30,22 @@ const FRAGMENT = /[A-Za-z0-9_\-+=.:/]{4,}/g
 
 /** What may cut a pasted key: one blank, or one line break with its blanks. */
 const CUT = /^(?:[ \t]*\r?\n[ \t]*|[ \t])$/
+
+/**
+ * A fragment a key may continue after: one that carries a digit. Prose's words carry
+ * none, so they never run on.
+ */
+function carries(fragment: string): boolean {
+  return /[0-9]/.test(fragment)
+}
+
+/**
+ * A fragment that may continue a key: a digit, or a case change inside it (a key's tail
+ * of letters alone, `RstUvwXyz…`). A word after a key (`merci`, `Bonjour`) never does.
+ */
+function continues(fragment: string): boolean {
+  return /[0-9]/.test(fragment) || /[a-z][A-Z]/.test(fragment)
+}
 
 /** @param token - a run of the key's alphabet. @returns whether it reads as a key (mixed case and digits). */
 function looksLikeKey(token: string): boolean {
@@ -57,19 +76,18 @@ function maskShapes(text: string): { readonly text: string; readonly masked: num
       i += 1
       continue
     }
-    // A key cut by single blanks or line breaks: fragments that each carry a digit, joined (the longest run).
+    // A key cut by single blanks or line breaks: the fragments joined, the whole read as a key
+    // (the longest run). Every fragment but the last carries a digit; the tail may be letters alone.
     let best = -1
-    if (/[0-9]/.test(first.text)) {
-      let joined = first.text
-      let j = i
-      for (;;) {
-        const here = fragments[j] as { end: number }
-        const next = fragments[j + 1]
-        if (next === undefined || !/[0-9]/.test(next.text) || !CUT.test(text.slice(here.end, next.start))) break
-        j += 1
-        joined += next.text
-        if (looksLikeKey(joined)) best = j
-      }
+    let joined = first.text
+    let j = i
+    for (;;) {
+      const here = fragments[j] as { end: number; text: string }
+      const next = fragments[j + 1]
+      if (next === undefined || !carries(here.text) || !continues(next.text) || !CUT.test(text.slice(here.end, next.start))) break
+      j += 1
+      joined += next.text
+      if (looksLikeKey(joined)) best = j
     }
     if (best > i) {
       spans.push({ start: first.start, end: (fragments[best] as { end: number }).end })
@@ -88,6 +106,24 @@ function maskShapes(text: string): { readonly text: string; readonly masked: num
 }
 
 /**
+ * @param link - a link as written.
+ * @returns it with its scheme, host and path whole, and every key-shaped value of its
+ * query or fragment masked (each parameter's name kept).
+ */
+function maskLink(link: string): { readonly text: string; readonly masked: number } {
+  const cut = link.search(/[?#]/)
+  if (cut < 0) return { text: link, masked: 0 }
+  let masked = 0
+  const rest = link.slice(cut).split(/([?#&;=])/).map((piece) => {
+    if (/^[?#&;=]$/.test(piece)) return piece
+    const one = maskShapes(piece)
+    masked += one.masked
+    return one.text
+  })
+  return { text: link.slice(0, cut) + rest.join(''), masked }
+}
+
+/**
  * @param text - a message as written.
  * @param known - the writer's keys, read from the vault.
  * @returns the text with every key masked, and how many were.
@@ -102,13 +138,14 @@ export function maskPastedKeys(text: string, known: readonly string[] = []): { r
       return MASKED
     })
   }
-  // Key shapes, between the links (a link stays whole).
+  // Key shapes, between the links and in their query and fragment (`?api_key=…`, `#token=…`).
   let result = ''
   let at = 0
   for (const link of out.matchAll(LINK)) {
     const part = maskShapes(out.slice(at, link.index))
-    result += part.text + link[0]
-    masked += part.masked
+    const inLink = maskLink(link[0])
+    result += part.text + inLink.text
+    masked += part.masked + inLink.masked
     at = link.index + link[0].length
   }
   const tail = maskShapes(out.slice(at))

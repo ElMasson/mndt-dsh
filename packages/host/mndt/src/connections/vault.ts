@@ -12,6 +12,11 @@
  * What is known without the key: which connections exist, when they were made, the
  * provider's account when it gave one. What needs it: the secret itself, read only
  * by the connector's launcher for its actor's call and by the masking of a pasted key.
+ *
+ * For the launcher (lot 2b): `secret()` throws `VaultUnavailable` (no key, or not the
+ * version that sealed it) or `VaultDamaged` (the file is not this connection's). Both
+ * mean the connection is not usable for this call: the server is left out of the turn
+ * and named in missingConnection, never run on the space's account instead.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { chmod, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
@@ -39,6 +44,11 @@ export interface ConnectionRecord {
    * never read as « not connected »: it says so, until its member replaces or removes it.
    */
   readonly damaged?: true
+  /**
+   * Sealed under a key version not read now (a rotation whose earlier version could not be
+   * read): not damaged, not usable. It opens again once that version is read.
+   */
+  readonly locked?: true
 }
 
 /** The vault cannot seal or open now: no key read (Secret Manager unreachable, revoked…). */
@@ -187,13 +197,14 @@ export class ConnectionVault {
   /**
    * Open a seal.
    * @returns the secret; undefined when no key is read now.
-   * @throws VaultDamaged when it does not open (altered, copied, another key).
+   * @throws VaultUnavailable when its key version is not read now (never « damaged »: a
+   * rotation is not an alteration); VaultDamaged when it does not open under its version.
    */
   #open(member: string, connector: string, sealed: Sealed): string | undefined {
     const keys = this.#keys()
     if (keys.length === 0) return undefined
     const key = keys.find(candidate => candidate.version === sealed.keyVersion)
-    if (key === undefined) throw new VaultDamaged(connector)
+    if (key === undefined) throw new VaultUnavailable()
     try {
       const decipher = createDecipheriv('aes-256-gcm', key.key, Buffer.from(sealed.iv, 'base64'), { authTagLength: TAG_BYTES })
       decipher.setAAD(boundTo({ ...sealed, member, connector }))
@@ -234,6 +245,10 @@ export class ConnectionVault {
       try {
         this.#open(member, connector, read.sealed)
       } catch (error) {
+        if (error instanceof VaultUnavailable) {
+          found.set(connector, { ...ConnectionVault.#record(read.sealed), locked: true })
+          continue
+        }
         if (!(error instanceof VaultDamaged)) throw error
         found.set(connector, { member: who, connector, damaged: true })
         continue

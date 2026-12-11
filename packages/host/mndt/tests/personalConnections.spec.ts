@@ -4,17 +4,18 @@
  * value), the propose_connection card (its requester's alone), the team's grid
  * (rights.write only), the turn's missing connections, and a key pasted in a thread.
  */
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
-import { describe, expect, it, beforeEach, vi } from 'vitest'
+import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { TurnScheduler } from '../src/turns.ts'
 import {
-  ConnectionBusy, ConnectionVault, keyOf, VaultDamaged, keyShape, maskPastedKeys, MASKED, missingConnections, readerOf, VaultKeySource,
+  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, missingConnections, myConnections, readerOf,
+  teamConnections, VaultDamaged, VaultKeySource, VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
 
@@ -169,6 +170,9 @@ describe('the vault', () => {
     expect(await missingConnections(vault, lea, ['qonto', 'brevo', 'swing', 'approvals'])).toEqual(['brevo'])
     expect(await missingConnections(vault, max, ['qonto', 'swing'])).toEqual(['qonto'])
     expect(await missingConnections(vault, '', ['qonto'])).toEqual(['qonto'])
+    // A damaged file is not a connection a turn may use: missing, never run on the space's account.
+    writeFileSync(fileOf(lea, 'qonto'), '{ abîmé')
+    expect(await missingConnections(vault, lea, ['qonto', 'swing'])).toEqual(['qonto'])
     keys = []
     expect(await missingConnections(vault, lea, ['qonto', 'swing'])).toEqual(['qonto'])
   })
@@ -199,6 +203,7 @@ describe('the vault key from Secret Manager', () => {
     const file = reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`)
     let asked: { url: string; token: string | null } | undefined
     const fetcher = (async (url: string, init: RequestInit) => {
+      if (url.includes('?status=enabled')) return new Response(JSON.stringify({ versions: [{ revision: 2, status: 'enabled' }], total_count: 1 }), { status: 200 })
       asked = { url, token: new Headers(init.headers).get('x-auth-token') }
       return new Response(JSON.stringify({ data: key.toString('base64'), revision: 2 }), { status: 200 })
     }) as unknown as typeof fetch
@@ -231,6 +236,52 @@ describe('the vault key from Secret Manager', () => {
     expect(asked).toBe(false)
     source.stop()
   })
+
+  it('a rotation: the earlier enabled versions are read too, so what they sealed still opens; a version not read is locked, never damaged', async () => {
+    const v1 = randomBytes(32)
+    const v2 = randomBytes(32)
+    const file = reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`)
+    let listing = true
+    const fetcher = (async (url: string) => {
+      if (url.includes('?status=enabled')) {
+        return listing
+          ? new Response(JSON.stringify({ versions: [{ revision: 2 }, { revision: 1 }], total_count: 2 }), { status: 200 })
+          : new Response('{}', { status: 403 })
+      }
+      const which = /versions\/([^/]+)\/access/.exec(url)?.[1]
+      const key = which === '1' ? v1 : v2
+      return new Response(JSON.stringify({ data: key.toString('base64'), revision: which === '1' ? 1 : 2 }), { status: 200 })
+    }) as unknown as typeof fetch
+    // Lea connected under version 1, before the rotation.
+    const dir = mkdtempSync(join(tmpdir(), 'mndt-vault-'))
+    const before = new ConnectionVault(dir, () => [{ key: v1, version: '1' }])
+    await before.put(lea, 'qonto', QONTO_KEY)
+    const said: string[] = []
+    const source = new VaultKeySource({ readerFile: file, fetch: fetcher, warn: line => said.push(line) })
+    expect(await source.load()).toBe(true)
+    expect(source.keys().map(key => key.version)).toEqual(['2', '1'])
+    expect(said).toEqual(['mndt: vault key loaded (version 2; earlier versions 1)'])
+    const after = new ConnectionVault(dir, () => source.keys())
+    expect(await after.secret(lea, 'qonto')).toBe(QONTO_KEY)
+    expect((await myConnections(after, lea))[0]).toMatchObject({ state: 'connected', usable: true })
+    // New writes seal with the latest.
+    await after.put(lea, 'brevo', BREVO_KEY)
+    // The earlier versions could not be listed (a narrower right): version 1 is not read.
+    listing = false
+    const narrow = new VaultKeySource({ readerFile: file, fetch: fetcher, warn: line => said.push(line) })
+    expect(await narrow.load()).toBe(true)
+    expect(said.at(-1)).toBe('mndt: vault key loaded (version 2); earlier versions not read (unauthorized)')
+    const locked = new ConnectionVault(dir, () => narrow.keys())
+    expect((await locked.connectionsOf(lea)).get('qonto')).toMatchObject({ locked: true })
+    expect((await locked.connectionsOf(lea)).get('qonto')?.damaged).toBeUndefined()
+    await expect(locked.secret(lea, 'qonto')).rejects.toBeInstanceOf(VaultUnavailable)
+    expect(await locked.secret(lea, 'brevo')).toBe(BREVO_KEY)
+    const rows = await myConnections(locked, lea)
+    expect(rows[0]).toMatchObject({ connector: 'qonto', state: 'connected', usable: false, can: { connect: false, disconnect: false } })
+    expect(rows[2]).toMatchObject({ connector: 'brevo', state: 'connected', usable: true })
+    expect(await missingConnections(locked, lea, ['qonto', 'brevo'])).toEqual(['qonto'])
+    expect((await teamConnections(locked, [lea])).find(cell => cell.connector === 'qonto')).toEqual({ member: lea, connector: 'qonto', connected: false })
+  })
 })
 
 describe('masking a key pasted in a thread', () => {
@@ -262,6 +313,22 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys(`clé ${key} fin`).text).toBe(`clé ${MASKED} fin`)
   })
 
+  it('an unknown key in a link\'s query or fragment is masked, the parameter\'s name, the host and the path kept', () => {
+    const key = 'Zq8Xk2Lm9Pq3Rs7Tu4Vw5Xy6Za7Bc8De9Fg'
+    expect(maskPastedKeys(`https://api.exemple.fr/v1/data?api_key=${key}&page=2`).text).toBe(`https://api.exemple.fr/v1/data?api_key=${MASKED}&page=2`)
+    expect(maskPastedKeys(`https://app.exemple.fr/callback#access_token=${key}`).text).toBe(`https://app.exemple.fr/callback#access_token=${MASKED}`)
+    expect(maskPastedKeys('https://exemple.fr/recherche?q=facture&page=2').masked).toBe(0)
+  })
+
+  it('a key cut whose tail has no digit is masked whole', () => {
+    const head = 'Ab3dEf6hIj9kLm2nOp5q'
+    const tail = 'RstUvwXyzAbcdEfgHijKlmNopQ'
+    expect(maskPastedKeys(`clé :\n${head}\n${tail}\nmerci`).text).toBe(`clé :\n${MASKED}\nmerci`)
+    expect(maskPastedKeys(`clé ${head} ${tail} fin`).text).toBe(`clé ${MASKED} fin`)
+    // Prose with a year and long words is not joined into a key.
+    expect(maskPastedKeys('Le budget 2026 Prévisionnel Consolidated Revenue Analysis').masked).toBe(0)
+  })
+
   it('a link is left whole: a Google Docs identifier is not a key; a known key in a link is still masked', () => {
     const link = 'https://docs.google.com/document/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit'
     expect(maskPastedKeys(`le doc : ${link} à relire`)).toEqual({ text: `le doc : ${link} à relire`, masked: 0 })
@@ -279,14 +346,18 @@ describe('the routes, the card and the grid', () => {
   type Headers = Record<string, string>
   type Call = (method: string, path: string, who: string, body?: unknown, headers?: Headers, query?: Headers) => Promise<Answer>
   let call: Call
+  let warned: string[] = []
   const grants = [
     { subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: lea, role: 'operator' }, { subject: max, role: 'viewer' },
   ] as const
 
+  let vaultDir: string
   beforeEach(async () => {
     service = new WorkbenchService({ store: new MemoryStore() })
     keys = [sealed()]
-    vault = new ConnectionVault(mkdtempSync(join(tmpdir(), 'mndt-vault-')), () => keys)
+    warned = []
+    vaultDir = mkdtempSync(join(tmpdir(), 'mndt-vault-'))
+    vault = new ConnectionVault(vaultDir, () => keys)
     running = undefined
     const turns = { current: () => running, launch: () => undefined, stop: () => undefined } as unknown as TurnScheduler
     const api = createMndtApi({
@@ -295,6 +366,7 @@ describe('the routes, the card and the grid', () => {
         tokens: { owner: { user: owner }, admin: { user: admin }, lea: { user: lea }, max: { user: max }, stranger: { user: stranger } },
       },
       grants: { grants: async () => ({ ok: true, grants }) },
+      warn: (line: string) => { warned.push(line) },
     })
     call = async (method, path, who, body, headers, query) => {
       const answer = await api({ method, path, ...(query === undefined ? {} : { query }), authorization: `Bearer ${who}`, ...(headers === undefined ? {} : { headers }), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
@@ -480,9 +552,74 @@ describe('the routes, the card and the grid', () => {
     expect((await propose('stranger', 'qonto')).body).toMatchObject({ code: 'not-allowed' })
   })
 
+  it('a DELETE that cannot remove the file is said to the operator and journalled (removal-failed), never a silent 204', async () => {
+    // Lea's connection path is a folder: the file cannot be removed.
+    const path = join(vaultDir, createHash('sha256').update(lea).digest('hex').slice(0, 32), 'qonto.json')
+    mkdirSync(join(path, 'x'), { recursive: true })
+    const answer = await call('DELETE', '/me/connections/qonto', 'lea')
+    expect(answer.status).toBe(500)
+    expect(answer.body.code).toBeUndefined()
+    expect(warned.join('\n')).toMatch(/a connection could not be removed/)
+    expect(JSON.stringify((await call('GET', '/events', 'lea')).body)).toContain('connection.removal-failed')
+  })
+
+  it('a member\'s unreadable folder marks that member on the grid; the grid still answers', async () => {
+    await call('POST', '/me/connections/qonto/key', 'lea', { key: QONTO_KEY })
+    await call('POST', '/me/connections/brevo/key', 'max', { key: BREVO_KEY })
+    // Max's folder becomes a file: reading it fails.
+    const maxFolder = join(vaultDir, createHash('sha256').update(max).digest('hex').slice(0, 32))
+    rmSync(maxFolder, { recursive: true })
+    writeFileSync(maxFolder, 'pas un dossier')
+    const grid = await call('GET', '/connections', 'admin')
+    expect(grid.status).toBe(200)
+    const cells = grid.body.connections as { member: string; connector: string; connected: boolean; damaged?: boolean }[]
+    expect(cells.find(cell => cell.member === lea && cell.connector === 'qonto')).toMatchObject({ connected: true })
+    expect(cells.filter(cell => cell.member === max).every(cell => cell.damaged === true && !cell.connected)).toBe(true)
+  })
+
   it('keyShape: trimmed, printable, 8 to 512 characters', () => {
     expect(keyShape(`  ${QONTO_KEY}\n`)).toBe(QONTO_KEY)
     expect(keyShape('x'.repeat(513))).toBeUndefined()
     expect(keyShape(42)).toBeUndefined()
+  })
+})
+
+describe('a member who leaves', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('their connections go with them; a removal that fails is said to the operator and journalled (removal-failed)', async () => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ allowed: true, reason: 'ok' }), { status: 200 }))
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const keys = [sealed()]
+    const dir = mkdtempSync(join(tmpdir(), 'mndt-vault-'))
+    let failing = false
+    class Failing extends ConnectionVault {
+      override async removeMember(member: string): Promise<number> {
+        if (failing) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        return super.removeMember(member)
+      }
+    }
+    const vault = new Failing(dir, () => keys)
+    await vault.put(lea, 'qonto', QONTO_KEY)
+    await vault.put(max, 'qonto', QONTO_KEY)
+    const warned: string[] = []
+    const api = createMndtApi({
+      service,
+      connections: { vault },
+      runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
+      identity: { tokens: { owner: { user: owner }, lea: { user: lea }, max: { user: max } } },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: lea, role: 'operator' }, { subject: max, role: 'operator' }] }) },
+      authority: { baseUrl: 'http://authority.test', token: 'deployment-token' },
+      warn: (line: string) => { warned.push(line) },
+    })
+    const revoke = (subject: string) => api({ method: 'POST', path: '/members/revoke', authorization: 'Bearer owner', body: JSON.stringify({ subject }) })
+    expect((await revoke(lea)).status).toBe(200)
+    expect((await vault.connectionsOf(lea)).size).toBe(0)
+    failing = true
+    expect((await revoke(max)).status).toBe(200)
+    expect(warned.join('\n')).toMatch(/the connections of a member who left could not be removed \(EACCES\)/)
+    const events = JSON.stringify((await service.snapshot()).events)
+    expect(events).toContain('connection.removed-with-member')
+    expect(events).toContain('connection.removal-failed')
   })
 })

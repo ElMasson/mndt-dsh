@@ -58,10 +58,12 @@ export function stateOf(record: ConnectionRecord | undefined, now: Date): Connec
  */
 export async function myConnections(vault: ConnectionVault, member: string, now = new Date()): Promise<readonly MyConnectionRow[]> {
   const held = await vault.connectionsOf(member)
-  const usable = vault.usable()
+  const open = vault.usable()
   return CONNECTIONS.map((entry) => {
     const record = held.get(entry.connector)
     const state = stateOf(record, now)
+    // Sealed under a key version not read now: not usable until it is.
+    const usable = open && record?.locked !== true
     return {
       connector: entry.connector,
       label: entry.label,
@@ -97,11 +99,17 @@ export async function teamConnections(
   const cells: TeamConnectionCell[] = []
   for (const member of [...new Set(members.map(memberKey))]) {
     // Each member's own folder, read as their row reads it: a damaged file is said, never skipped.
-    const held = await vault.connectionsOf(member)
+    // A folder that cannot be read marks that member's cells damaged; the grid still answers.
+    let held: ReadonlyMap<string, ConnectionRecord>
+    try {
+      held = await vault.connectionsOf(member)
+    } catch {
+      held = new Map(CONNECTIONS.map(entry => [entry.connector, { member, connector: entry.connector, damaged: true as const }]))
+    }
     for (const entry of CONNECTIONS) {
       const record = held.get(entry.connector)
       const state = stateOf(record, now)
-      const live = usable && state === 'connected'
+      const live = usable && state === 'connected' && record?.locked !== true
       cells.push({
         member,
         connector: entry.connector,
@@ -134,7 +142,7 @@ export async function missingConnections(
   if (needed.length === 0) return []
   const held = actor.trim() === '' ? new Map<string, ConnectionRecord>() : await vault.connectionsOf(actor)
   const usable = vault.usable()
-  return needed.filter(server => !usable || stateOf(held.get(server), now) !== 'connected')
+  return needed.filter(server => !usable || held.get(server)?.locked === true || stateOf(held.get(server), now) !== 'connected')
 }
 
 /**

@@ -62,6 +62,13 @@ export function keyOf(payload: Buffer): Buffer | undefined {
   return decoded.length === 32 ? decoded : undefined
 }
 
+/** The keys read: the latest, the other enabled versions, and why those were not all read. */
+interface KeysRead {
+  readonly key: VaultKey
+  readonly older: readonly VaultKey[]
+  readonly olderCause?: VaultKeyCause
+}
+
 /** The source of the vault's key. */
 export class VaultKeySource {
   readonly #readerFile: string | undefined
@@ -69,6 +76,8 @@ export class VaultKeySource {
   readonly #warn: (line: string) => void
   readonly #retryMs: number
   #key: VaultKey | undefined
+  /** The secret's other enabled versions: what an earlier version sealed still opens after a rotation. */
+  #older: readonly VaultKey[] = []
   #cause: VaultKeyCause | undefined
   #said: string | undefined
   #timer: ReturnType<typeof setTimeout> | undefined
@@ -89,9 +98,9 @@ export class VaultKeySource {
     this.#retryMs = options.retryMs ?? VAULT_KEY_RETRY_MS
   }
 
-  /** @returns the keys read now (the current one), none while it is missing. */
+  /** @returns the keys read now: the current one first, then the secret's other enabled versions; none while it is missing. */
   keys(): readonly VaultKey[] {
-    return this.#key === undefined ? [] : [this.#key]
+    return this.#key === undefined ? [] : [this.#key, ...this.#older]
   }
 
   /** @returns why the key is missing, when it is. */
@@ -112,8 +121,10 @@ export class VaultKeySource {
     const outcome = await this.#read()
     if ('key' in outcome) {
       this.#key = outcome.key
+      this.#older = outcome.older
       this.#cause = undefined
-      this.#say(`mndt: vault key loaded (version ${outcome.key.version})`)
+      const older = outcome.older.map(key => key.version).join(', ')
+      this.#say(`mndt: vault key loaded (version ${outcome.key.version}${older === '' ? '' : `; earlier versions ${older}`})${outcome.olderCause === undefined ? '' : `; earlier versions not read (${outcome.olderCause})`}`)
       return true
     }
     this.#cause = outcome.cause
@@ -133,8 +144,8 @@ export class VaultKeySource {
     this.#timer = undefined
   }
 
-  /** @returns the key read, or why not. */
-  async #read(): Promise<{ readonly key: VaultKey } | { readonly cause: VaultKeyCause }> {
+  /** @returns the keys read (the latest, then the other enabled versions), or why not. */
+  async #read(): Promise<KeysRead | { readonly cause: VaultKeyCause }> {
     if (this.#readerFile === undefined) return { cause: 'unconfigured' }
     let reader: VaultReader | undefined
     try {
@@ -145,7 +156,41 @@ export class VaultKeySource {
       return { cause: 'unconfigured' }
     }
     if (reader === undefined) return { cause: 'malformed' }
-    const url = `https://api.scaleway.com/secret-manager/v1beta1/regions/${reader.region}/secrets/${reader.secretId}/versions/latest/access`
+    const latest = await this.#access(reader, 'latest')
+    if ('cause' in latest) return latest
+    // After a rotation, what the earlier versions sealed must still open: the secret's enabled
+    // versions are read too. Without them (a narrower right), only the latest, said once.
+    const listed = await this.#get(reader, '?status=enabled&page_size=100')
+    if ('cause' in listed) return { key: latest.key, older: [], olderCause: listed.cause }
+    const versions = typeof listed.body === 'object' && listed.body !== null ? (listed.body as Record<string, unknown>).versions : undefined
+    if (!Array.isArray(versions)) return { key: latest.key, older: [], olderCause: 'malformed' }
+    const older: VaultKey[] = []
+    for (const version of versions as unknown[]) {
+      const revision = typeof version === 'object' && version !== null ? (version as Record<string, unknown>).revision : undefined
+      if ((typeof revision !== 'number' && typeof revision !== 'string') || String(revision) === latest.key.version) continue
+      const read = await this.#access(reader, String(revision))
+      if ('cause' in read) return { key: latest.key, older, olderCause: read.cause }
+      older.push(read.key)
+    }
+    return { key: latest.key, older }
+  }
+
+  /** @returns one version's key, or why not. @param which - `latest` or a revision. */
+  async #access(reader: VaultReader, which: string): Promise<{ readonly key: VaultKey } | { readonly cause: VaultKeyCause }> {
+    const answer = await this.#get(reader, `/${encodeURIComponent(which)}/access`)
+    if ('cause' in answer) return answer
+    const body = answer.body
+    const data = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).data : undefined
+    const revision = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).revision : undefined
+    if (typeof data !== 'string') return { cause: 'malformed' }
+    const key = keyOf(Buffer.from(data, 'base64'))
+    if (key === undefined) return { cause: 'malformed' }
+    return { key: { key, version: typeof revision === 'number' || typeof revision === 'string' ? String(revision) : which } }
+  }
+
+  /** @returns the JSON answer of the secret's versions route (`/versions<suffix>`), or why not. */
+  async #get(reader: VaultReader, suffix: string): Promise<{ readonly body: unknown } | { readonly cause: VaultKeyCause }> {
+    const url = `https://api.scaleway.com/secret-manager/v1beta1/regions/${reader.region}/secrets/${reader.secretId}/versions${suffix}`
     let response: Response
     try {
       response = await this.#fetch(url, { headers: { 'x-auth-token': reader.token }, signal: AbortSignal.timeout(15_000) })
@@ -155,13 +200,6 @@ export class VaultKeySource {
     if (response.status === 401 || response.status === 403) return { cause: 'unauthorized' }
     if (response.status === 404) return { cause: 'not-found' }
     if (!response.ok) return { cause: 'unreachable' }
-    let body: unknown
-    try { body = await response.json() } catch { return { cause: 'malformed' } }
-    const data = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).data : undefined
-    const revision = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).revision : undefined
-    if (typeof data !== 'string') return { cause: 'malformed' }
-    const key = keyOf(Buffer.from(data, 'base64'))
-    if (key === undefined) return { cause: 'malformed' }
-    return { key: { key, version: typeof revision === 'number' || typeof revision === 'string' ? String(revision) : 'latest' } }
+    try { return { body: await response.json() } } catch { return { cause: 'malformed' } }
   }
 }
