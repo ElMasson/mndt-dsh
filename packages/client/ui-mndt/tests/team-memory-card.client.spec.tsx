@@ -31,6 +31,7 @@ const draw = (card: ThreadCard, isOwner?: boolean): ReturnType<typeof vi.fn> => 
   const onDecide = vi.fn(async () => undefined)
   render((
     <WebCard
+      you={undefined}
       card={card} canDecide onDecide={onDecide} names={{ [you]: 'Stéphane' }} channel={channel}
       agents={new Map([[agent.id, agent]])} isOwner={isOwner} t={chatFrench}
     />
