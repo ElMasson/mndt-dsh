@@ -10,11 +10,11 @@
  * 600, read-only in the workbench), never from the environment, which every child
  * process inherits: SCW_SECRET_KEY, MNDT_VAULT_SECRET_ID and MNDT_VAULT_REGION.
  */
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import type { VaultKey } from './vault.ts'
 
 /** Why the key is not loaded, by category: the operator's log says it, never the answer. */
-export type VaultKeyCause = 'unconfigured' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed'
+export type VaultKeyCause = 'unconfigured' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed'
 
 /** The reader's settings. */
 export interface VaultReader {
@@ -138,6 +138,8 @@ export class VaultKeySource {
     if (this.#readerFile === undefined) return { cause: 'unconfigured' }
     let reader: VaultReader | undefined
     try {
+      // Its owner's alone (mode 600 or stricter): a reader file others may read is refused, never used.
+      if (((await stat(this.#readerFile)).mode & 0o077) !== 0) return { cause: 'exposed' }
       reader = readerOf(await readFile(this.#readerFile, 'utf8'))
     } catch {
       return { cause: 'unconfigured' }

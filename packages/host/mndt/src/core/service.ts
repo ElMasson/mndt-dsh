@@ -1987,7 +1987,7 @@ export class WorkbenchService {
    * @param member - whose connection. @param connector - the catalog identifier.
    * @param change - what happened.
    */
-  async recordConnection(member: string, connector: string, change: 'connected' | 'removed' | 'removed-with-member'): Promise<void> {
+  async recordConnection(member: string, connector: string, change: 'connected' | 'removed' | 'removed-with-member' | 'removal-failed'): Promise<void> {
     await this.#write(state => ({
       state,
       event: { at: this.#at(), actor: member.trim().toLowerCase(), action: `connection.${change}`, subject: connector },

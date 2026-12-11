@@ -4,7 +4,7 @@
  */
 import { CONNECTIONS, connectionEntry } from './catalog.ts'
 import type { ConnectionKind } from './catalog.ts'
-import { memberKey } from './vault.ts'
+import { memberKey, VaultDamaged, VaultUnavailable } from './vault.ts'
 import type { ConnectionRecord, ConnectionVault } from './vault.ts'
 
 /** The connections of a space: its vault, and whether its key is read now. */
@@ -12,8 +12,12 @@ export interface PersonalConnections {
   readonly vault: ConnectionVault
 }
 
-/** A connection's state, decided here: the screen never infers it from expiresAt. */
-export type ConnectionState = 'missing' | 'connected' | 'expired'
+/**
+ * A connection's state, decided here: the screen never infers it from expiresAt.
+ * `damaged`: a file is there that does not open as this connection's (altered,
+ * truncated, copied): never read as missing; its member replaces or removes it.
+ */
+export type ConnectionState = 'missing' | 'connected' | 'expired' | 'damaged'
 
 /** One row of GET /me/connections. */
 export interface MyConnectionRow {
@@ -34,11 +38,14 @@ export interface TeamConnectionCell {
   readonly connector: string
   readonly connected: boolean
   readonly at?: string
+  /** A file is there that does not open: said to those who decide, never what it held. */
+  readonly damaged?: true
 }
 
 /** @param record - a connection, when there is one. @param now - the instant. @returns its state. */
 export function stateOf(record: ConnectionRecord | undefined, now: Date): ConnectionState {
   if (record === undefined) return 'missing'
+  if (record.damaged === true) return 'damaged'
   if (record.expiresAt !== undefined && Date.parse(record.expiresAt) <= now.getTime()) return 'expired'
   return 'connected'
 }
@@ -62,10 +69,11 @@ export async function myConnections(vault: ConnectionVault, member: string, now 
       state,
       usable,
       ...(record?.account === undefined ? {} : { account: record.account }),
-      ...(record === undefined ? {} : { at: record.at }),
+      ...(record?.at === undefined ? {} : { at: record.at }),
       ...(record?.expiresAt === undefined ? {} : { expiresAt: record.expiresAt }),
       // A gesture that would fail is not offered: none while the vault is closed;
-      // OAuth comes with B4 (its route is not served yet).
+      // OAuth comes with B4 (its route is not served yet). A damaged connection is
+      // replaced (a new key) or removed.
       can: {
         connect: usable && entry.kind === 'key' && state !== 'connected',
         disconnect: usable && state !== 'missing',
@@ -85,14 +93,22 @@ export async function teamConnections(
   members: readonly string[],
   now = new Date(),
 ): Promise<readonly TeamConnectionCell[]> {
-  const all = await vault.all()
   const usable = vault.usable()
   const cells: TeamConnectionCell[] = []
   for (const member of [...new Set(members.map(memberKey))]) {
+    // Each member's own folder, read as their row reads it: a damaged file is said, never skipped.
+    const held = await vault.connectionsOf(member)
     for (const entry of CONNECTIONS) {
-      const record = all.find(candidate => candidate.member === member && candidate.connector === entry.connector)
-      const live = usable && stateOf(record, now) === 'connected'
-      cells.push({ member, connector: entry.connector, connected: live, ...(live && record !== undefined ? { at: record.at } : {}) })
+      const record = held.get(entry.connector)
+      const state = stateOf(record, now)
+      const live = usable && state === 'connected'
+      cells.push({
+        member,
+        connector: entry.connector,
+        connected: live,
+        ...(live && record?.at !== undefined ? { at: record.at } : {}),
+        ...(state === 'damaged' ? { damaged: true as const } : {}),
+      })
     }
   }
   return cells
@@ -122,16 +138,22 @@ export async function missingConnections(
 }
 
 /**
- * The writer's own keys, to mask them where they paste one: none while the vault is closed.
+ * The writer's own keys, to mask them where they paste one. Fails closed: a writer who
+ * holds a connection whose key cannot be opened now (the vault closed, a damaged file)
+ * cannot be masked for, so their message is refused rather than kept in clear.
  * @param vault - the space's vault. @param member - the writer.
  * @returns their keys, opened in memory for this message only.
+ * @throws VaultUnavailable when the vault is closed and they hold a connection;
+ * VaultDamaged when one of their files does not open.
  */
 export async function keysOf(vault: ConnectionVault, member: string): Promise<readonly string[]> {
-  if (!vault.usable()) return []
+  const held = await vault.connectionsOf(member)
+  if (held.size === 0) return []
+  if (!vault.usable()) throw new VaultUnavailable()
   const keys: string[] = []
-  for (const connector of (await vault.connectionsOf(member)).keys()) {
-    if (connectionEntry(connector)?.kind !== 'key') continue
-    const key = await vault.secret(member, connector).catch(() => undefined)
+  for (const [connector, record] of held) {
+    if (record.damaged === true) throw new VaultDamaged(connector)
+    const key = await vault.secret(member, connector)
     if (key !== undefined) keys.push(key)
   }
   return keys

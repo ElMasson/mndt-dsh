@@ -49,7 +49,7 @@ import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
-import { ConnectionBusy, connectionEntry, keyShape, keysOf, maskPastedKeys, myConnections, stateOf, teamConnections, VaultUnavailable } from './connections/index.ts'
+import { ConnectionBusy, connectionEntry, keyShape, keysOf, maskPastedKeys, myConnections, stateOf, teamConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
 
 /** One request as the handler sees it. */
@@ -800,7 +800,17 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'messages') {
       // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
       const written = typeof input.text === 'string' ? input.text : ''
-      const known = options.connections === undefined ? [] : await keysOf(options.connections.vault, identity).catch(() => [])
+      // Fails closed: a writer whose keys cannot be opened now is refused, never kept in clear (its text is not echoed).
+      let known: readonly string[] = []
+      if (options.connections !== undefined) {
+        try {
+          known = await keysOf(options.connections.vault, identity)
+        } catch (error) {
+          const cause = error instanceof VaultUnavailable ? 'vault closed' : error instanceof VaultDamaged ? 'a damaged connection file' : 'vault unreadable'
+          warnInternal(`mndt: a message refused before it was kept: its writer's keys cannot be opened (${cause})`)
+          return connectionRefusal('vault-unavailable')
+        }
+      }
       const text = maskPastedKeys(written, known).text
       const replyTo = typeof input.replyTo === 'string' ? input.replyTo : undefined
       const message = await service.postMessage(channel.id, identity, text, replyTo)
@@ -1580,6 +1590,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (connectionAsker === undefined) return respond(400, { error: 'a propose_connection card is asked for the person of the turn', code: 'no-actor' })
           // Asked as the turn's actor (the approvals connector acts as them), never for someone else.
           if (connectionAsker !== identity.trim().toLowerCase()) return connectionRefusal('not-allowed')
+          // The same check as the key's route: a person of the space, with a role.
+          const table = await grants.grants()
+          if (!table.ok) return unreadableGrants(table.reason)
+          if (roleOf(table.grants, connectionAsker) === undefined) return connectionRefusal('not-allowed')
           // Nothing to propose: already connected (connect), or not connected (disconnect). Said to the agent.
           const state = stateOf((await connections.vault.connectionsOf(connectionAsker)).get(entry.connector), new Date())
           if (action === 'connect' && state === 'connected') return respond(409, { error: `${entry.label} est déjà connecté pour cette personne`, code: 'already-connected' })
@@ -2549,8 +2563,15 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (answer.status === 200) {
             // A member who leaves takes no connection with them, and leaves none behind (conception §2).
             if (next === undefined && options.connections !== undefined) {
-              const removed = await options.connections.vault.removeMember(subject).catch(() => 0)
-              if (removed > 0) await service.recordConnection(subject, '*', 'removed-with-member')
+              // Its whole folder goes, whatever its files hold; a failure is said to the operator and journalled.
+              try {
+                const removed = await options.connections.vault.removeMember(subject)
+                if (removed > 0) await service.recordConnection(subject, '*', 'removed-with-member')
+              } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+                warnInternal(`mndt: the connections of a member who left could not be removed (${code}): remove their vault folder by hand`)
+                await service.recordConnection(subject, '*', 'removal-failed')
+              }
             }
             return respond(200, { applied: true, subject, role: next })
           }

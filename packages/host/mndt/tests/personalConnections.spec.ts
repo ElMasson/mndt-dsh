@@ -4,17 +4,17 @@
  * value), the propose_connection card (its requester's alone), the team's grid
  * (rights.write only), the turn's missing connections, and a key pasted in a thread.
  */
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { dirname, join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { TurnScheduler } from '../src/turns.ts'
 import {
-  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, missingConnections, readerOf, VaultKeySource,
+  ConnectionBusy, ConnectionVault, keyOf, VaultDamaged, keyShape, maskPastedKeys, MASKED, missingConnections, readerOf, VaultKeySource,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
 
@@ -53,32 +53,89 @@ describe('the vault', () => {
     expect(JSON.parse(text)).toMatchObject({ v: 1, keyVersion: '3' })
   })
 
-  it('a file moved to another member, or to another connector, does not open (bound to both)', async () => {
+  /** @param member - a member. @param connector - a connector. @returns its file in the vault. */
+  const fileOf = (member: string, connector: string): string =>
+    join(dir, createHash('sha256').update(member).digest('hex').slice(0, 32), `${connector}.json`)
+  const stateOfLea = async (connector: string) => (await vault.connectionsOf(lea)).get(connector)
+
+  it('a file moved to another member, or to another connector, is damaged: never read as « not connected », never opened', async () => {
     await vault.put(lea, 'qonto', QONTO_KEY)
     await vault.put(max, 'brevo', BREVO_KEY)
-    const folderOf = (member: string): string =>
-      readdirSync(dir).find(d => readFileSync(join(dir, d, readdirSync(join(dir, d))[0] as string), 'utf8').includes(`"member":"${member}"`)) as string
-    const leaDir = folderOf(lea)
-    const maxDir = folderOf(max)
-    // Lea's sealed qonto copied as Max's: its member says Lea, its AAD says Lea: refused.
-    writeFileSync(join(dir, maxDir, 'qonto.json'), readFileSync(join(dir, leaDir, 'qonto.json')))
-    expect(await vault.secret(max, 'qonto')).toBeUndefined()
-    // Lea's qonto renamed brevo: refused.
-    writeFileSync(join(dir, leaDir, 'brevo.json'), readFileSync(join(dir, leaDir, 'qonto.json')))
-    expect(await vault.secret(lea, 'brevo')).toBeUndefined()
+    // Lea's sealed qonto copied as Max's: its member says Lea, its AAD says Lea.
+    writeFileSync(fileOf(max, 'qonto'), readFileSync(fileOf(lea, 'qonto')))
+    expect((await vault.connectionsOf(max)).get('qonto')).toEqual({ member: max, connector: 'qonto', damaged: true })
+    await expect(vault.secret(max, 'qonto')).rejects.toBeInstanceOf(VaultDamaged)
+    // Lea's qonto renamed brevo.
+    writeFileSync(fileOf(lea, 'brevo'), readFileSync(fileOf(lea, 'qonto')))
+    expect(await stateOfLea('brevo')).toMatchObject({ damaged: true })
+    await expect(vault.secret(lea, 'brevo')).rejects.toBeInstanceOf(VaultDamaged)
   })
 
-  it('a file copied to another member, its member rewritten to match, fails loudly: the seal is bound to its first owner', async () => {
+  it('a file copied to another member, its member rewritten to match, is damaged: the seal is bound to its first owner', async () => {
     await vault.put(lea, 'qonto', QONTO_KEY)
     await vault.put(max, 'brevo', BREVO_KEY)
-    const folders = readdirSync(dir)
-    const leaDir = folders.find(d => readdirSync(join(dir, d)).includes('qonto.json')) as string
-    const maxDir = folders.find(d => d !== leaDir) as string
-    const copied = JSON.parse(readFileSync(join(dir, leaDir, 'qonto.json'), 'utf8')) as Record<string, string>
-    writeFileSync(join(dir, maxDir, 'qonto.json'), JSON.stringify({ ...copied, member: max }))
-    await expect(vault.secret(max, 'qonto')).rejects.toThrow()
+    const copied = JSON.parse(readFileSync(fileOf(lea, 'qonto'), 'utf8')) as Record<string, string>
+    writeFileSync(fileOf(max, 'qonto'), JSON.stringify({ ...copied, member: max }))
+    expect((await vault.connectionsOf(max)).get('qonto')).toMatchObject({ damaged: true })
+    await expect(vault.secret(max, 'qonto')).rejects.toBeInstanceOf(VaultDamaged)
     // Lea's own file still opens, for her alone.
     expect(await vault.secret(lea, 'qonto')).toBe(QONTO_KEY)
+  })
+
+  it('a tampered, truncated or edited file is damaged and fails loudly; another key does not open it', async () => {
+    await vault.put(lea, 'qonto', QONTO_KEY)
+    const file = fileOf(lea, 'qonto')
+    const body = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
+    const data = Buffer.from(body.data as string, 'base64')
+    data[0] = (data[0] as number) ^ 1
+    writeFileSync(file, JSON.stringify({ ...body, data: data.toString('base64') }))
+    expect(await stateOfLea('qonto')).toMatchObject({ damaged: true })
+    await expect(vault.secret(lea, 'qonto')).rejects.toBeInstanceOf(VaultDamaged)
+    // Truncated: half a file.
+    await vault.put(lea, 'qonto', QONTO_KEY)
+    const whole = readFileSync(file, 'utf8')
+    writeFileSync(file, whole.slice(0, Math.floor(whole.length / 2)))
+    expect(await stateOfLea('qonto')).toEqual({ member: lea, connector: 'qonto', damaged: true })
+    await expect(vault.secret(lea, 'qonto')).rejects.toBeInstanceOf(VaultDamaged)
+    // Its clear fields are sealed too: a date, an end, a key version edited.
+    for (const edit of [{ at: '2020-01-01T00:00:00.000Z' }, { expiresAt: '2099-01-01T00:00:00.000Z' }, { account: 'autre@ailleurs.fr' }]) {
+      await vault.put(lea, 'qonto', QONTO_KEY)
+      writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), ...edit }))
+      expect(await stateOfLea('qonto')).toMatchObject({ damaged: true })
+    }
+    // A short IV or a short tag: not the vault's file.
+    for (const edit of [{ iv: randomBytes(8).toString('base64') }, { tag: randomBytes(12).toString('base64') }]) {
+      await vault.put(lea, 'qonto', QONTO_KEY)
+      writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), ...edit }))
+      expect(await stateOfLea('qonto')).toMatchObject({ damaged: true })
+      await expect(vault.secret(lea, 'qonto')).rejects.toBeInstanceOf(VaultDamaged)
+    }
+    await vault.put(lea, 'qonto', QONTO_KEY)
+    keys = [{ key: randomBytes(32), version: '3' }]
+    await expect(vault.secret(lea, 'qonto')).rejects.toBeInstanceOf(VaultDamaged)
+  })
+
+  it('a damaged file is removed by its member, and with the member who leaves', async () => {
+    await vault.put(lea, 'qonto', QONTO_KEY)
+    await vault.put(lea, 'brevo', BREVO_KEY)
+    writeFileSync(fileOf(lea, 'qonto'), '{ pas du json')
+    expect(await vault.remove(lea, 'qonto')).toBe(true)
+    expect(await stateOfLea('qonto')).toBeUndefined()
+    writeFileSync(fileOf(lea, 'brevo'), '\u0000\u0001')
+    writeFileSync(`${fileOf(lea, 'brevo')}.0badf00d.tmp`, 'partial')
+    expect(await vault.removeMember(lea)).toBe(1)
+    expect(existsSync(dirname(fileOf(lea, 'brevo')))).toBe(false)
+  })
+
+  it('folders of mode 700, files of mode 600, written whole: a partial file left by a crash is never a connection', async () => {
+    await vault.put(lea, 'qonto', QONTO_KEY)
+    expect(statSync(dir).mode & 0o777).toBe(0o700)
+    expect(statSync(dirname(fileOf(lea, 'qonto'))).mode & 0o777).toBe(0o700)
+    expect(statSync(fileOf(lea, 'qonto')).mode & 0o777).toBe(0o600)
+    expect(readdirSync(dirname(fileOf(lea, 'qonto')))).toEqual(['qonto.json'])
+    writeFileSync(`${fileOf(lea, 'brevo')}.deadbeef.tmp`, readFileSync(fileOf(lea, 'qonto')))
+    expect([...(await vault.connectionsOf(lea)).keys()]).toEqual(['qonto'])
+    await expect(vault.secret(lea, 'brevo')).resolves.toBeUndefined()
   })
 
   it('two changes of the same connection at once: the second is refused as busy, another connection is not', async () => {
@@ -86,20 +143,6 @@ describe('the vault', () => {
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected', 'fulfilled'])
     expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(ConnectionBusy)
     expect(await vault.secret(lea, 'qonto')).toBe(QONTO_KEY)
-  })
-
-  it('a tampered file fails loudly (never read as « not connected »); another key does not open it', async () => {
-    await vault.put(lea, 'qonto', QONTO_KEY)
-    const folder = readdirSync(dir)[0] as string
-    const file = join(dir, folder, 'qonto.json')
-    const body = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
-    const data = Buffer.from(body.data as string, 'base64')
-    data[0] = (data[0] as number) ^ 1
-    writeFileSync(file, JSON.stringify({ ...body, data: data.toString('base64') }))
-    await expect(vault.secret(lea, 'qonto')).rejects.toThrow()
-    await vault.put(lea, 'qonto', QONTO_KEY)
-    keys = [{ key: randomBytes(32), version: '3' }]
-    await expect(vault.secret(lea, 'qonto')).rejects.toThrow()
   })
 
   it('without its key: no write, states still read, removing still works', async () => {
@@ -176,6 +219,18 @@ describe('the vault key from Secret Manager', () => {
     expect(await none.load()).toBe(false)
     expect(none.cause()).toBe('unconfigured')
   })
+
+  it('a reader file others may read is refused, never used (exposed)', async () => {
+    const file = reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`)
+    chmodSync(file, 0o644)
+    let asked = false
+    const fetcher = (async () => { asked = true; return new Response('{}') }) as unknown as typeof fetch
+    const source = new VaultKeySource({ readerFile: file, fetch: fetcher, warn: () => undefined, retryMs: 3_600_000 })
+    expect(await source.load()).toBe(false)
+    expect(source.cause()).toBe('exposed')
+    expect(asked).toBe(false)
+    source.stop()
+  })
 })
 
 describe('masking a key pasted in a thread', () => {
@@ -185,6 +240,32 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys('sk-AbCdEf0123456789GhIjKl0123456789MnOp').masked).toBe(1)
     const kept = 'commit 033e5bd3c0a1b2c3d4e5f60718293a4b5c6d7e8f, id 11111111-2222-3333-4444-555555555555, https://exemple.fr/une/page, Bonjour à tous'
     expect(maskPastedKeys(kept)).toEqual({ text: kept, masked: 0 })
+  })
+
+  it('a known key cut by a line break or blanks is masked whole', () => {
+    const cut = `${QONTO_KEY.slice(0, 20)}\n${QONTO_KEY.slice(20)}`
+    expect(maskPastedKeys(`la voici :\n${cut}\nmerci`, [QONTO_KEY]).text).toBe(`la voici :\n${MASKED}\nmerci`)
+    const spaced = `${QONTO_KEY.slice(0, 10)} ${QONTO_KEY.slice(10, 30)}  ${QONTO_KEY.slice(30)}`
+    expect(maskPastedKeys(`clé ${spaced} ok`, [QONTO_KEY]).text).toBe(`clé ${MASKED} ok`)
+  })
+
+  it('an unknown key cut by a line break or a blank is masked whole', () => {
+    const key = 'Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAB7c'
+    expect(maskPastedKeys(`${key.slice(0, 18)}\n${key.slice(18)}`).text).toBe(MASKED)
+    expect(maskPastedKeys(`tiens ${key.slice(0, 18)} ${key.slice(18)} merci`).text).toBe(`tiens ${MASKED} merci`)
+    // Prose around keeps its words: no digit, no join.
+    expect(maskPastedKeys('Bonjour Stephane voici la facture numero du mois').masked).toBe(0)
+  })
+
+  it('a base64 key with « / » and « + » is masked whole, not in part', () => {
+    const key = 'q8Zr/Xk2+Lm9Pq3Rs/Tu4Vw5Xy6Za7Bc8De9Fg0Hi1Jk=='
+    expect(maskPastedKeys(`clé ${key} fin`).text).toBe(`clé ${MASKED} fin`)
+  })
+
+  it('a link is left whole: a Google Docs identifier is not a key; a known key in a link is still masked', () => {
+    const link = 'https://docs.google.com/document/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit'
+    expect(maskPastedKeys(`le doc : ${link} à relire`)).toEqual({ text: `le doc : ${link} à relire`, masked: 0 })
+    expect(maskPastedKeys(`https://api.exemple.fr/?k=${QONTO_KEY}`, [QONTO_KEY]).text).toBe(`https://api.exemple.fr/?k=${MASKED}`)
   })
 })
 
@@ -362,6 +443,41 @@ describe('the routes, the card and the grid', () => {
     ])
     expect(both.map(answer => answer.status).sort()).toEqual([204, 409])
     expect(both.find(answer => answer.status === 409)?.body).toMatchObject({ code: 'connector-busy' })
+  })
+
+  it('masking fails closed: a writer whose keys cannot be opened is refused (503), the text neither kept nor echoed', async () => {
+    await call('POST', '/me/connections/qonto/key', 'lea', { key: QONTO_KEY })
+    const before = (await service.messages(channel.id)).length
+    keys = []
+    const closed = await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: `tiens ${QONTO_KEY.slice(0, 20)}` })
+    expect([closed.status, closed.body.code]).toEqual([503, 'vault-unavailable'])
+    expect(JSON.stringify(closed.body)).not.toContain(QONTO_KEY.slice(0, 20))
+    // A damaged file of hers: the same.
+    keys = [sealed()]
+    const damaged = await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })
+    expect([damaged.status, damaged.body.code]).toEqual([503, 'vault-unavailable'])
+    expect((await service.messages(channel.id)).length).toBe(before)
+    // A writer without any connection writes, the vault closed or not.
+    keys = []
+    expect((await call('POST', `/channels/${channel.id}/messages`, 'max', { text: 'bonjour' })).status).toBe(201)
+  })
+
+  it('a damaged connection is said on the person\'s row and on the grid, never as missing', async () => {
+    await call('POST', '/me/connections/qonto/key', 'lea', { key: QONTO_KEY })
+    keys = [sealed()]
+    expect((await rows('lea'))[0]).toMatchObject({ connector: 'qonto', state: 'damaged', can: { connect: true, disconnect: true } })
+    const grid = (await call('GET', '/connections', 'admin')).body.connections as { member: string; connector: string; connected: boolean; damaged?: boolean }[]
+    expect(grid.find(cell => cell.member === lea && cell.connector === 'qonto')).toEqual({ member: lea, connector: 'qonto', connected: false, damaged: true })
+    expect((await call('DELETE', '/me/connections/qonto', 'lea')).status).toBe(204)
+    expect((await rows('lea'))[0]).toMatchObject({ state: 'missing' })
+  })
+
+  it('the card is refused to a turn\'s actor without a role in the space', async () => {
+    // One who was let into the channel, then lost their role (grants.json says nothing of them).
+    await service.updateChannel(channel.id, { addMembers: [stranger] }, owner)
+    const asked = await service.postMessage(channel.id, stranger, '@compta mon solde ?')
+    running = { turnId: 'run_1', channelId: channel.id, messageId: asked.id, agent: running?.agent ?? { id: 'a', handle: 'compta' } }
+    expect((await propose('stranger', 'qonto')).body).toMatchObject({ code: 'not-allowed' })
   })
 
   it('keyShape: trimmed, printable, 8 to 512 characters', () => {
