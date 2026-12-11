@@ -8,6 +8,7 @@
  * was deleted, or whose agent left the channel, stops: before it starts, while
  * it runs (its engine is aborted), and before its answer is written.
  */
+import { CONNECTIONS } from './connections/catalog.ts'
 import { turnFailure } from './public-failure.ts'
 import { randomUUID } from 'node:crypto'
 import { settleMachineActivity, takeMachineActivity } from './machine-activity.ts'
@@ -235,6 +236,13 @@ export interface TurnSchedulerOptions {
    * Absent: the space has no memory base, and the prompts carry none.
    */
   readonly memory?: (who: Agent, channel: Channel, asked: Message) => Promise<TurnMemory>
+  /**
+   * The personal connections (contract of 04/12, §5), when the space enforces them
+   * (MNDT_PERSONAL_CONNECTIONS=1): of the turn's servers, those whose connection its
+   * actor does not hold alive. The turn runs without them and carries missingConnection.
+   * Absent: every server runs on the space's own account, as before.
+   */
+  readonly connections?: { readonly missing: (actor: string, servers: readonly string[]) => Promise<readonly string[]> }
 }
 
 /** @param dataDir - the data root. @param channelId - the channel. @returns its folder. */
@@ -1097,10 +1105,22 @@ export class TurnScheduler {
     })
     const actor = message.author.kind === 'human' ? message.author.email : ''
     if (actor !== '') ran = { actor, channelId: channel.id }
+    // The connections the turn's actor lacks: those servers are left out, and the turn says so (§5).
+    // Every catalog connection the actor lacks is left out of every step (a worker's servers too);
+    // the turn names those its agent would have used. A vault that cannot be read lacks them all.
+    const catalog = CONNECTIONS.map(entry => entry.connector)
+    const lacking = new Set(this.#options.connections === undefined
+      ? []
+      : await this.#options.connections.missing(actor, catalog).catch(() => catalog))
+    const missing = turnServers(agent, channel).filter(server => lacking.has(server))
+    const missingSentence = missing.length === 0
+      ? ''
+      : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
     await service.updateTurn(messageId, turn.id, {
       status: 'running',
       startedAt: now,
       ...(actor === '' ? {} : { actor }),
+      ...(missing.length === 0 ? {} : { missingConnection: [...missing] }),
     })
     // Its estimate is reserved for as long as it runs (spend-reservations.ts).
     const ownReserve = Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent))
@@ -1189,9 +1209,9 @@ export class TurnScheduler {
           // Every prompt ends with the date and time, computed at this very call: at
           // the end, so that what comes before stays the same from one call to the
           // next (the model servers' prefix cache).
-          prompt: `${text}\n\n${dateLine((this.#options.now ?? (() => new Date()))(), this.#options.timeZone ?? instanceTimeZone(undefined).timeZone)}`,
+          prompt: `${text}${missingSentence}\n\n${dateLine((this.#options.now ?? (() => new Date()))(), this.#options.timeZone ?? instanceTimeZone(undefined).timeZone)}`,
           cwd: channelFolder(dataDir, channel.id),
-          servers: tools === 'none' ? [] : turnServers(who, channel),
+          servers: tools === 'none' ? [] : turnServers(who, channel).filter(server => !lacking.has(server)),
           ...(tools === 'all' ? {} : { tools }),
           ...(budgetEur === undefined || price === undefined ? {} : { budget: { eur: budgetEur, price } }),
           signal: controller.signal,

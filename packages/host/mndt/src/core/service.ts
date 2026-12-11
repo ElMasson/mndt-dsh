@@ -43,7 +43,7 @@ import type {
   WorkbenchState,
 } from './types.ts'
 import type { WorkbenchStore } from './store.ts'
-import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
+import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, ConnectionProposal, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
@@ -120,6 +120,8 @@ export interface ApprovalRequest {
   /** A memory card's proposal (memory PR 3): checked by the API, which resolves its scope from the turn. */
   readonly memoryProposal?: MemoryProposal
   readonly memoryScopeProposal?: MemoryScopeProposal
+  /** A propose_connection card's connector and action: checked by the API against the catalog and the vault. */
+  readonly connectionProposal?: ConnectionProposal
 }
 
 /** What creating an agent needs. */
@@ -986,6 +988,9 @@ export class WorkbenchService {
       ...(request.scheduleProposal === undefined || request.kind !== 'propose_schedule' ? {} : { scheduleProposal: request.scheduleProposal }),
       ...(request.memoryProposal === undefined || request.kind !== 'propose_memory' ? {} : { memoryProposal: request.memoryProposal }),
       ...(request.memoryScopeProposal === undefined || request.kind !== 'propose_memory_scope' ? {} : { memoryScopeProposal: request.memoryScopeProposal }),
+      ...(request.connectionProposal === undefined || request.kind !== 'propose_connection'
+        ? {}
+        : { connectionProposal: { connector: request.connectionProposal.connector, action: request.connectionProposal.action } }),
     }
     return this.#write((state) => {
       if (approval.kind === 'propose_schedule' && approval.scheduleProposal !== undefined) {
@@ -1695,11 +1700,13 @@ export class WorkbenchService {
   ): Promise<Approval> {
     if (actor.trim() === '') return Promise.reject(new Refusal('a decision needs an actor'))
     if (decision !== 'approved' && decision !== 'rejected' && decision !== 'writing') return Promise.reject(new Refusal('cannot decide that'))
-    const rejection = reason?.trim()
-    if (decision === 'rejected' && (rejection === undefined || rejection === '')) return Promise.reject(new Refusal('a rejection needs a reason'))
+    const said = reason?.trim()
+    const rejection = said === '' ? undefined : said
     return this.#write((state) => {
       const approval = state.approvals.find(candidate => candidate.id === id)
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
+      // A connection card is its requester's own account: « Pas maintenant » needs no reason (contract of 04/12, §4).
+      if (decision === 'rejected' && rejection === undefined && approval.kind !== 'propose_connection') throw new Refusal('a rejection needs a reason')
       if (readable !== undefined && !readable(state, approval)) throw new UnreadableApproval(id)
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
       // `writing` is a memory card's approval alone: decided, its note to write.
@@ -1973,6 +1980,47 @@ export class WorkbenchService {
       event: { at: this.#at(), actor, action: 'member.role', subject, detail },
       value: undefined,
     }))
+  }
+
+  /**
+   * Journal a change of a member's own connection: theirs to read alone (visibility.ts).
+   * @param member - whose connection. @param connector - the catalog identifier.
+   * @param change - what happened.
+   */
+  async recordConnection(member: string, connector: string, change: 'connected' | 'removed' | 'removed-with-member' | 'removal-failed'): Promise<void> {
+    await this.#write(state => ({
+      state,
+      event: { at: this.#at(), actor: member.trim().toLowerCase(), action: `connection.${change}`, subject: connector },
+      value: undefined,
+    }))
+  }
+
+  /**
+   * Settle a member's pending connection cards now that the connection changed by any
+   * path (the key route, the screen, another card): a card whose action is done is
+   * approved, in its requester's name; one whose action remains stays pending.
+   * @param member - the requester. @param connector - the connector.
+   * @param done - the action just done.
+   * @returns the cards approved.
+   */
+  settleConnectionCards(member: string, connector: string, done: 'connect' | 'disconnect'): Promise<readonly Approval[]> {
+    const who = member.trim().toLowerCase()
+    return this.#write((state) => {
+      const at = this.#at()
+      const settled: Approval[] = []
+      const approvals = state.approvals.map((card) => {
+        if (card.kind !== 'propose_connection' || card.state !== 'pending' || card.requestedBy.trim().toLowerCase() !== who
+          || card.connectionProposal?.connector !== connector || card.connectionProposal.action !== done) return card
+        const next: Approval = { ...card, state: 'approved', decidedBy: card.requestedBy, decidedAt: at }
+        settled.push(next)
+        return next
+      })
+      return {
+        state: { ...state, approvals },
+        event: settled.map(card => ({ at, actor: card.requestedBy, action: 'approval.approved', subject: card.id, detail: `connection ${done}` })),
+        value: settled,
+      }
+    })
   }
 
   // ---------------------------------------------------------------- agents

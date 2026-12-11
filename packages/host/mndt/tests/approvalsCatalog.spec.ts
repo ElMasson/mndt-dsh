@@ -197,3 +197,30 @@ describe('a listing the API did not answer is followed up', () => {
     expect(JSON.parse(await server.next(line => line.includes('list_changed')))).toEqual({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
   })
 })
+
+describe('propose_connection is offered where the members keep personal connections', () => {
+  /** @param answer - the API's /connectors answer. @returns the names listed. */
+  const namesWith = async (answer: unknown): Promise<string[]> => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(request.url === '/connectors' ? answer : {}))
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    return (await listed(`http://127.0.0.1:${(server.address() as { port: number }).port}`)).map(tool => tool.name)
+  }
+
+  it('listed when the API says connections, with no key field in its schema; absent otherwise and without an answer', async () => {
+    expect(await namesWith({ connectors: [], connections: true })).toContain('propose_connection')
+    expect(await namesWith({ connectors: [], connections: false })).not.toContain('propose_connection')
+    expect((await listed('http://127.0.0.1:9')).map(tool => tool.name)).not.toContain('propose_connection')
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(request.url === '/connectors' ? { connectors: [], connections: true } : {}))
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const tool = (await listed(`http://127.0.0.1:${(server.address() as { port: number }).port}`)).find(one => one.name === 'propose_connection')
+    expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(['action', 'connector'])
+  })
+})

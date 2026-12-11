@@ -85,7 +85,10 @@ const KINDS = ['send-email', 'publish', 'spend', 'delete']
 function toolsFrom(answer) {
   // The memory's cards are offered only where the space has a memory base: a tool that
   // could only refuse has no place in every prompt (03/12). No answer: not offered.
-  const offered = answer?.memory === true ? tools : tools.filter(tool => !MEMORY_CARDS.has(tool.name))
+  const offered = tools
+    .filter(tool => answer?.memory === true || !MEMORY_CARDS.has(tool.name))
+    // A member's connection card, where the space keeps personal connections (contract of 04/12, §4).
+    .filter(tool => answer?.connections === true || tool.name !== 'propose_connection')
   // An answer without the list says nothing: the tools as written, never « none ».
   const mounted = answer === undefined || answer === null || !Array.isArray(answer.connectors) ? undefined : answer.connectors
     .filter(row => row !== null && typeof row === 'object' && row.enabled === true && typeof row.server === 'string')
@@ -287,6 +290,18 @@ const tools = [
     },
   },
   {
+    name: 'propose_connection',
+    description: 'Offer the person you act for to connect (or disconnect) one of their own accounts. They do it themselves; you never ask for a key.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        connector: { type: 'string', enum: ['qonto', 'lemlist', 'brevo', 'office365', 'attio'] },
+        action: { type: 'string', enum: ['connect', 'disconnect'] },
+      },
+      required: ['connector', 'action'],
+    },
+  },
+  {
     name: 'ask_peers',
     description: 'Ask one or two agents of this channel for advice when blocked. Then end your turn in one sentence: you are run again with their advices.',
     inputSchema: {
@@ -379,6 +394,13 @@ async function run(name, args) {
     }
     const body = await call('/approvals', { method: 'POST', body: JSON.stringify({ kind: name, payload: {}, memory }) })
     return `pending approval ${body.approval.id} (${name}): ${body.approval.title}. A person must approve it; the memory did not change.`
+  }
+  if (name === 'propose_connection') {
+    const body = await call('/approvals', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'propose_connection', payload: {}, connectionProposal: { connector: args.connector, action: args.action } }),
+    })
+    return `pending approval ${body.approval.id} (propose_connection): ${body.approval.title}. The person does it from their settings; never ask them for a key in the conversation.`
   }
   if (name === 'ask_peers') {
     const body = await call('/help', {

@@ -1,0 +1,10 @@
+/** The members' personal connections (contract of 04/12). */
+export { CONNECTIONS, connectionEntry, keyShape, MAX_KEY_LENGTH } from './catalog.ts'
+export type { ConnectionEntry, ConnectionKind } from './catalog.ts'
+export { ConnectionBusy, ConnectionVault, memberKey, VaultDamaged, VaultUnavailable } from './vault.ts'
+export type { ConnectionRecord, VaultKey } from './vault.ts'
+export { keyOf, readerOf, VAULT_KEY_RETRY_MS, VaultKeySource } from './vault-key.ts'
+export type { VaultKeyCause, VaultReader } from './vault-key.ts'
+export { MASKED, MAX_MASKED_LENGTH, maskPastedKeys, MessageTooLong } from './mask.ts'
+export { keysOf, missingConnections, myConnections, stateOf, teamConnections } from './rows.ts'
+export type { ConnectionState, MyConnectionRow, PersonalConnections, TeamConnectionCell } from './rows.ts'

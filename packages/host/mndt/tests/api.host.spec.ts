@@ -247,8 +247,9 @@ describe('duke api', () => {
   it('lists the mounted connectors', async () => {
     const { api } = bench()
     const response = await api({ method: 'GET', path: '/connectors', ...asOwner })
-    // memory: whether this space has a memory base (its tools are offered only then).
-    expect(response.body).toEqual({ connectors: [{ module: 'mcp-client-attio', server: 'attio', enabled: true }], memory: false })
+    // memory: whether this space has a memory base (its tools are offered only then); connections: whether its
+    // members keep personal connections (propose_connection is offered only then).
+    expect(response.body).toEqual({ connectors: [{ module: 'mcp-client-attio', server: 'attio', enabled: true }], memory: false, connections: false })
   })
 
   it('serves the product history', async () => {
