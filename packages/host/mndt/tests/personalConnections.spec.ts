@@ -280,7 +280,67 @@ describe('the vault key from Secret Manager', () => {
     expect(rows[0]).toMatchObject({ connector: 'qonto', state: 'connected', usable: false, can: { connect: false, disconnect: false } })
     expect(rows[2]).toMatchObject({ connector: 'brevo', state: 'connected', usable: true })
     expect(await missingConnections(locked, lea, ['qonto', 'brevo'])).toEqual(['qonto'])
-    expect((await teamConnections(locked, [lea])).find(cell => cell.connector === 'qonto')).toEqual({ member: lea, connector: 'qonto', connected: false })
+    expect((await teamConnections(locked, [lea], () => undefined)).find(cell => cell.connector === 'qonto')).toEqual({ member: lea, connector: 'qonto', connected: false })
+  })
+})
+
+describe('the vault key, read again', () => {
+  const ID = '11111111-2222-3333-4444-555555555555'
+  const TOKEN = '66666666-7777-8888-9999-000000000000'
+
+  it('every few minutes, in steady state too: a disabled version stops opening; an outage keeps the keys, a revocation drops them', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'mndt-reader-')), 'vault-reader.env')
+    writeFileSync(file, `SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`, { mode: 0o600 })
+    const v1 = randomBytes(32)
+    const v2 = randomBytes(32)
+    let enabled = ['2', '1']
+    let status = 200
+    let calls = 0
+    const fetcher = (async (url: string) => {
+      calls += 1
+      if (status !== 200) return new Response('{}', { status })
+      if (url.includes('?status=enabled')) {
+        // Two pages: the pagination is followed.
+        const page = Number(/page=(\d+)/.exec(url)?.[1] ?? '1')
+        const versions = enabled.slice(page - 1, page).map(revision => ({ revision: Number(revision) }))
+        return new Response(JSON.stringify({ versions, total_count: enabled.length }), { status: 200 })
+      }
+      const which = /versions\/([^/]+)\/access/.exec(url)?.[1]
+      return new Response(JSON.stringify({ data: (which === '1' ? v1 : v2).toString('base64'), revision: which === '1' ? 1 : 2 }), { status: 200 })
+    }) as unknown as typeof fetch
+    const dir = mkdtempSync(join(tmpdir(), 'mndt-vault-'))
+    await new ConnectionVault(dir, () => [{ key: v1, version: '1' }]).put(lea, 'qonto', QONTO_KEY)
+    const said: string[] = []
+    const source = new VaultKeySource({ readerFile: file, fetch: fetcher, warn: line => said.push(line), retryMs: 40 })
+    const vault = new ConnectionVault(dir, () => source.keys())
+    try {
+      expect(await source.load()).toBe(true)
+      expect(source.keys().map(key => key.version)).toEqual(['2', '1'])
+      expect(await vault.secret(lea, 'qonto')).toBe(QONTO_KEY)
+      // Steady state: it reads again by itself, and says nothing new while nothing changes.
+      const before = calls
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(calls).toBeGreaterThan(before)
+      expect(said).toEqual(['mndt: vault key loaded (version 2; earlier versions 1)'])
+      // Version 1 disabled in Secret Manager: after the next read it opens nothing.
+      enabled = ['2']
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['2'])
+      await expect(vault.secret(lea, 'qonto')).rejects.toBeInstanceOf(VaultUnavailable)
+      expect((await vault.connectionsOf(lea)).get('qonto')).toMatchObject({ locked: true })
+      // An outage keeps the keys read; a revocation drops them.
+      status = 503
+      expect(await source.load()).toBe(true)
+      expect(said.at(-1)).toMatch(/^mndt: vault key kept \(version 2\): Secret Manager unreachable/)
+      status = 401
+      expect(await source.load()).toBe(false)
+      expect(source.keys()).toEqual([])
+      expect(source.cause()).toBe('unauthorized')
+      expect(said.join('\n')).not.toContain(v1.toString('base64'))
+      expect(said.join('\n')).not.toContain(v2.toString('base64'))
+    } finally {
+      source.stop()
+    }
   })
 })
 
@@ -318,6 +378,24 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys(`https://api.exemple.fr/v1/data?api_key=${key}&page=2`).text).toBe(`https://api.exemple.fr/v1/data?api_key=${MASKED}&page=2`)
     expect(maskPastedKeys(`https://app.exemple.fr/callback#access_token=${key}`).text).toBe(`https://app.exemple.fr/callback#access_token=${MASKED}`)
     expect(maskPastedKeys('https://exemple.fr/recherche?q=facture&page=2').masked).toBe(0)
+  })
+
+  it('a link whose query is cut by a line break or a blank: the key in it is masked whole', () => {
+    const cut = 'https://api.exemple.fr/v1?token=AbCdEf1234567890AbCdEf12\nXyZ987654321QwErTy'
+    const masked = maskPastedKeys(`voici ${cut}\nmerci`).text
+    expect(masked).toBe(`voici https://api.exemple.fr/v1?token=${MASKED}\nmerci`)
+    expect(masked).not.toContain('XyZ987654321')
+    expect(maskPastedKeys('https://api.exemple.fr/v1?token=AbCdEf1234567890AbCdEf12 XyZ987654321QwErTy').text).toBe(`https://api.exemple.fr/v1?token=${MASKED}`)
+  })
+
+  it('a key %-encoded in a query is masked, in its raw form and in its encoded form', () => {
+    const raw = 'q8Zr/Xk2+Lm9Pq3Rs/Tu4Vw5Xy6Za7Bc8De9Fg0Hi1Jk'
+    const encoded = encodeURIComponent(raw)
+    expect(encoded).toContain('%2F')
+    expect(encoded).toContain('%2B')
+    expect(maskPastedKeys(`https://api.exemple.fr/x?key=${raw}&p=1`).text).toBe(`https://api.exemple.fr/x?key=${MASKED}&p=1`)
+    expect(maskPastedKeys(`https://api.exemple.fr/x?key=${encoded}&p=1`).text).toBe(`https://api.exemple.fr/x?key=${MASKED}&p=1`)
+    expect(maskPastedKeys('remise de 50% sur la facture').masked).toBe(0)
   })
 
   it('a key cut whose tail has no digit is masked whole', () => {
@@ -575,6 +653,25 @@ describe('the routes, the card and the grid', () => {
     const cells = grid.body.connections as { member: string; connector: string; connected: boolean; damaged?: boolean }[]
     expect(cells.find(cell => cell.member === lea && cell.connector === 'qonto')).toMatchObject({ connected: true })
     expect(cells.filter(cell => cell.member === max).every(cell => cell.damaged === true && !cell.connected)).toBe(true)
+    expect(warned.join('\n')).toMatch(/a member's connections cannot be read \(ENOTDIR\)/)
+  })
+
+  it('a connection sealed under a key version not read (locked): its writer\'s messages are refused (503), and so is a new key until it is read', async () => {
+    const v1: VaultKey = { key: randomBytes(32), version: '1' }
+    keys = [v1]
+    await call('POST', '/me/connections/qonto/key', 'lea', { key: QONTO_KEY })
+    // A rotation whose earlier version is no longer read.
+    keys = [{ key: randomBytes(32), version: '2' }]
+    expect((await rows('lea'))[0]).toMatchObject({ connector: 'qonto', state: 'connected', usable: false, can: { connect: false, disconnect: false } })
+    const before = (await service.messages(channel.id)).length
+    const refused = await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })
+    expect([refused.status, refused.body.code]).toEqual([503, 'vault-unavailable'])
+    expect((await service.messages(channel.id)).length).toBe(before)
+    expect(warned.join('\n')).toMatch(/a message refused before it was kept: its writer's keys cannot be opened \(vault key or its version not read\)/)
+    expect((await call('POST', '/me/connections/qonto/key', 'lea', { key: BREVO_KEY })).body).toMatchObject({ code: 'vault-unavailable' })
+    // Read again: it opens, and she writes.
+    keys = [{ key: randomBytes(32), version: '2' }, v1]
+    expect((await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })).status).toBe(201)
   })
 
   it('keyShape: trimmed, printable, 8 to 512 characters', () => {

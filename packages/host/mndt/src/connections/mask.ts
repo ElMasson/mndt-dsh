@@ -16,7 +16,9 @@
  *   its words; a link's path, a document's identifier) never match.
  *
  * Not masked (said in the conception): the memory's notes and the cards' titles,
- * which an agent writes, never a person's paste.
+ * which an agent writes, never a person's paste. Accepted residue for a key UNKNOWN to
+ * the vault: one in a link's path or userinfo, and a cut key whose tail is lower case
+ * alone. The vault's own keys are masked everywhere, links included.
  */
 
 /** What replaces a masked key. */
@@ -25,8 +27,15 @@ export const MASKED = '[clé masquée]'
 /** A link: its scheme, host and path are left whole (a document's identifier is not a key); its query and fragment are not. */
 const LINK = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi
 
-/** A fragment of a key's alphabet, then single blanks or line breaks between fragments. */
-const FRAGMENT = /[A-Za-z0-9_\-+=.:/]{4,}/g
+/** A fragment of a key's alphabet (`%` for a key %-encoded in a link: `%2B`, `%2F`). */
+const FRAGMENT = /[A-Za-z0-9_\-+=.:/%]{4,}/g
+
+/**
+ * What continues a link's query or fragment after a cut (a client's wrap): one blank or one
+ * line break, then a run of a link's characters. The link's span takes it in, so a key cut
+ * inside a query is read whole.
+ */
+const LINK_CONTINUED = /^(?:[ \t]*\r?\n[ \t]*|[ \t])[A-Za-z0-9_\-+=.:/%&?#;~]{4,}/
 
 /** What may cut a pasted key: one blank, or one line break with its blanks. */
 const CUT = /^(?:[ \t]*\r?\n[ \t]*|[ \t])$/
@@ -142,11 +151,18 @@ export function maskPastedKeys(text: string, known: readonly string[] = []): { r
   let result = ''
   let at = 0
   for (const link of out.matchAll(LINK)) {
+    // A link already taken in by the one before it (its continuation after a cut).
+    if (link.index < at) continue
+    let end = link.index + link[0].length
+    // A query or fragment cut by a blank or a line break continues past it: the span takes the rest in.
+    if (/[?#]/.test(link[0])) {
+      for (let more = LINK_CONTINUED.exec(out.slice(end)); more !== null; more = LINK_CONTINUED.exec(out.slice(end))) end += more[0].length
+    }
     const part = maskShapes(out.slice(at, link.index))
-    const inLink = maskLink(link[0])
+    const inLink = maskLink(out.slice(link.index, end))
     result += part.text + inLink.text
     masked += part.masked + inLink.masked
-    at = link.index + link[0].length
+    at = end
   }
   const tail = maskShapes(out.slice(at))
   return { text: result + tail.text, masked: masked + tail.masked }

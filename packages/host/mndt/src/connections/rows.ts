@@ -87,12 +87,14 @@ export async function myConnections(vault: ConnectionVault, member: string, now 
 /**
  * @param vault - the space's vault.
  * @param members - the space's members (grants.json).
+ * @param warn - where the operator is told of a member's folder that cannot be read.
  * @param now - the instant.
  * @returns one cell per member and catalog entry: connected only when live and usable.
  */
 export async function teamConnections(
   vault: ConnectionVault,
   members: readonly string[],
+  warn: (line: string) => void,
   now = new Date(),
 ): Promise<readonly TeamConnectionCell[]> {
   const usable = vault.usable()
@@ -103,7 +105,9 @@ export async function teamConnections(
     let held: ReadonlyMap<string, ConnectionRecord>
     try {
       held = await vault.connectionsOf(member)
-    } catch {
+    } catch (error) {
+      // Its cause by category, never a path (the folder's name is a member's digest).
+      warn(`mndt: a member's connections cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown'}): marked damaged on the team grid`)
       held = new Map(CONNECTIONS.map(entry => [entry.connector, { member, connector: entry.connector, damaged: true as const }]))
     }
     for (const entry of CONNECTIONS) {

@@ -1,8 +1,9 @@
 /**
  * The vault's key, read from Scaleway's Secret Manager (acces_secret_manager_25-11.md).
  *
- * Read once at start, then every 5 minutes while it is missing, with an API key of an
- * IAM application that may only read this secret's versions. The key stays in memory:
+ * Read at start, then every 5 minutes (in steady state too, to follow a rotation: a
+ * disabled version stops opening), with an API key of an IAM application that may only
+ * read this secret's versions. The key stays in memory:
  * never on the disk, in a log, or in the state. Without it the workbench runs, and no
  * personal connection is usable (`usable: false`); nothing falls back to a clear text.
  *
@@ -14,7 +15,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type { VaultKey } from './vault.ts'
 
 /** Why the key is not loaded, by category: the operator's log says it, never the answer. */
-export type VaultKeyCause = 'unconfigured' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed'
+export type VaultKeyCause = 'unconfigured' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed' | 'too-many-versions'
 
 /** The reader's settings. */
 export interface VaultReader {
@@ -24,8 +25,11 @@ export interface VaultReader {
   readonly region: string
 }
 
-/** How long between two reads while the key is missing. */
+/** How long between two reads of the keys (missing, or in steady state to follow a rotation). */
 export const VAULT_KEY_RETRY_MS = 5 * 60_000
+
+/** The most pages of enabled versions read (100 each). */
+const VERSION_PAGES = 10
 
 /** A Secret Manager identifier: a UUID. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -115,27 +119,42 @@ export class VaultKeySource {
     this.#warn(line)
   }
 
-  /** Read the key now; while it is missing, read again later. @returns whether it is loaded. */
+  /**
+   * Read the keys now, then again every few minutes, in steady state too: a version
+   * enabled since is taken in, a version disabled or deleted stops opening anything.
+   * While Secret Manager cannot be reached, the keys already read are kept (an outage is
+   * not a revocation); when it answers that the reader may no longer read (unauthorized,
+   * not found, its file exposed or malformed), they are dropped. Each fact is said once
+   * until it changes.
+   * @returns whether a key is loaded.
+   */
   async load(): Promise<boolean> {
     if (this.#timer !== undefined) { clearTimeout(this.#timer); this.#timer = undefined }
     const outcome = await this.#read()
+    const every = `read again every ${Math.round(this.#retryMs / 60_000)} min`
     if ('key' in outcome) {
       this.#key = outcome.key
       this.#older = outcome.older
       this.#cause = undefined
       const older = outcome.older.map(key => key.version).join(', ')
       this.#say(`mndt: vault key loaded (version ${outcome.key.version}${older === '' ? '' : `; earlier versions ${older}`})${outcome.olderCause === undefined ? '' : `; earlier versions not read (${outcome.olderCause})`}`)
-      return true
-    }
-    this.#cause = outcome.cause
-    if (outcome.cause === 'unconfigured') {
+    } else if (outcome.cause === 'unconfigured') {
+      this.#key = undefined
+      this.#older = []
+      this.#cause = outcome.cause
       this.#say('mndt: no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off')
       return false
+    } else if (outcome.cause === 'unreachable' && this.#key !== undefined) {
+      this.#say(`mndt: vault key kept (version ${this.#key.version}): Secret Manager unreachable; ${every}`)
+    } else {
+      this.#key = undefined
+      this.#older = []
+      this.#cause = outcome.cause
+      this.#say(`mndt: vault key unavailable (${outcome.cause}): no personal connection is usable; ${every}`)
     }
-    this.#say(`mndt: vault key unavailable (${outcome.cause}): no personal connection is usable; read again every ${Math.round(this.#retryMs / 60_000)} min`)
     this.#timer = setTimeout(() => { void this.load() }, this.#retryMs)
     this.#timer.unref()
-    return false
+    return this.#key !== undefined
   }
 
   /** Stop reading again (the plugin unloads). */
@@ -160,12 +179,20 @@ export class VaultKeySource {
     if ('cause' in latest) return latest
     // After a rotation, what the earlier versions sealed must still open: the secret's enabled
     // versions are read too. Without them (a narrower right), only the latest, said once.
-    const listed = await this.#get(reader, '?status=enabled&page_size=100')
-    if ('cause' in listed) return { key: latest.key, older: [], olderCause: listed.cause }
-    const versions = typeof listed.body === 'object' && listed.body !== null ? (listed.body as Record<string, unknown>).versions : undefined
-    if (!Array.isArray(versions)) return { key: latest.key, older: [], olderCause: 'malformed' }
+    // Every page of the enabled versions (100 a page, 10 pages at most: a vault key is rotated yearly).
+    const versions: unknown[] = []
+    for (let page = 1; page <= VERSION_PAGES; page += 1) {
+      const listed = await this.#get(reader, `?status=enabled&page=${page}&page_size=100`)
+      if ('cause' in listed) return { key: latest.key, older: [], olderCause: listed.cause }
+      const body = typeof listed.body === 'object' && listed.body !== null ? listed.body as Record<string, unknown> : {}
+      if (!Array.isArray(body.versions)) return { key: latest.key, older: [], olderCause: 'malformed' }
+      versions.push(...(body.versions as unknown[]))
+      const total = typeof body.total_count === 'number' ? body.total_count : versions.length
+      if (body.versions.length === 0 || versions.length >= total) break
+      if (page === VERSION_PAGES) return { key: latest.key, older: [], olderCause: 'too-many-versions' }
+    }
     const older: VaultKey[] = []
-    for (const version of versions as unknown[]) {
+    for (const version of versions) {
       const revision = typeof version === 'object' && version !== null ? (version as Record<string, unknown>).revision : undefined
       if ((typeof revision !== 'number' && typeof revision !== 'string') || String(revision) === latest.key.version) continue
       const read = await this.#access(reader, String(revision))

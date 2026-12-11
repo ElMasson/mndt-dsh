@@ -806,7 +806,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         try {
           known = await keysOf(options.connections.vault, identity)
         } catch (error) {
-          const cause = error instanceof VaultUnavailable ? 'vault closed' : error instanceof VaultDamaged ? 'a damaged connection file' : 'vault unreadable'
+          const cause = error instanceof VaultUnavailable ? 'vault key or its version not read' : error instanceof VaultDamaged ? 'a damaged connection file' : 'vault unreadable'
           warnInternal(`mndt: a message refused before it was kept: its writer's keys cannot be opened (${cause})`)
           return connectionRefusal('vault-unavailable')
         }
@@ -1951,6 +1951,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (keyRoute) {
             if (entry.kind !== 'key') return connectionRefusal('not-allowed')
             if (!connections.vault.usable()) return connectionRefusal('vault-unavailable')
+            // Sealed under a key version not read now: refused until it is (its row offers no gesture either).
+            if ((await connections.vault.connectionsOf(identity)).get(entry.connector)?.locked === true) return connectionRefusal('vault-unavailable')
             const key = keyShape(parseBody(request.body).key)
             if (key === undefined) return connectionRefusal('key-rejected')
             await connections.vault.put(identity, entry.connector, key)
@@ -1985,7 +1987,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (!table.ok) return unreadableGrants(table.reason)
         if (!can(table.grants, identity, 'rights.write').allowed) return connectionRefusal('not-allowed')
         const members = table.grants.map(grant => grant.subject)
-        return respond(200, { connections: await teamConnections(options.connections.vault, members) })
+        return respond(200, { connections: await teamConnections(options.connections.vault, members, warnInternal) })
       }
 
       // « Mon ordinateur », for the agents: one action on the computer of the person
