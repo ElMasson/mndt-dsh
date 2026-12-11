@@ -372,6 +372,23 @@ export const SPACE_PREAMBLE = [
 ].join('\n')
 
 /**
+ * How a turn proposes a note to the team's memory: by a card it creates itself,
+ * never by saying it did. Only where the space has a memory (its card tools are
+ * offered there alone). A rule to the model, not a reading of the person's words.
+ */
+export const MEMORY_CARD_RULES: readonly string[] = [
+  'Si on te demande de retenir un fait, une décision ou une préférence durable, tu le proposes toi-même par une carte de mémoire (propose_memory) : portée personnelle (person) dans la lane d’une personne, portée du canal (group) dans un canal d’équipe, sauf si la demande dit autre chose. Pour changer l’audience d’une note déjà retenue, tu proposes une carte de portée (propose_memory_scope).',
+  'Tu ne dis jamais qu’une carte attend une décision si tu ne l’as pas créée dans ce tour. Si l’outil refuse la carte, tu le dis, avec sa raison.',
+]
+
+/** @param channel - the turn's channel. @returns the default scope of a note proposed here. */
+function memoryScopeLine(channel: Channel): string {
+  return channel.kind === 'solo'
+    ? 'Ce canal est la lane d’une personne : une note s’y propose par défaut en portée personnelle (person).'
+    : 'Ce canal est un canal d’équipe : une note s’y propose par défaut en portée du canal (group).'
+}
+
+/**
  * The prompt of one turn: the agent's framing, this channel's last messages,
  * and the message that mentions it. Nothing from any other channel.
  * @param agent - the agent.
@@ -416,9 +433,14 @@ export function turnPrompt(
     'Tu n’envoies rien, ne publies rien et ne dépenses rien. Quand une action le demande, tu crées toi-même la carte de validation, puis tu dis en une phrase qu’elle attend une décision : tu ne proposes pas de la créer. Un humain décide.',
     'Si on te demande un nouvel agent, tu le proposes par une carte avec sa fiche complète (nom, rôle, modèle, connecteurs, plafond) ; tu ne le crées jamais toi-même.',
     'Si on te demande de changer les informations du canal, tu proposes le texte complet par une carte, avec la version que tu as lue ; tu ne les changes jamais toi-même.',
+    // The memory's cards, where the space has a memory (memory undefined: no base, no
+    // card tools offered). The same lines for every turn of such a space, so the
+    // cached prefix stays shared; the default scope of this channel is said below.
+    ...(memory === undefined ? [] : MEMORY_CARD_RULES),
     'Si tu es bloqué ou incertain, tu peux demander l’avis d’un ou deux autres agents de ce canal, par une demande d’aide structurée : ce que tu as tenté, le blocage précis, les options que tu vois, ce qu’il te faut (un fait, un avis, une vérification, un choix). Ta demande faite, tu termines ton tour en une phrase : tu es relancé avec leurs avis.',
     '',
     `Tu es @${agent.handle} (${agent.name}), un agent du canal #${channel.name}.`,
+    ...(memory === undefined ? [] : [memoryScopeLine(channel)]),
     // The agent's own framing, set apart from the team's rules above and from the
     // channel below: it says what this agent is for, never what it may do.
     // The bounds carry a mark the framing cannot know in advance (a secret kept

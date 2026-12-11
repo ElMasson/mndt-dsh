@@ -11,6 +11,9 @@
 // in the working directory), the facts server (never allowed in a channel), and
 // the approvals server (a card), then answers. Every tool result it reads back
 // is logged as TOOL-RESULT <tag> <tool>: <text>.
+//
+// The memory card probe: « sonde-memoire-<id> » in the message that mentions the
+// agent makes it call propose_memory once, as its prompt's rule says (memoryCall).
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 
@@ -132,6 +135,38 @@ function helpCall(messages) {
   const slow = mention.includes('sonde-lente') ? ' sonde-lente' : ''
   const args = { task: `Le point du trimestre${slow}`, tried: 'La facture de répétition', blocker: 'HT ou TTC ?', options: ['HT', 'TTC'], need: 'fact', peers }
   return { id: 'call_help_0', type: 'function', function: { name: 'mcp__approvals__ask_peers', arguments: JSON.stringify(args) } }
+}
+
+/**
+ * The memory card probe (rehearsal memory-card): when the message that mentions
+ * the agent holds « sonde-memoire-<id> », the agent proposes a note by a memory
+ * card, once, in the scope its prompt gives as this channel's default. A prompt
+ * without the memory cards' rule gets no call, and says so (memcard-norule): the
+ * model would not know the card exists, as in the recette of 11/12.
+ * @param messages - the request's messages.
+ * @returns the propose_memory call, or undefined.
+ */
+function memoryCall(messages) {
+  const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
+  const probe = /sonde-memoire-([a-z0-9]+)/.exec(asked.split('Message qui te mentionne').at(1) ?? '')?.[1]
+  if (probe === undefined || messages.some(message => message.role === 'tool')) return undefined
+  const scope = asked.includes('par défaut en portée personnelle (person)') ? 'person'
+    : asked.includes('par défaut en portée du canal (group)') ? 'group' : undefined
+  if (scope === undefined || !asked.includes('carte de mémoire (propose_memory)')) {
+    console.log(`fake-llm memcard-norule ${probe}`)
+    return undefined
+  }
+  console.log(`fake-llm memcard-call ${probe} ${scope}`)
+  const args = { kind: 'preference', text: `MEMCARD_${probe} préfère les points du lundi à 9 h`, scope }
+  return { id: `call_mem_${probe}`, type: 'function', function: { name: 'mcp__approvals__propose_memory', arguments: JSON.stringify(args) } }
+}
+
+/** @param messages - the request's messages. Logs what the memory card probe's tool answered, once. */
+function logMemoryResult(messages) {
+  for (const message of messages) {
+    if (message.role !== 'tool' || !String(message.tool_call_id ?? '').startsWith('call_mem_')) continue
+    console.log(`fake-llm memcard-result ${String(message.tool_call_id).slice('call_mem_'.length)}: ${textOf(message.content).replace(/\s+/g, ' ').slice(0, 300)}`)
+  }
 }
 
 /**
@@ -257,8 +292,9 @@ createServer((req, res) => {
     const qwen = request.model === 'fake-qwen'
     if (qwen) console.log(`fake-llm template ${calls} ${kind} enable_thinking=${JSON.stringify(request.chat_template_kwargs?.enable_thinking ?? null)}`)
     // Only the last call of a probe carries every result: log them there once.
-    const call = nextCall(messages, tag) ?? helpCall(messages)
+    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages)
     if (call === undefined && tag !== '-') logResults(messages, tag)
+    if (call === undefined) logMemoryResult(messages)
     // A template that leaks its thought, as the instance's did (27/11): every
     // answer of the vLLM model comes after an orphan « </think> », whatever the
     // request asked. The host must serve the answer alone (rehearse.sh
