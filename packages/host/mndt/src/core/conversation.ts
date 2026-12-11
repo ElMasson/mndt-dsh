@@ -372,6 +372,26 @@ export const SPACE_PREAMBLE = [
 ].join('\n')
 
 /**
+ * How a turn proposes a note to the team's memory: by a card it creates itself,
+ * never by saying it did. Only where the space has a memory (its card tools are
+ * offered there alone). A rule to the model, not a reading of the person's words.
+ */
+export const MEMORY_CARD_RULES: readonly string[] = [
+  'Si on te demande de retenir un fait, une décision ou une préférence durable, tu le proposes toi-même par une carte de mémoire (outil propose_memory) : scope person dans la lane d’une personne, scope group dans un canal d’équipe, sauf si la demande dit autre chose. Pour changer l’audience d’une note déjà retenue, tu proposes une carte de portée (outil propose_memory_scope).',
+  'Ces noms ne servent que dans les appels d’outils. Dans ta réponse, tu parles d’une note personnelle, d’une note du canal #nom ou d’une note d’entreprise : jamais des mots person, group, company, reader, viewer ni du nom d’un outil, et jamais de « portée », de « rôle lecteur » ou de « mémoire d’équipe » pour une note personnelle.',
+  'Tu dis seulement ce que tu as fait dans ce tour, par exemple « je propose de retenir … ; une carte attend ta décision ». Tu ne dis jamais qu’une carte attend une décision si tu ne l’as pas créée dans ce tour.',
+  'Une carte n’est pas une note. Tu n’affirmes ni la date ni l’état d’une note (retenue, en attente, validée) que tu n’as pas lus dans la mémoire servie dans ce tour ; sinon, tu n’en parles pas.',
+  'Si l’outil refuse la carte, tu le dis, avec sa raison.',
+]
+
+/** @param channel - the turn's channel. @returns the default scope of a note proposed here. */
+function memoryScopeLine(channel: Channel): string {
+  return channel.kind === 'solo'
+    ? 'Dans cette lane, une note proposée est personnelle (scope person dans l’outil).'
+    : 'Dans ce canal d’équipe, une note proposée est une note du canal (scope group dans l’outil).'
+}
+
+/**
  * The prompt of one turn: the agent's framing, this channel's last messages,
  * and the message that mentions it. Nothing from any other channel.
  * @param agent - the agent.
@@ -416,9 +436,14 @@ export function turnPrompt(
     'Tu n’envoies rien, ne publies rien et ne dépenses rien. Quand une action le demande, tu crées toi-même la carte de validation, puis tu dis en une phrase qu’elle attend une décision : tu ne proposes pas de la créer. Un humain décide.',
     'Si on te demande un nouvel agent, tu le proposes par une carte avec sa fiche complète (nom, rôle, modèle, connecteurs, plafond) ; tu ne le crées jamais toi-même.',
     'Si on te demande de changer les informations du canal, tu proposes le texte complet par une carte, avec la version que tu as lue ; tu ne les changes jamais toi-même.',
+    // The memory's cards, where the space has a memory (memory undefined: no base, no
+    // card tools offered). The same lines for every turn of such a space, so the
+    // cached prefix stays shared; the default scope of this channel is said below.
+    ...(memory === undefined ? [] : MEMORY_CARD_RULES),
     'Si tu es bloqué ou incertain, tu peux demander l’avis d’un ou deux autres agents de ce canal, par une demande d’aide structurée : ce que tu as tenté, le blocage précis, les options que tu vois, ce qu’il te faut (un fait, un avis, une vérification, un choix). Ta demande faite, tu termines ton tour en une phrase : tu es relancé avec leurs avis.',
     '',
     `Tu es @${agent.handle} (${agent.name}), un agent du canal #${channel.name}.`,
+    ...(memory === undefined ? [] : [memoryScopeLine(channel)]),
     // The agent's own framing, set apart from the team's rules above and from the
     // channel below: it says what this agent is for, never what it may do.
     // The bounds carry a mark the framing cannot know in advance (a secret kept

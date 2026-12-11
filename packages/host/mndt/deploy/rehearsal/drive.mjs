@@ -570,6 +570,44 @@ if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
   `notes written ${wrote.join(' ')}; team channel #${room?.name}: turn ${inRoom?.status ?? 'none'} « ${inRoom?.reason ?? '-'} », read ${JSON.stringify(inRoom?.memoryRead)}, `
     + `prompt carries « ${roomSeen} »; the owner's lane #${lane?.name ?? 'none'} (@assistant added ${laneAdded ?? '-'}): turn ${inLane?.status ?? 'none'} `
     + `« ${inLane?.reason ?? '-'} », read ${JSON.stringify(inLane?.memoryRead)}, prompt carries « ${laneSeen} »`)
+
+  // Asked to remember, the agent proposes the note by a memory card, never by
+  // saying it did (recette 11/12: « carte soumise », no card). The fake model calls
+  // propose_memory only when its prompt carries the memory cards' rule, in the scope
+  // that rule gives this channel: personal in the owner's lane, the channel's in a
+  // team channel. Each card waits in the owner's « À traiter », in the right place;
+  // the owner approves it (a screen that shows the proposal), and the note is then in
+  // the memory, in that scope. A run's own id, so an update rehearsal's kept base
+  // never answers for this run.
+  const probeId = Date.now().toString(36)
+  const asks = [
+    { where: 'lane', channel: lane, scope: 'person', id: `${probeId}l` },
+    { where: 'room', channel: room, scope: 'group', id: `${probeId}r` },
+  ]
+  for (const ask of asks) ask.turn = await turnIn(ask.channel?.id, `@assistant sonde-memoire-${ask.id} retiens que je préfère les points du lundi à 9 h`)
+  const pending = (await api('GET', '/approvals?state=pending&mine=1')).body.approvals ?? []
+  const fakeLog = logs('fakellm')
+  for (const ask of asks) {
+    ask.called = new RegExp(`^fake-llm memcard-call ${ask.id} (\\w+)$`, 'm').exec(fakeLog)?.[1] ?? (fakeLog.includes(`fake-llm memcard-norule ${ask.id}`) ? 'no rule in the prompt' : 'none')
+    ask.result = new RegExp(`^fake-llm memcard-result ${ask.id}: (.*)$`, 'm').exec(fakeLog)?.[1] ?? 'no result'
+    ask.card = pending.find(card => card.kind === 'propose_memory' && typeof card.title === 'string' && card.title.includes(`MEMCARD_${ask.id}`))
+    ask.decided = ask.card === undefined ? 0 : (await owner.request.fetch(`${BASE}/mndt-api/approvals/${ask.card.id}/decide`, {
+      method: 'POST', timeout: 30000, headers: { 'x-mndt-shows-proposal': '1' }, data: { decision: 'approved' },
+    })).status()
+  }
+  // The note is written once the card is decided: read again, briefly, up to 10 s.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const kept = ((await api('GET', '/memory')).body.notes ?? []).filter(note => typeof note.text === 'string' && note.text.startsWith(`MEMCARD_${probeId}`))
+    for (const ask of asks) ask.note = kept.find(note => note.text.startsWith(`MEMCARD_${ask.id} `))
+    if (asks.every(ask => ask.note !== undefined)) break
+    await sleep(1000)
+  }
+  check('memory-card', asks.every(ask => ask.turn?.status === 'done' && ask.called === ask.scope && ask.result.startsWith('pending approval') && ask.card !== undefined
+    && ask.card.channelId === ask.channel?.id && ask.card.memoryProposal?.scope?.kind === ask.scope && ask.decided === 200
+    && ask.note?.scope?.kind === ask.scope && (ask.scope !== 'group' || ask.note.scope.id === ask.channel?.id)),
+  asks.map(ask => `${ask.where} #${ask.channel?.name ?? 'none'}: turn ${ask.turn?.status ?? 'none'} « ${ask.turn?.reason ?? '-'} », propose_memory ${ask.called}, `
+    + `tool « ${ask.result.slice(0, 80)} », card ${ask.card === undefined ? 'not pending' : `« ${ask.card.title} » in ${ask.card.channelId === ask.channel?.id ? 'its channel' : ask.card.channelId}, scope ${ask.card.memoryProposal?.scope?.kind ?? '-'}`}, `
+    + `approved ${ask.decided}, note ${ask.note === undefined ? 'absent' : `${ask.note.scope?.kind} ${ask.note.kind}`}`).join('; '))
 }
 await browser.close()
 await sleep(2000)
