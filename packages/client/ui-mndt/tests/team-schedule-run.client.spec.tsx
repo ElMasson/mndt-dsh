@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatRefusal } from '../src/client/chat.ts'
-import type { ChatMessage } from '../src/client/chat.ts'
+import type { ChatAgent, ChatMessage } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
+import { euros } from '../src/client/format.ts'
 import { createMockChat } from '../src/client/mockChat.ts'
 import { ScheduleList } from '../src/client/schedule.tsx'
 import type { ScheduleFace } from '../src/client/schedule.tsx'
@@ -201,5 +202,34 @@ describe('C on #187', () => {
     const said = (await screen.findByRole('alert')).textContent ?? ''
     expect(said).toBe('Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.')
     expect(document.body.textContent).not.toMatch(/sk-live|10\.0\.0\.4|quota/u)
+  })
+})
+
+describe('« Lancer maintenant » says its bound beside it (coordination, 11/12)', () => {
+  const agent = (over: Record<string, unknown> = {}): ChatAgent => ({
+    id: 'agt_1', handle: 'assistant', name: 'Assistant', provider: 'openai', model: 'gpt-4.1', eurPerMonth: 5, eurThisMonth: 1.5, ...over,
+  }) as unknown as ChatAgent
+  const drawWith = async (agents: readonly ChatAgent[], rows: readonly Record<string, unknown>[] = [task()]): Promise<void> => {
+    cleanup()
+    render(<ScheduleList face={faceOf(...rows)} query={{ channelId: 'chn_1' }} agents={agents} t={chatFrench} />)
+    await screen.findByTestId('schedule-row')
+  }
+
+  it('one click, and what the agent may still spend this month next to it', async () => {
+    await drawWith([agent()])
+    expect(button()).toBeTruthy()
+    expect(screen.getByTestId('schedule-run-left').textContent).toBe(`Reste ${euros(3.5)} ce mois-ci`)
+  })
+
+  it('a ceiling reached: « Reste 0 », never a negative sum', async () => {
+    await drawWith([agent({ eurThisMonth: 7 })])
+    expect(screen.getByTestId('schedule-run-left').textContent).toBe(`Reste ${euros(0)} ce mois-ci`)
+  })
+
+  it('no run offered, or the agent unknown: nothing said', async () => {
+    await drawWith([agent()], [task({ can: { run: false } })])
+    expect(screen.queryByTestId('schedule-run-left')).toBeNull()
+    await drawWith([])
+    expect(screen.queryByTestId('schedule-run-left')).toBeNull()
   })
 })

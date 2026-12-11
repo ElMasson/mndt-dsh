@@ -68,6 +68,8 @@ export interface TeamContextProps {
   readonly onCoordination?: ((change: CoordinationChange) => Promise<string | undefined>) | undefined
   /** Whether the reader may set it: owners and admins. */
   readonly canCoordinate?: boolean | undefined
+  /** The channel's connectors are the core's rights.write (owners and admins); absent, the writer's canManage. */
+  readonly canSetConnectors?: boolean | undefined
 }
 
 /** @param props - the channel and its agents. @returns the context card's sections. */
@@ -104,7 +106,7 @@ export function TeamContext(props: TeamContextProps): ReactNode {
   // The pills: what is mounted, and what the channel holds that is no longer mounted.
   const servers = [...new Set([...(served ?? []).map(m => m.server), ...channel.connectors])].sort()
   const enabled = new Set((served ?? []).filter(m => m.enabled).map(m => m.server))
-  const connectorsWritable = canManage && served !== undefined && props.onToggleConnector !== undefined
+  const connectorsWritable = (props.canSetConnectors ?? canManage) && served !== undefined && props.onToggleConnector !== undefined
   return (
     <div className="mw-ctx" data-testid="context-panel">
       <Section title={t('contextTitle')}>
@@ -215,7 +217,7 @@ export function TeamContext(props: TeamContextProps): ReactNode {
             })}
           </div>
         )}
-        {canManage || servers.length === 0 ? undefined : <p className="mw-ctx-small mw-ctx-muted">{t('chipsReadOnly')}</p>}
+        {(props.canSetConnectors ?? canManage) || servers.length === 0 ? undefined : <p className="mw-ctx-small mw-ctx-muted">{t('chipsReadOnly')}</p>}
         {connectorError === undefined ? undefined : <p role="alert" className="mw-ctx-error">{connectorError}</p>}
       </Section>
       {props.schedules?.schedules === undefined ? undefined : (

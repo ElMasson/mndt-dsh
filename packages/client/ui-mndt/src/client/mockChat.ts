@@ -361,6 +361,11 @@ export function createMockChat(
     setContext(channelId, change) {
       return settle(() => {
         const c = channelOf(channelId)
+        // As the core: the body is read before anything is written (an empty one is the page's probe).
+        const fields = change as { readonly text?: unknown; readonly version?: unknown }
+        if (typeof fields.text !== 'string' || typeof fields.version !== 'number') {
+          throw new ChatRefusal('a context needs text and version', 400, 'missing-fields')
+        }
         const held = c.context as { readonly version?: number } | undefined
         const version = typeof held?.version === 'number' ? held.version : 0
         // As the core is asked to: a change since the version read is refused, the text bounded.
@@ -376,6 +381,11 @@ export function createMockChat(
     setCoordination(channelId, change) {
       return settle(() => {
         const c = channelOf(channelId)
+        // As the core: an unknown mode is refused before anything is written (the page's probe).
+        const mode: unknown = (change as { readonly mode?: unknown }).mode
+        if (mode !== 'solo' && mode !== 'council' && mode !== 'parallel-synthesis' && mode !== 'author-verifier') {
+          throw new ChatRefusal('mode is solo, author-verifier, council or parallel-synthesis', 400, 'unknown-mode')
+        }
         if (change.mode === 'solo') {
           const { coordination: _gone, ...rest } = c
           channels.set(c.id, rest)

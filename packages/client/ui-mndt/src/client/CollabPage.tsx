@@ -742,15 +742,56 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   }, [chat, team, connectionRows, readConnections, settled, tc])
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
+  // The face always has the method (httpChat, every one forwarded): whether the core serves the tasks
+  // is asked, for the owner too; a 404, a refusal or an unreadable body leaves them out (C, 11/12).
+  // undefined while asked: the legacy feed's redirection waits for the answer.
+  const [schedulesServed, setSchedulesServed] = useState<boolean | undefined>(undefined)
   const [readsTasks, setReadsTasks] = useState(false)
   useEffect(() => {
-    if (team === undefined || team.owner === true || chat?.schedules === undefined) return
+    if (team === undefined || chat?.schedules === undefined) return
+    let live = true
     void chat.schedules({}).then(
-      (rows) => { setReadsTasks(rows.some(row => scheduleRowOf(row) !== undefined)) },
-      () => { setReadsTasks(false) },
+      (rows) => {
+        if (!live) return
+        setSchedulesServed(Array.isArray(rows))
+        setReadsTasks(Array.isArray(rows) && rows.some(row => scheduleRowOf(row) !== undefined))
+      },
+      () => { if (live) { setSchedulesServed(false); setReadsTasks(false) } },
     )
+    return () => { live = false }
   }, [chat, team])
-  const scheduledOn = team?.owner === true || readsTasks
+  // The owner's screen also carries the missions and automations (the page's api): it stays theirs;
+  // the tasks in it are shown only where the core served them. Anyone else: their readable tasks.
+  const scheduledOn = team?.owner === true || (schedulesServed === true && readsTasks)
+  // The open channel's writes that have no read of their own (its context, its coordination): probed
+  // without writing. The core checks the rights, then the body, before any write: an empty body answers
+  // 400 where the route is served and the reader may (403 refused, 404 not served). Owners and admins
+  // only (rights.write), the only ones the gestures are for; for anyone else nothing is asked.
+  const [channelWrites, setChannelWrites] = useState<
+    { readonly id: string; readonly context: boolean; readonly coordination: boolean } | undefined
+  >(undefined)
+  useEffect(() => {
+    if (team === undefined || chat === undefined || chatId === undefined || state?.canAdmin !== true) return
+    let live = true
+    const probe = async (write: (() => Promise<unknown>) | undefined): Promise<boolean> => {
+      if (write === undefined) return false
+      try {
+        await write()
+        return false
+      } catch (failure) {
+        return failure instanceof ChatRefusal && failure.status === 400
+      }
+    }
+    const context = chat.setContext === undefined ? undefined : () => chat.setContext?.(chatId, {} as never) ?? Promise.resolve()
+    const coordination = chat.setCoordination === undefined
+      ? undefined
+      : () => chat.setCoordination?.(chatId, {} as never) ?? Promise.resolve()
+    void Promise.all([probe(context), probe(coordination)]).then(([contextOn, coordinationOn]) => {
+      if (live) setChannelWrites({ id: chatId, context: contextOn, coordination: coordinationOn })
+    })
+    return () => { live = false }
+  }, [chat, team, chatId, state?.canAdmin])
+  const writesHere = state?.canAdmin === true && channelWrites?.id === chatId ? channelWrites : undefined
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true
@@ -763,8 +804,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // Any other channel opens as it is.
   useEffect(() => {
     if (team === undefined || view !== 'channel' || channelId !== 'team') return
-    setView(team.owner === true || readsTasks ? 'scheduled' : 'chat')
-  }, [team, view, channelId, readsTasks])
+    // The tasks still asked: wait for the answer (a core without them lands in the lane).
+    if (team.owner !== true && chat?.schedules !== undefined && schedulesServed === undefined) return
+    setView(scheduledOn ? 'scheduled' : 'chat')
+  }, [team, view, channelId, chat, schedulesServed, scheduledOn])
 
   type MemberRole = 'viewer' | 'operator' | 'admin' | 'owner'
   const MEMBER_ROLES: readonly MemberRole[] = ['viewer', 'operator', 'admin', 'owner']
@@ -1625,19 +1668,23 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     key={current.id}
                     channel={current}
                     agents={chatAgents}
-                    schedules={chat.schedules === undefined ? undefined : chat}
+                    schedules={schedulesServed === true ? chat : undefined}
                     t={tc}
                     onToggleAgent={toggleChatAgent}
-                    canRemoveAgents={chat.removeAgents !== undefined}
+                    // Taking an agent out is the same route as adding one (POST /channels/:id/agents, the core's
+                    // workflows.write): offered on the same right, never on the method's mere presence.
+                    canRemoveAgents={state.canWrite}
                     onToggleConnector={toggleChannelConnector}
                     mounted={mounted}
                     mountedError={mountedError}
                     canManage={state.canWrite}
+                    // The channel's connectors are the core's rights.write: owners and admins, not every writer.
+                    canSetConnectors={state.canAdmin === true}
                     names={team.names}
                     documents={documents}
-                    onCoordination={chat.setCoordination === undefined ? undefined : setChannelCoordination}
+                    onCoordination={writesHere?.coordination === true ? setChannelCoordination : undefined}
                     canCoordinate={state.canAdmin === true}
-                    onContext={chat.setContext === undefined ? undefined : setChannelContext}
+                    onContext={writesHere?.context === true ? setChannelContext : undefined}
                     onAsk={(text) => { setContextOpen(false); setComposerSeed({ text, at: Date.now() }) }}
                     onMemory={() => { setContextOpen(false); setView('memory') }}
                   />
@@ -2155,7 +2202,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   key={viewing.id}
                   agent={chatAgents.find(a => a.id === viewing.id) ?? viewing}
                   agents={chatAgents}
-                  schedules={chat?.schedules === undefined ? undefined : chat}
+                  schedules={schedulesServed === true ? chat : undefined}
                   skills={skills}
                   channels={chatChannels ?? []}
                   mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
@@ -2167,7 +2214,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   t={tc}
                 />
               )}
-              {chat?.skills === undefined ? undefined : (
+              {/* Only where the core served the skills (a 404, a refusal: no section, never a « loading » left). */}
+              {chat?.skills === undefined || skills === undefined ? undefined : (
                 <SkillsSection
                   skills={skills}
                   canManage={canManageAgents}
@@ -2287,7 +2335,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               missions={state.missions}
               onMissionsChanged={() => { void load() }}
               automations={team.owner === true}
-              tasks={chat === undefined ? undefined : {
+              tasks={chat === undefined || schedulesServed !== true ? undefined : {
                 face: chat,
                 agents: chatAgents,
                 where: destination => (destination.kind === 'lane'

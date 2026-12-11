@@ -79,6 +79,8 @@ export function reasonOf(error: unknown, t: ChatTranslate): string {
   if (error instanceof ChatRefusal && error.status === 403) return t('forbidden')
   // The author's keys could not be opened (A1, 11/12): the message is refused, its text never sent back.
   if (error instanceof ChatRefusal && error.code === 'vault-unavailable') return t('myConnUnavailable')
+  // Over the core's bound (64 KiB, #207): fixed words, never the text echoed; the composer keeps it.
+  if (error instanceof ChatRefusal && error.code === 'message-too-long') return t('messageTooLong')
   // The API names a connector that is not mounted in English: said in the page's words.
   if (error instanceof ChatRefusal && error.status === 400 && error.message.startsWith('connector not mounted: ')) {
     return t('connNotMounted', { names: error.message.slice('connector not mounted: '.length) })

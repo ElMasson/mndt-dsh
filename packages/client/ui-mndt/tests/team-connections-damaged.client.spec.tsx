@@ -4,7 +4,8 @@
  * - §1 `damaged`: a fixed sentence, « Reconnecter » and « Déconnecter » as the core offers them;
  * - §7 `damaged: true` on the grid: a cell of its own, never « Non connecté »;
  * - §6 `vault-unavailable` on a post: the composer keeps the text, fixed words, no echo;
- * - `decided` on a card's decision: fixed words, never the core's sentence.
+ * - `decided` on a card's decision: fixed words, never the core's sentence;
+ * - 413 `message-too-long` on a post (#207 at 8396ba1530): the composer keeps the text, « Message trop long. ».
  */
 import {
   cleanup,
@@ -220,6 +221,30 @@ describe("the composer: the author's keys cannot be opened (503 vault-unavailabl
     expect(said.textContent).toBe('Momentanément indisponible.')
     expect((box as HTMLTextAreaElement).value).toBe(TEXT)
     expect(said.textContent).not.toContain(TEXT)
+  })
+})
+
+describe('the composer: a message over the core\'s bound (413 message-too-long)', () => {
+  it('keeps the text, says « Message trop long. », and never echoes the text or the core\'s sentence', async () => {
+    const TEXT = `le rapport collé ${'x'.repeat(200)}`
+    const channel: ChatChannel = {
+      id: 'chn_c', name: 'compta', title: 'Compta', kind: 'team', members: [you], agents: [], connectors: [], createdBy: you, createdAt: at,
+    }
+    const chat = createMockChat({ you, agents: [], channels: [channel] }, () => Date.parse(at))
+    const post = vi.spyOn(chat, 'post').mockRejectedValue(new ChatRefusal(`message over 64 KiB: ${TEXT}`, 413, 'message-too-long'))
+    render(
+      <ChannelThread
+        chat={chat} channel={channel} agents={[]} cards={[]} canDecide={false} onDecide={vi.fn()} t={chatFrench} pollMs={10_000}
+      />,
+    )
+    const box = await screen.findByRole('textbox')
+    fireEvent.change(box, { target: { value: TEXT } })
+    fireEvent.click(screen.getByRole('button', { name: 'Publier' }))
+    const said = await screen.findByRole('alert')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(said.textContent).toBe('Message trop long.')
+    expect((box as HTMLTextAreaElement).value).toBe(TEXT)
+    expect(said.textContent).not.toContain('64 KiB')
   })
 })
 
