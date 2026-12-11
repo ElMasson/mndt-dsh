@@ -56,7 +56,8 @@ export interface ChatChannel {
   /** Unique identifier form. */
   readonly name: string
   readonly title: string
-  readonly kind: 'team' | 'solo'
+  /** `direct`: a conversation of two or a few people, readable by its members alone (B5). */
+  readonly kind: 'team' | 'solo' | 'direct'
   /** Members' e-mails. */
   readonly members: readonly string[]
   /** Ids of the agents that may be mentioned here. */
@@ -157,6 +158,8 @@ export interface ChatMessage {
   readonly mentionsIgnored?: unknown
   /** An agent's answer points to the message that mentioned it. */
   readonly replyTo?: string
+  /** On a system message, what happened (`{ kind: 'left', who }`), put in words by the screen: never its text. */
+  readonly systemEvent?: unknown
   /** On a human message: one turn per agent mentioned. */
   readonly turns?: readonly ChatTurn[]
   readonly createdAt: string
@@ -238,6 +241,12 @@ export interface ChatFace {
   /** The reader's channels, the solo lane first. */
   channels(): Promise<readonly ChatChannel[]>
   createChannel(input: ChannelCreate): Promise<ChatChannel>
+  /** Open the direct of exactly these people, the reader included (`POST /directs`): the existing one, else a new one. */
+  openDirect?(members: readonly string[]): Promise<ChatChannel>
+  /** How many people a direct may hold (`GET /directs/limits`), read by `directLimitOf`. */
+  directLimits?(): Promise<unknown>
+  /** Leave a direct (`POST /channels/:id/leave`). */
+  leaveChannel?(channelId: string): Promise<void>
   /** The first page of a channel, oldest first, with the cursor to read changes from. */
   messages(channelId: string): Promise<ChatChanges>
   /** Every message created or changed since `since` (inclusive), and the next cursor. */

@@ -48,6 +48,16 @@ export interface MockSeed {
   readonly channels: readonly ChatChannel[]
   readonly messages?: readonly ChatMessage[]
   readonly cards?: readonly ChatCard[]
+  /**
+   * Directs as the core would serve them (B5): the space's members one may write to, the agents
+   * every participant may use (the intersection, decided by the core), and the most people a direct
+   * holds. Absent, the double serves no direct route, as an older core.
+   */
+  readonly directs?: {
+    readonly members: readonly string[]
+    readonly agents?: readonly string[]
+    readonly maxMembers?: number
+  }
   /** The models offered to agents; absent, `models()` answers 404 as an older core does. */
   readonly models?: readonly OfferedModel[]
   /** The connectors mounted on the workbench; a channel may only hold an enabled one. */
@@ -155,6 +165,43 @@ export function createMockChat(
           )
       })
     },
+    ...(seed.directs === undefined ? {} : {
+      openDirect(wanted: readonly string[]) {
+        return settle(() => {
+          const space = seed.directs
+          const people = [...new Set([seed.you, ...wanted].map(m => m.trim().toLowerCase()).filter(m => m !== ''))]
+          if (people.length < 2) throw new ChatRefusal('no one else', 400, 'no-one-else')
+          const known = new Set([seed.you.toLowerCase(), ...(space?.members ?? []).map(m => m.toLowerCase())])
+          if (people.some(m => !known.has(m))) throw new ChatRefusal('not a member', 400, 'not-a-member')
+          if (people.length > (space?.maxMembers ?? 8)) throw new ChatRefusal('too many', 400, 'too-many-members')
+          const same = (c: ChatChannel): boolean => c.kind === 'direct' && c.members.length === people.length
+            && c.members.every(m => people.includes(m.toLowerCase()))
+          const held = [...channels.values()].find(same)
+          if (held !== undefined) return held
+          const c: ChatChannel = {
+            id: nextId('chn'), name: nextId('d'), title: '', kind: 'direct', members: people,
+            agents: [...(space?.agents ?? [])], connectors: [], createdBy: seed.you, createdAt: now(),
+          }
+          channels.set(c.id, c)
+          return c
+        })
+      },
+      directLimits() {
+        return settle(() => ({ maxMembers: seed.directs?.maxMembers ?? 8 }))
+      },
+      leaveChannel(channelId: string) {
+        return settle(() => {
+          const c = channelOf(channelId)
+          if (c.kind !== 'direct') throw new ChatRefusal('only a direct is left', 403, 'not-allowed')
+          channels.set(c.id, { ...c, members: c.members.filter(m => m.toLowerCase() !== seed.you.toLowerCase()) })
+          const left: ChatMessage = {
+            id: nextId('msg'), channelId: c.id, author: { kind: 'system' }, text: '', mentions: [], createdAt: now(), updatedAt: now(),
+            systemEvent: { kind: 'left', who: seed.you },
+          }
+          messages.set(left.id, left)
+        })
+      },
+    }),
     createChannel(input: ChannelCreate) {
       return settle(() => {
         const base = input.name ?? deriveName(input.title)

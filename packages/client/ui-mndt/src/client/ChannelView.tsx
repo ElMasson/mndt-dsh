@@ -341,6 +341,9 @@ export function ChannelThread(props: {
               onAgent={(handle) => { setSeed({ text: `@${handle} `, at: Date.now() }) }}
               t={t}
             />
+          ) : channel.kind === 'direct' ? (
+            // A direct has no agent to add: its agents are those every participant may use (the core's).
+            <p className="mw-feed-empty" data-testid="chat-empty">{t('directEmpty')}</p>
           ) : channel.kind !== 'solo' && !props.agents.some(a => channel.agents.includes(a.id) && a.retiredAt === undefined) ? (
             // A new channel no agent reads says so, with the gesture when the person may add one:
             // never a silent channel where a question waits for an answer that cannot come.
@@ -399,7 +402,10 @@ export function ChannelThread(props: {
           </div>
         )}
       </div>
-      <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} seed={latestSeed} />
+      {channel.kind === 'direct' && channel.members.length < 2 ? (
+        // Everyone else left: the conversation stays readable, nobody is left to write to.
+        <p className="mw-feed-empty" data-testid="direct-alone">{t('directAlone')}</p>
+      ) : <Composer chat={chat} channel={channel} agents={props.agents} onPosted={posted} t={t} seed={latestSeed} />}
     </section>
   )
 }
@@ -662,7 +668,7 @@ function Composer(props: {
             </>
           ) : (
             <>
-              <b># {channel.title || channel.name}</b>{' '}
+              <b>{channel.kind === 'direct' ? t('directKind') : `# ${channel.title || channel.name}`}</b>{' '}
               {here.length === 0
                 ? t(people === 1 ? 'visibleOneNoAgent' : 'visibleManyNoAgent', { n: people })
                 : `${t('visiblePeopleAgents', {

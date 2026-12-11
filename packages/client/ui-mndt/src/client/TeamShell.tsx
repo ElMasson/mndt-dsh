@@ -38,6 +38,11 @@ export interface TeamShellProps {
   readonly onChannel: (id: string) => void
   readonly agents: readonly TeamSubLink[]
   readonly onAgent: (id: string) => void
+  /** The reader's directs (B5); undefined where the core serves none: no section then. */
+  readonly directs?: readonly TeamSubLink[] | undefined
+  readonly onDirect?: ((id: string) => void) | undefined
+  /** « Nouveau message ». */
+  readonly onNewDirect?: (() => void) | undefined
   /** The organisation, where its name is served. */
   readonly org?:
     { readonly name: string; readonly env?: string | undefined } | undefined
@@ -84,6 +89,16 @@ export function TeamShell(props: TeamShellProps): ReactNode {
       onAgent={(id) => {
         follow(() => {
           props.onAgent(id)
+        })()
+      }}
+      onDirect={(id) => {
+        follow(() => {
+          props.onDirect?.(id)
+        })()
+      }}
+      onNewDirect={props.onNewDirect === undefined ? undefined : () => {
+        follow(() => {
+          props.onNewDirect?.()
         })()
       }}
     />
@@ -286,6 +301,17 @@ function RailLinks(props: TeamShellProps): ReactNode {
       <hr className="mw-rule" />
       {link('channels', 'Hash', t('shell.channels'))}
       {subs(props.channels, props.onChannel, true, 'rail-channels')}
+      {props.directs === undefined || props.onNewDirect === undefined ? undefined : (
+        <>
+          <div className="mw-rail-section" data-testid="rail-directs-head">
+            <span>{t('shell.directs')}</span>
+            <button type="button" className="mw-text-button" aria-label={t('shell.new-direct')} title={t('shell.new-direct')} onClick={props.onNewDirect}>
+              <Icon name="Plus" />
+            </button>
+          </div>
+          {subs(props.directs, props.onDirect ?? (() => undefined), false, 'rail-directs')}
+        </>
+      )}
       {link('agents', 'Bot', t('shell.agents'))}
       {subs(props.agents, props.onAgent, false, 'rail-agents')}
       {props.scheduled === true ? link('scheduled', 'Clock', t('shell.scheduled')) : undefined}
