@@ -11,6 +11,8 @@ import { ConnectionsContext, ConnectionsScreen, TeamConnectionsScreen, connectio
 import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
+import { RolesScreen, rolesOf } from './roles.tsx'
+import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
@@ -508,6 +510,26 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   }, [loadSkills, tc])
   // The agent whose readable sheet is open in the Agents view (lot 3), for everyone.
   const [viewing, setViewing] = useState<ChatAgent | undefined>(undefined)
+  // Rôles des agents (B6): the catalogue, read for its screen and for the cards that propose or name
+  // a role; undefined while unknown or not served (a proposal then offers « Refuser » only).
+  // The face always has the method (httpChat); whether the core serves it is asked: only a catalogue
+  // read shows the tile. A 404, a refusal or an unreadable body leaves it out (absence is refusal).
+  const rolesAsked = team !== undefined && chat?.roles !== undefined
+  const [roles, setRoles] = useState<readonly Role[] | undefined>(undefined)
+  const rolesOn = roles !== undefined
+  const loadRoles = useCallback(async (): Promise<void> => {
+    if (!rolesAsked || chat.roles === undefined) return
+    try {
+      setRoles(rolesOf(await chat.roles()))
+    } catch {
+      setRoles(undefined)
+    }
+  }, [chat, rolesAsked])
+  useEffect(() => { void loadRoles() }, [loadRoles])
+  // Réglages → Rôles des agents: a pane of the settings, the role to open first when one is named.
+  const [rolesPane, setRolesPane] = useState<{ readonly open: string | undefined } | undefined>(undefined)
+  // Leaving the settings closes the pane: « Réglages » opens on its tiles again.
+  useEffect(() => { if (view !== 'settings') setRolesPane(undefined) }, [view])
   const openAgent = useCallback(async (agent: ChatAgent): Promise<void> => {
     if (chat === undefined) return
     try {
@@ -621,6 +643,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (outcome.ok) {
       void load()
       void loadCards()
+      void loadRoles()
       // An approved proposal created an agent: the list is read again.
       if (decision === 'approved' && options?.showsProposal === true && chat !== undefined) void chat.agents().then(setChatAgents, () => undefined)
       return undefined
@@ -630,6 +653,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (options?.showsProposal === true) {
       void loadOffered()
       void loadMounted()
+      void loadRoles()
     }
     // A context changed since its proposal (#109): said, the channels read again so the card shows
     // the context as it is now, and offers « Refuser » only.
@@ -638,7 +662,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       return tc('proposeContextStale')
     }
     return decisionRefusal(outcome.error ?? decision, tc)
-  }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat])
+  }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
   // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
@@ -1551,6 +1575,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
                   isOwner={state.role === 'owner'}
                   offered={offered}
+                  roles={roles}
                   seed={composerSeed}
                   canAnswer={state.canWrite}
                   arrival={{
@@ -2016,6 +2041,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                             mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
                             isOwner={state.role === 'owner'}
                             offered={offered}
+                            roles={roles}
                             channel={chatChannels?.find(c => c.id === card.channelId)}
                             agents={new Map(chatAgents.map(a => [a.id, a]))}
                             t={tc}
@@ -2117,6 +2143,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   channels={chatChannels ?? []}
                   mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
                   names={team.names}
+                  roles={roles}
+                  onRole={(roleId) => { setViewing(undefined); setRolesPane({ open: roleId }); setView('settings') }}
                   onEdit={canManageAgents ? () => { const agent = viewing; setViewing(undefined); void openAgent(agent) } : undefined}
                   onClose={() => { setViewing(undefined) }}
                   t={tc}
@@ -2261,7 +2289,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             />
           )}
           {view !== 'settings' ? undefined : (
-            <section className="mw-screen" data-testid="team-settings">
+            <section className="mw-screen" data-testid="team-settings" style={rolesPane !== undefined && rolesOn ? { display: 'none' } : undefined}>
               <h1 className="mw-title">{t('shell.settings')}</h1>
               <ul className="mw-tiles">
                 <li>
@@ -2302,6 +2330,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     </button>
                   </li>
                 )}
+                {!rolesOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-roles" onClick={() => { setRolesPane({ open: undefined }) }}>
+                      <span className="mw-tile-title"><Icon name="Bot" className="mw-slate" />{tc('rolesTitle')}</span>
+                      <span className="mw-tile-text">{tc('rolesTile')}</span>
+                    </button>
+                  </li>
+                )}
                 {team.advancedHref === undefined ? undefined : (
                   <li>
                     <a className="mw-tile mw-tile-link" data-testid="advanced-mode" href={team.advancedHref}>
@@ -2312,6 +2348,29 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 )}
               </ul>
             </section>
+          )}
+          {view !== 'settings' || rolesPane === undefined || !rolesOn || chat === undefined ? undefined : (
+            <RolesScreen
+              key={rolesPane.open ?? ''}
+              face={chat}
+              agents={chatAgents}
+              open={rolesPane.open}
+              // Proposing a role is deciding the space's rules: rights.write (canAdmin), not workflows.write.
+              canPropose={state.canAdmin === true}
+              nameOf={subject => shownName(subject, team.names)}
+              onAgent={(agent) => { setRolesPane(undefined); setEditing(undefined); setViewing(agent); setView('agents') }}
+              onSchedules={scheduledOn ? () => { setRolesPane(undefined); setView('scheduled') } : undefined}
+              onLane={() => {
+                const lane = chatChannels?.find(c => c.kind === 'solo')
+                // The template's card was put meanwhile: the cards are read again before the lane shows.
+                void loadCards()
+                setRolesPane(undefined)
+                if (lane !== undefined) setChatId(lane.id)
+                setView('chat')
+              }}
+              onBack={() => { setRolesPane(undefined) }}
+              t={tc}
+            />
           )}
         </>
       )}

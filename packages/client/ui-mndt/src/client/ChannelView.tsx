@@ -21,6 +21,7 @@ import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, MountedC
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
+import type { Role } from './roles.tsx'
 import { completeMention, mentionAt, mentionChoices } from './mention.ts'
 import type { MentionQuery } from './mention.ts'
 import { isHostDown } from './hostDown.ts'
@@ -50,6 +51,8 @@ export interface ThreadCard extends ApprovalRow {
   readonly canDecide?: boolean
   /** What the card proposes to declare, when an agent proposes an agent. */
   readonly proposal?: unknown
+  /** What a propose_role card proposes (B6), read through `roleProposalOf`. */
+  readonly roleProposal?: unknown
   /** What a propose_context card proposes (`{ text, baseVersion }`, #109), read through `contextProposalOf`. */
   readonly contextProposal?: unknown
   /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
@@ -202,6 +205,8 @@ export function ChannelThread(props: {
   readonly arrival?: LaneArrival | undefined
   /** The models the core offers, for a card that proposes an agent. */
   readonly offered?: readonly OfferedModel[] | undefined
+  /** The tenant's roles (B6), for the cards that propose or name one. */
+  readonly roles?: readonly Role[] | undefined
 }): ReactNode {
   const { chat, channel, t } = props
   const [thread, setThread] = useState<readonly ChatMessage[] | undefined>(undefined)
@@ -369,6 +374,7 @@ export function ChannelThread(props: {
                 mounted={props.mounted}
                 isOwner={props.isOwner}
                 offered={props.offered}
+                roles={props.roles}
                 channel={channel}
                 onAnswer={answer}
                 asks={asked.get(m.id)}
@@ -394,6 +400,7 @@ export function ChannelThread(props: {
                 mounted={props.mounted}
                 isOwner={props.isOwner}
                 offered={props.offered}
+                roles={props.roles}
                 channel={channel}
                 agents={byAgent}
                 t={t}

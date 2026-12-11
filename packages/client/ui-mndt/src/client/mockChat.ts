@@ -69,6 +69,17 @@ export interface MockSeed {
   readonly skills?: readonly ChatSkill[]
   /** Scheduled tasks as the core serves them (A1's names); the double keeps their `can` as given. */
   readonly schedules?: readonly Record<string, unknown>[]
+  /**
+   * The tenant's roles as `GET /roles` would serve them (B6), and its starting templates, each with
+   * the role a proposal from it would carry. Absent, the double serves no role route.
+   */
+  readonly roles?: readonly Record<string, unknown>[]
+  readonly roleTemplates?: readonly {
+    readonly id: string
+    readonly name: string
+    readonly summary?: string
+    readonly role: Record<string, unknown>
+  }[]
   /** The memory's notes as the core would serve them; absent, the double serves no memory route. */
   readonly memory?: readonly Record<string, unknown>[]
   readonly mounted?: readonly MountedConnector[]
@@ -137,6 +148,8 @@ export function createMockChat(
     return row
   }
   const messages = new Map((seed.messages ?? []).map(m => [m.id, m]))
+  // The cards the double itself put (a role proposed from a template), after the seeded ones.
+  const proposedCards: ChatCard[] = []
   const nextId = (prefix: string): string =>
     `${prefix}_${(seq += 1).toString(36)}`
 
@@ -306,7 +319,7 @@ export function createMockChat(
       })
     },
     cards() {
-      return settle(() => [...cardList])
+      return settle(() => [...cardList, ...proposedCards])
     },
     addAgents(channelId, agentIds) {
       return settle(() => {
@@ -416,6 +429,33 @@ export function createMockChat(
         return next
       })
     },
+    ...(seed.roles === undefined ? {} : {
+      roles() {
+        return settle(() => ({ roles: [...(seed.roles ?? [])] }))
+      },
+      roleTemplates() {
+        return settle(() => ({ templates: (seed.roleTemplates ?? []).map(({ role: _role, ...shown }) => shown) }))
+      },
+      proposeRoleTemplate(templateId: string) {
+        return settle(() => {
+          const template = (seed.roleTemplates ?? []).find(tpl => tpl.id === templateId)
+          if (template === undefined) throw new ChatRefusal('no template', 404, 'not-found')
+          // Into the reader's lane, as the core would: a card to read and validate, nothing created.
+          const lane = [...channels.values()].find(c => c.kind === 'solo' && c.members[0] === seed.you)
+          proposedCards.push({
+            id: nextId('card'),
+            kind: 'propose_role',
+            title: template.name,
+            requestedBy: seed.you,
+            requestedAt: now(),
+            ...(lane === undefined ? {} : { channelId: lane.id }),
+            state: 'pending',
+            canDecide: true,
+            roleProposal: { action: 'create', role: template.role },
+          })
+        })
+      },
+    }),
     models() {
       return settle(() => {
         if (seed.models === undefined) throw new ChatRefusal('no route', 404)
