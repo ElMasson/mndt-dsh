@@ -136,12 +136,14 @@ export class VaultKeySource {
     const outcome = await this.#read()
     const every = `read again every ${Math.round(this.#retryMs / 60_000)} min`
     if ('key' in outcome) {
+      const previous = this.#key === undefined ? this.#older : [this.#key, ...this.#older]
       this.#key = outcome.key
       const latest = outcome.key.version
       const purged = outcome.olderCause === undefined || outcome.olderCause === 'unauthorized' || outcome.olderCause === 'not-found'
-      // Read now, plus (unless refused) those already read that this read could not reach.
+      // Read now, plus (unless refused) those already read that this read could not reach: the
+      // previous latest included, after a rotation whose listing failed.
       const readNow = new Set(outcome.older.map(key => key.version))
-      const kept = purged ? [] : this.#older.filter(key => key.version !== latest && !readNow.has(key.version))
+      const kept = purged ? [] : previous.filter(key => key.version !== latest && !readNow.has(key.version))
       this.#older = [...outcome.older, ...kept]
       this.#cause = undefined
       const older = this.#older.map(key => key.version).join(', ')

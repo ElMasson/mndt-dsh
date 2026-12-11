@@ -392,6 +392,37 @@ describe('the vault key, its earlier versions', () => {
     }
   })
 
+  it('a rotation while the listing is down: the previous latest stays in keys()', async () => {
+    let latest = '2'
+    let listing = 200
+    const fetcher = (async (url: string) => {
+      if (url.includes('?status=enabled')) {
+        return listing === 200
+          ? new Response(JSON.stringify({ versions: [{ revision: Number(latest) }], total_count: 1 }), { status: 200 })
+          : new Response('{}', { status: listing })
+      }
+      const which = /versions\/([^/]+)\/access/.exec(url)?.[1] ?? 'latest'
+      const revision = which === 'latest' ? latest : which
+      return new Response(JSON.stringify({ data: keyFor(revision).toString('base64'), revision: Number(revision) }), { status: 200 })
+    }) as unknown as typeof fetch
+    const source = new VaultKeySource({ readerFile: readerFile(), fetch: fetcher, warn: () => undefined, retryMs: 3_600_000 })
+    try {
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['2'])
+      // Rotated to 3, the listing down: 2 is kept, what it sealed still opens.
+      latest = '3'
+      listing = 503
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['3', '2'])
+      // A refusal of the listing purges it.
+      listing = 401
+      await source.load()
+      expect(source.keys().map(key => key.version)).toEqual(['3'])
+    } finally {
+      source.stop()
+    }
+  })
+
   it('more than 10 pages of enabled versions: too-many-versions said, the latest still read', async () => {
     let pages = 0
     const fetcher = (async (url: string) => {
@@ -506,6 +537,27 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys(`la clé ${short} merci`, [short]).text).toBe(`la clé ${MASKED} merci`)
   })
 
+  it('an unknown key standing as a parameter\'s name is masked, the « = » kept', () => {
+    const key = 'Zq8Xk2Lm9Pq3Rs7Tu4Vw5Xy6Za7Bc8De9FgHh1J'
+    expect(key).toHaveLength(39)
+    expect(maskPastedKeys(`https://api.exemple.fr/v1?${key}=1`).text).toBe(`https://api.exemple.fr/v1?${MASKED}=1`)
+    expect(maskPastedKeys(`https://api.exemple.fr/v1?page=2&${key}`).text).toBe(`https://api.exemple.fr/v1?page=2&${MASKED}`)
+    expect(maskPastedKeys(`https://api.exemple.fr/v1?${key}=${key}`).text).toBe(`https://api.exemple.fr/v1?${MASKED}=${MASKED}`)
+  })
+
+  it('a short known key %-encoded with a blank or a line break inside a %xx is masked', () => {
+    const short = 'Ab+cD/eF1234GhIjKl5678Mn'
+    for (const form of ['Ab% 2BcD%2FeF1234GhIjKl5678Mn', 'Ab%2\nBcD%2FeF1234GhIjKl5678Mn', 'Ab%2BcD% 2 f eF1234GhIjKl5678Mn']) {
+      expect(maskPastedKeys(`https://api.exemple.fr/v1?k=${form}`, [short]).text).toBe(`https://api.exemple.fr/v1?k=${MASKED}`)
+    }
+  })
+
+  it('a known key holding an emoji does not throw: its raw form is sought', () => {
+    const odd = 'cl\u00e9-\u{1F511}-Ab3dEf6hIj'
+    expect(() => maskPastedKeys(`voici ${odd} fin`, [odd])).not.toThrow()
+    expect(maskPastedKeys(`voici ${odd} fin`, [odd]).text).toBe(`voici ${MASKED} fin`)
+  })
+
   it('a short known key (24 characters) %-encoded is masked, whatever the case of its %xx', () => {
     const short = 'Ab+cD/eF1234GhIjKl5678Mn'
     expect(short).toHaveLength(24)
@@ -598,6 +650,7 @@ describe('the routes, the card and the grid', () => {
   it('the closed list of refusals', async () => {
     expect((await call('POST', '/me/connections/github/key', 'lea', { key: QONTO_KEY })).body).toMatchObject({ code: 'not-in-catalog' })
     expect((await call('POST', '/me/connections/qonto/key', 'lea', { key: 'court' })).body).toMatchObject({ code: 'key-rejected' })
+    expect((await call('POST', '/me/connections/qonto/key', 'lea', { key: 'Ab3dEf6' })).body).toMatchObject({ code: 'key-rejected' })
     expect((await call('POST', '/me/connections/qonto/key', 'lea', { key: 'avec espace dedans' })).body).toMatchObject({ code: 'key-rejected' })
     expect((await call('POST', '/me/connections/office365/key', 'lea', { key: QONTO_KEY })).body).toMatchObject({ code: 'not-allowed' })
     expect((await call('POST', '/me/connections/qonto/key', 'stranger', { key: QONTO_KEY })).status).toBeGreaterThanOrEqual(401)
@@ -798,6 +851,9 @@ describe('the routes, the card and the grid', () => {
   it('keyShape: trimmed, printable, 8 to 512 characters', () => {
     expect(keyShape(`  ${QONTO_KEY}\n`)).toBe(QONTO_KEY)
     expect(keyShape('x'.repeat(513))).toBeUndefined()
+    // Shorter than 8 characters: refused (key-rejected), so every key kept is one the masking seeks.
+    expect(keyShape('Ab3dEf6')).toBeUndefined()
+    expect(keyShape('Ab3dEf6h')).toBe('Ab3dEf6h')
     expect(keyShape(42)).toBeUndefined()
   })
 })

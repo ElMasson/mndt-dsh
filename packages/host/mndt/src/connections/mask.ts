@@ -70,10 +70,16 @@ function looksLikeKey(token: string): boolean {
 function knownPattern(key: string): RegExp {
   const chars = key.replace(/\s+/g, '').split('').map((char) => {
     const raw = char.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-    const encoded = encodeURIComponent(char)
+    let encoded: string
+    try {
+      encoded = encodeURIComponent(char)
+    } catch {
+      // Half of a surrogate pair (an emoji split by split('')): it has no encoded form alone; the raw one is sought.
+      return raw
+    }
     if (encoded === char) return raw
-    // Each %xx, its hexadecimal letters in either case.
-    const hex = encoded.replace(/[A-F]/g, letter => `[${letter}${letter.toLowerCase()}]`)
+    // Each %xx, its hexadecimal letters in either case, a blank or a line break allowed between its characters.
+    const hex = encoded.split('').map(one => (/[A-F]/.test(one) ? `[${one}${one.toLowerCase()}]` : one)).join('\\s*')
     return `(?:${raw}|${hex})`
   })
   return new RegExp(chars.join('\\s*'), 'g')
@@ -128,21 +134,21 @@ function maskShapes(text: string): { readonly text: string; readonly masked: num
 /**
  * @param link - a link as written.
  * @returns it with its scheme, host and path whole, and every key-shaped value of its
- * query or fragment masked (each parameter's name kept).
+ * query or fragment masked, in a parameter's name as in its value.
  */
 function maskLink(link: string): { readonly text: string; readonly masked: number } {
   const cut = link.search(/[?#]/)
   if (cut < 0) return { text: link, masked: 0 }
   let masked = 0
-  // Parameters split on `?#&;` alone; in each, the value after its first `=` is read whole
-  // (a key may hold a `=` inside, base64's padding or not).
+  // Parameters split on `?#&;` alone; in each, the name before its first `=` and the value
+  // after it are each read whole (a key may hold a `=` inside, or stand as a name: `?<key>=1`).
   const rest = link.slice(cut).split(/([?#&;])/).map((piece) => {
     if (/^[?#&;]$/.test(piece)) return piece
     const equals = piece.indexOf('=')
-    const name = equals < 0 ? '' : piece.slice(0, equals + 1)
-    const one = maskShapes(piece.slice(name.length))
-    masked += one.masked
-    return name + one.text
+    const name = maskShapes(equals < 0 ? piece : piece.slice(0, equals))
+    const value = equals < 0 ? { text: '', masked: 0 } : maskShapes(piece.slice(equals + 1))
+    masked += name.masked + value.masked
+    return equals < 0 ? name.text : `${name.text}=${value.text}`
   })
   return { text: link.slice(0, cut) + rest.join(''), masked }
 }
