@@ -44,8 +44,8 @@ describe('the memory\'s cards in the prompt', () => {
   })
 
   it('the default scope follows the channel: personal in a lane, the channel\'s in a team channel', () => {
-    expect(prompt(lane, { notes: [] })).toContain('Ce canal est la lane d’une personne : une note s’y propose par défaut en portée personnelle (person).')
-    expect(prompt(team, { notes: [] })).toContain('Ce canal est un canal d’équipe : une note s’y propose par défaut en portée du canal (group).')
+    expect(prompt(lane, { notes: [] })).toContain('Dans cette lane, une note proposée est personnelle (scope person dans l’outil).')
+    expect(prompt(team, { notes: [] })).toContain('Dans ce canal d’équipe, une note proposée est une note du canal (scope group dans l’outil).')
   })
 
   it('a memory unavailable for this turn: the cards are still offered, so still said', () => {
@@ -59,7 +59,7 @@ describe('the memory\'s cards in the prompt', () => {
       expect(text).not.toContain('carte de mémoire')
       expect(text).not.toContain('Une carte n’est pas une note.')
       expect(text).not.toContain('note personnelle, d’une note du canal')
-      expect(text).not.toContain('par défaut en portée')
+      expect(text).not.toContain('dans l’outil)')
     }
   })
 

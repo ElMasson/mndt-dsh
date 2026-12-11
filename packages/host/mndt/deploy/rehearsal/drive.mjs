@@ -595,9 +595,14 @@ if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
       method: 'POST', timeout: 30000, headers: { 'x-mndt-shows-proposal': '1' }, data: { decision: 'approved' },
     })).status()
   }
-  const kept = ((await api('GET', '/memory')).body.notes ?? []).filter(note => typeof note.text === 'string' && note.text.startsWith(`MEMCARD_${probeId}`))
-  for (const ask of asks) ask.note = kept.find(note => note.text.startsWith(`MEMCARD_${ask.id} `))
-  check('memory-card', asks.every(ask => ask.turn?.status === 'done' && ask.called === ask.scope && ask.card !== undefined
+  // The note is written once the card is decided: read again, briefly, up to 10 s.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const kept = ((await api('GET', '/memory')).body.notes ?? []).filter(note => typeof note.text === 'string' && note.text.startsWith(`MEMCARD_${probeId}`))
+    for (const ask of asks) ask.note = kept.find(note => note.text.startsWith(`MEMCARD_${ask.id} `))
+    if (asks.every(ask => ask.note !== undefined)) break
+    await sleep(1000)
+  }
+  check('memory-card', asks.every(ask => ask.turn?.status === 'done' && ask.called === ask.scope && ask.result.startsWith('pending approval') && ask.card !== undefined
     && ask.card.channelId === ask.channel?.id && ask.card.memoryProposal?.scope?.kind === ask.scope && ask.decided === 200
     && ask.note?.scope?.kind === ask.scope && (ask.scope !== 'group' || ask.note.scope.id === ask.channel?.id)),
   asks.map(ask => `${ask.where} #${ask.channel?.name ?? 'none'}: turn ${ask.turn?.status ?? 'none'} « ${ask.turn?.reason ?? '-'} », propose_memory ${ask.called}, `
