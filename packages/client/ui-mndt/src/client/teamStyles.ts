@@ -488,4 +488,11 @@ export const TEAM_CSS = `
   .mw-page { padding-bottom: 0; }
 }
 @media (min-width: 1024px) { .mw-live { display: flex; } }
+.mw-app .mw-conn-scroll { overflow-x: auto; padding: 0; }
+.mw-app .mw-conn-grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.mw-app .mw-conn-grid th, .mw-app .mw-conn-grid td { padding: 8px 12px; border-bottom: 1px solid var(--mw-line); text-align: center; white-space: nowrap; }
+.mw-app .mw-conn-grid thead th { color: var(--mw-slate); font-weight: 500; }
+.mw-app .mw-conn-grid th[scope='row'], .mw-app .mw-conn-grid thead th:first-child { text-align: left; font-weight: 500; }
+.mw-app .mw-conn-grid td[data-connected='false'] { color: var(--mw-slate); }
+.mw-app .mw-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 `

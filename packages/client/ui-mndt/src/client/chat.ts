@@ -320,6 +320,8 @@ export interface ChatFace {
   connectKey?(connector: string, key: string): Promise<void>
   /** Take a connection away (`DELETE /me/connections/:connector`). */
   disconnect?(connector: string): Promise<void>
+  /** Who has connected which connector (`GET /connections`, deciders): never an account nor a value. */
+  teamConnections?(): Promise<unknown>
   /** The space's domains and who has which (tenth jump, owner), as served: read by domains.tsx. */
   domains?(): Promise<unknown>
   addDomain?(id: string): Promise<void>
