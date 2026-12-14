@@ -48,6 +48,16 @@ export interface MockSeed {
   readonly channels: readonly ChatChannel[]
   readonly messages?: readonly ChatMessage[]
   readonly cards?: readonly ChatCard[]
+  /**
+   * Directs as the core would serve them (B5): the space's members one may write to, the agents
+   * every participant may use (the intersection, decided by the core), and the most people a direct
+   * holds. Absent, the double serves no direct route, as an older core.
+   */
+  readonly directs?: {
+    readonly members: readonly string[]
+    readonly agents?: readonly string[]
+    readonly maxMembers?: number
+  }
   /** The models offered to agents; absent, `models()` answers 404 as an older core does. */
   readonly models?: readonly OfferedModel[]
   /** The connectors mounted on the workbench; a channel may only hold an enabled one. */
@@ -59,9 +69,28 @@ export interface MockSeed {
   readonly skills?: readonly ChatSkill[]
   /** Scheduled tasks as the core serves them (A1's names); the double keeps their `can` as given. */
   readonly schedules?: readonly Record<string, unknown>[]
+  /**
+   * The tenant's roles as `GET /roles` would serve them (B6), and its starting templates, each with
+   * the role a proposal from it would carry. Absent, the double serves no role route.
+   */
+  readonly roles?: readonly Record<string, unknown>[]
+  readonly roleTemplates?: readonly {
+    readonly id: string
+    readonly name: string
+    readonly summary?: string
+    readonly role: Record<string, unknown>
+  }[]
   /** The memory's notes as the core would serve them; absent, the double serves no memory route. */
   readonly memory?: readonly Record<string, unknown>[]
   readonly mounted?: readonly MountedConnector[]
+  /**
+   * The reader's connections as the core serves them (`GET /me/connections`); absent, the double
+   * serves no connection route. A key starting with `bad` is refused (`key-rejected`); the double
+   * never keeps a key.
+   */
+  readonly connections?: readonly Record<string, unknown>[]
+  /** The team's grid as the core serves it to a decider (`GET /connections`); absent, no route. */
+  readonly teamConnections?: readonly Record<string, unknown>[]
 }
 
 /** The double, with its clock step. */
@@ -97,12 +126,30 @@ export function createMockChat(
   const skills = new Map((seed.skills ?? []).map(k => [k.slug, k]))
   const memory = new Map((seed.memory ?? []).map(n => [String(n.id), n]))
   const schedules = new Map((seed.schedules ?? []).map(s => [String(s.id), s]))
+  // The cards, kept: a proposed connection is marked done once its connection changes, as the core does.
+  const cardList: ChatCard[] = [...(seed.cards ?? [])]
+  const settleConnectionCards = (connector: string, action: 'connect' | 'disconnect'): void => {
+    for (const [index, card] of cardList.entries()) {
+      const proposed = card.connectionProposal as { connector?: unknown; action?: unknown } | undefined
+      if (card.kind !== 'propose_connection' || card.state !== 'pending' || card.requestedBy.toLowerCase() !== seed.you.toLowerCase()) continue
+      if (proposed?.connector !== connector || proposed.action !== action) continue
+      cardList[index] = { ...card, state: 'approved', decidedBy: seed.you, decidedAt: now(), canDecide: false }
+    }
+  }
+  const connections = new Map((seed.connections ?? []).map(c => [String(c.connector), c]))
+  const connectionOfId = (connector: string): Record<string, unknown> => {
+    const row = connections.get(connector)
+    if (row === undefined) throw new ChatRefusal(`no connector ${connector}`, 404, 'not-in-catalog')
+    return row
+  }
   const scheduleOfId = (id: string): Record<string, unknown> => {
     const row = schedules.get(id)
     if (row === undefined) throw new ChatRefusal(`no schedule ${id}`, 404)
     return row
   }
   const messages = new Map((seed.messages ?? []).map(m => [m.id, m]))
+  // The cards the double itself put (a role proposed from a template), after the seeded ones.
+  const proposedCards: ChatCard[] = []
   const nextId = (prefix: string): string =>
     `${prefix}_${(seq += 1).toString(36)}`
 
@@ -115,6 +162,17 @@ export function createMockChat(
     if (!c || !c.members.includes(seed.you))
       throw new Error('channel_not_found')
     return c
+  }
+  /** @param c - a channel. @returns whether it is the agents' space (a kind the type does not list yet). */
+  const spaceKind = (c: ChatChannel): boolean => {
+    const kind: string = c.kind
+    return kind === 'agents'
+  }
+  /** Pause or resume the agents' space; any other channel is not found (as the core would say). */
+  const setPaused = (channelId: string, paused: boolean): void => {
+    const c = channelOf(channelId)
+    if (!spaceKind(c)) throw new ChatRefusal('not the agents space', 404, 'not-found')
+    channels.set(c.id, { ...c, paused })
   }
 
   const face: MockChat = {
@@ -131,6 +189,43 @@ export function createMockChat(
           )
       })
     },
+    ...(seed.directs === undefined ? {} : {
+      openDirect(wanted: readonly string[]) {
+        return settle(() => {
+          const space = seed.directs
+          const people = [...new Set([seed.you, ...wanted].map(m => m.trim().toLowerCase()).filter(m => m !== ''))]
+          if (people.length < 2) throw new ChatRefusal('no one else', 400, 'no-one-else')
+          const known = new Set([seed.you.toLowerCase(), ...(space?.members ?? []).map(m => m.toLowerCase())])
+          if (people.some(m => !known.has(m))) throw new ChatRefusal('not a member', 400, 'not-a-member')
+          if (people.length > (space?.maxMembers ?? 8)) throw new ChatRefusal('too many', 400, 'too-many-members')
+          const same = (c: ChatChannel): boolean => c.kind === 'direct' && c.members.length === people.length
+            && c.members.every(m => people.includes(m.toLowerCase()))
+          const held = [...channels.values()].find(same)
+          if (held !== undefined) return held
+          const c: ChatChannel = {
+            id: nextId('chn'), name: nextId('d'), title: '', kind: 'direct', members: people,
+            agents: [...(space?.agents ?? [])], connectors: [], createdBy: seed.you, createdAt: now(),
+          }
+          channels.set(c.id, c)
+          return c
+        })
+      },
+      directLimits() {
+        return settle(() => ({ maxMembers: seed.directs?.maxMembers ?? 8 }))
+      },
+      leaveChannel(channelId: string) {
+        return settle(() => {
+          const c = channelOf(channelId)
+          if (c.kind !== 'direct') throw new ChatRefusal('only a direct is left', 403, 'not-allowed')
+          channels.set(c.id, { ...c, members: c.members.filter(m => m.toLowerCase() !== seed.you.toLowerCase()) })
+          const left: ChatMessage = {
+            id: nextId('msg'), channelId: c.id, author: { kind: 'system' }, text: '', mentions: [], createdAt: now(), updatedAt: now(),
+            systemEvent: { kind: 'left', who: seed.you },
+          }
+          messages.set(left.id, left)
+        })
+      },
+    }),
     createChannel(input: ChannelCreate) {
       return settle(() => {
         const base = input.name ?? deriveName(input.title)
@@ -161,6 +256,12 @@ export function createMockChat(
         return { messages: page, cursor: now() }
       })
     },
+    pauseChannel(channelId: string) {
+      return settle(() => { setPaused(channelId, true) })
+    },
+    resumeChannel(channelId: string) {
+      return settle(() => { setPaused(channelId, false) })
+    },
     changes(channelId, since): Promise<ChatChanges> {
       return settle(() => {
         channelOf(channelId)
@@ -173,6 +274,8 @@ export function createMockChat(
     post(channelId, text, replyTo) {
       return settle(() => {
         const c = channelOf(channelId)
+        // The agents' space (B7): only agents write there; the core refuses a person, the page is not the guard.
+        if (spaceKind(c)) throw new ChatRefusal('only agents write here', 403, 'not-allowed')
         if (!text.trim()) throw new Error('text_empty')
         // The Host's part: which of this channel's agents the text mentions.
         const mentioned = c.agents.filter((id) => {
@@ -235,7 +338,7 @@ export function createMockChat(
       })
     },
     cards() {
-      return settle(() => [...(seed.cards ?? [])])
+      return settle(() => [...cardList, ...proposedCards])
     },
     addAgents(channelId, agentIds) {
       return settle(() => {
@@ -258,6 +361,11 @@ export function createMockChat(
     setContext(channelId, change) {
       return settle(() => {
         const c = channelOf(channelId)
+        // As the core: the body is read before anything is written (an empty one is the page's probe).
+        const fields = change as { readonly text?: unknown; readonly version?: unknown }
+        if (typeof fields.text !== 'string' || typeof fields.version !== 'number') {
+          throw new ChatRefusal('a context needs text and version', 400, 'missing-fields')
+        }
         const held = c.context as { readonly version?: number } | undefined
         const version = typeof held?.version === 'number' ? held.version : 0
         // As the core is asked to: a change since the version read is refused, the text bounded.
@@ -273,6 +381,11 @@ export function createMockChat(
     setCoordination(channelId, change) {
       return settle(() => {
         const c = channelOf(channelId)
+        // As the core: an unknown mode is refused before anything is written (the page's probe).
+        const mode: unknown = (change as { readonly mode?: unknown }).mode
+        if (mode !== 'solo' && mode !== 'council' && mode !== 'parallel-synthesis' && mode !== 'author-verifier') {
+          throw new ChatRefusal('mode is solo, author-verifier, council or parallel-synthesis', 400, 'unknown-mode')
+        }
         if (change.mode === 'solo') {
           const { coordination: _gone, ...rest } = c
           channels.set(c.id, rest)
@@ -345,6 +458,33 @@ export function createMockChat(
         return next
       })
     },
+    ...(seed.roles === undefined ? {} : {
+      roles() {
+        return settle(() => ({ roles: [...(seed.roles ?? [])] }))
+      },
+      roleTemplates() {
+        return settle(() => ({ templates: (seed.roleTemplates ?? []).map(({ role: _role, ...shown }) => shown) }))
+      },
+      proposeRoleTemplate(templateId: string) {
+        return settle(() => {
+          const template = (seed.roleTemplates ?? []).find(tpl => tpl.id === templateId)
+          if (template === undefined) throw new ChatRefusal('no template', 404, 'not-found')
+          // Into the reader's lane, as the core would: a card to read and validate, nothing created.
+          const lane = [...channels.values()].find(c => c.kind === 'solo' && c.members[0] === seed.you)
+          proposedCards.push({
+            id: nextId('card'),
+            kind: 'propose_role',
+            title: template.name,
+            requestedBy: seed.you,
+            requestedAt: now(),
+            ...(lane === undefined ? {} : { channelId: lane.id }),
+            state: 'pending',
+            canDecide: true,
+            roleProposal: { action: 'create', role: template.role },
+          })
+        })
+      },
+    }),
     models() {
       return settle(() => {
         if (seed.models === undefined) throw new ChatRefusal('no route', 404)
@@ -376,6 +516,35 @@ export function createMockChat(
         return agent
       })
     },
+    ...(seed.teamConnections === undefined ? {} : {
+      teamConnections() {
+        return settle(() => ({ connections: [...(seed.teamConnections ?? [])] }))
+      },
+    }),
+    ...(seed.connections === undefined ? {} : {
+      connections() {
+        return settle(() => ({ connections: [...connections.values()] }))
+      },
+      connectKey(connector: string, key: string) {
+        return settle(() => {
+          const row = connectionOfId(connector)
+          const can = row.can as { connect?: boolean } | undefined
+          if (row.kind !== 'key' || can?.connect !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
+          if (key.startsWith('bad')) throw new ChatRefusal('the provider refused the key', 400, 'key-rejected')
+          connections.set(connector, { ...row, state: 'connected', at: now(), can: { connect: false, disconnect: true } })
+          settleConnectionCards(connector, 'connect')
+        })
+      },
+      disconnect(connector: string) {
+        return settle(() => {
+          const row = connectionOfId(connector)
+          if ((row.can as { disconnect?: boolean } | undefined)?.disconnect !== true) throw new ChatRefusal('not allowed', 403, 'not-allowed')
+          const { account: _account, at: _at, expiresAt: _expires, ...kept } = row
+          connections.set(connector, { ...kept, state: 'missing', can: { connect: true, disconnect: false } })
+          settleConnectionCards(connector, 'disconnect')
+        })
+      },
+    }),
     ...(seed.memory === undefined ? {} : {
       memory(query: { readonly scope: string; readonly q?: string }) {
         return settle(() => ({

@@ -17,7 +17,7 @@ import type { MndtTranslate } from './locales.ts'
 
 /** Where the navigation can lead. */
 export type TeamPlace =
-  'lane' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings'
+  'lane' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'agents-space'
 
 /** One sub-entry under Canaux or Agents. */
 export interface TeamSubLink {
@@ -38,6 +38,11 @@ export interface TeamShellProps {
   readonly onChannel: (id: string) => void
   readonly agents: readonly TeamSubLink[]
   readonly onAgent: (id: string) => void
+  /** The reader's directs (B5); undefined where the core serves none: no section then. */
+  readonly directs?: readonly TeamSubLink[] | undefined
+  readonly onDirect?: ((id: string) => void) | undefined
+  /** « Nouveau message ». */
+  readonly onNewDirect?: (() => void) | undefined
   /** The organisation, where its name is served. */
   readonly org?:
     { readonly name: string; readonly env?: string | undefined } | undefined
@@ -50,6 +55,8 @@ export interface TeamShellProps {
   readonly scheduled?: boolean | undefined
   /** « Mon ordinateur », offered only where the instance serves computers (#163). */
   readonly machine?: boolean | undefined
+  /** « Espace des agents » (B7), offered only where the core serves the space to this reader. */
+  readonly agentsSpace?: boolean | undefined
   readonly children: ReactNode
 }
 
@@ -84,6 +91,16 @@ export function TeamShell(props: TeamShellProps): ReactNode {
       onAgent={(id) => {
         follow(() => {
           props.onAgent(id)
+        })()
+      }}
+      onDirect={(id) => {
+        follow(() => {
+          props.onDirect?.(id)
+        })()
+      }}
+      onNewDirect={props.onNewDirect === undefined ? undefined : () => {
+        follow(() => {
+          props.onNewDirect?.()
         })()
       }}
     />
@@ -286,8 +303,20 @@ function RailLinks(props: TeamShellProps): ReactNode {
       <hr className="mw-rule" />
       {link('channels', 'Hash', t('shell.channels'))}
       {subs(props.channels, props.onChannel, true, 'rail-channels')}
+      {props.directs === undefined || props.onNewDirect === undefined ? undefined : (
+        <>
+          <div className="mw-rail-section" data-testid="rail-directs-head">
+            <span>{t('shell.directs')}</span>
+            <button type="button" className="mw-text-button" aria-label={t('shell.new-direct')} title={t('shell.new-direct')} onClick={props.onNewDirect}>
+              <Icon name="Plus" />
+            </button>
+          </div>
+          {subs(props.directs, props.onDirect ?? (() => undefined), false, 'rail-directs')}
+        </>
+      )}
       {link('agents', 'Bot', t('shell.agents'))}
       {subs(props.agents, props.onAgent, false, 'rail-agents')}
+      {props.agentsSpace === true ? link('agents-space', 'Users', t('shell.agents-space')) : undefined}
       {props.scheduled === true ? link('scheduled', 'Clock', t('shell.scheduled')) : undefined}
       {props.machine === true ? link('machine', 'Monitor', t('shell.machine')) : undefined}
       {/* No « Pilotage » until one of its places has a function (Stéphane: nothing shown without one). */}

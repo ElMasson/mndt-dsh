@@ -7,10 +7,15 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
+import { ConnectionsContext, ConnectionsScreen, TeamConnectionsScreen, connectionCardIsYours, connectionsOf, refusalOf as connectionRefusal, teamConnectionsOf } from './connections.tsx'
+import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
+import { RolesScreen, rolesOf } from './roles.tsx'
+import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
+import { AgentsSpaceScreen, agentsSpaceOf, isAgentsKind } from './agentsSpace.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -26,6 +31,7 @@ import { ADMIN_CEILING_EUR, TeamAgentForm, modelsOf } from './TeamAgentForm.tsx'
 import { TeamAgentSheet } from './TeamAgentSheet.tsx'
 import { SkillsSection } from './skills.tsx'
 import { WebCard, originOf, shownName } from './TeamFeed.tsx'
+import { DirectHead, NewDirectScreen, channelLabel, directLabel, directLimitOf, directRefusal, shownChannels } from './directs.tsx'
 import type { IconName } from './Icons.tsx'
 import type { MndtKey } from './locales.ts'
 import { Icon } from './Icons.tsx'
@@ -60,7 +66,7 @@ export interface CollabPageProps {
   readonly chat?: ChatFace | undefined
   /** The channels' copy (namespace `mndt.chat`). */
   readonly tc?: ChatTranslate | undefined
-  /** Open a turn's DSH session, where this workstation can show it. */
+  /** Open a turn's DSH session, where this workstation can show it (the advanced page). */
   readonly openTrace?: ((sessionId: string) => void) | undefined
   /**
    * Draw the page in the team screen's frame, as mndt-web does (top bar, one navigation): the
@@ -166,6 +172,9 @@ export function coordinationRefusal(failure: unknown, t: ChatTranslate): string 
   return reasonOf(failure, t)
 }
 
+/** The page's views, « Nouveau message » (B5) included. */
+type PageView = View | 'direct-new'
+
 /** @param kind - a note's kind as served. @returns its label; an unknown kind is a « Note ». */
 function kindOf(kind: string): MndtKey {
   return Object.hasOwn(MEMORY_KINDS, kind) ? MEMORY_KINDS[kind] ?? 'shell.memory-kind-other' : 'shell.memory-kind-other'
@@ -186,7 +195,19 @@ export interface TeamFrame {
 }
 
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
-type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains'
+type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections' | 'team-connections' | 'agents-space'
+
+/**
+ * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
+ * (`canDecide`, else whoever administers). A proposed connection is a person's account, never a
+ * decision of the space: only its requester has it to do, whatever their role.
+ * @param card - a card. @param you - the reader. @param canAdmin - whether they administer.
+ */
+export function awaitsReader(card: ThreadCard, you: string | undefined, canAdmin: boolean): boolean {
+  if (card.state !== undefined && card.state !== 'pending') return false
+  if (card.kind === 'propose_connection') return connectionCardIsYours(card, you)
+  return card.canDecide ?? canAdmin
+}
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
@@ -194,11 +215,40 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [channelId, setChannelId] = useState('team')
   // The team frame starts on its own place (the lane, once read), never on the old feed: otherwise the
   // owner's first landing would be taken for a request of the old feed and moved to Tâches planifiées.
-  const [view, setView] = useState<View>(team === undefined ? 'channel' : 'chat')
+  // The thread first, in both pages; the advanced page shows its missions' channel only when the
+  // workstation serves no team channel to read (no chat face, none served, or the read refused).
+  const [view, setView] = useState<PageView>(team === undefined && chat === undefined ? 'channel' : 'chat')
+  // Whether the missions' channel on screen is the page's own fallback (no team channel readable),
+  // so a read that succeeds later brings the person back to the thread; any move of theirs since
+  // (another view, another channel) makes it their choice, and a later read leaves it alone.
+  const fallback = useRef<'none' | 'set' | 'shown'>('none')
+  const fallBack = (): void => {
+    setView((held) => {
+      if (held !== 'chat') return held
+      fallback.current = 'set'
+      return 'channel'
+    })
+  }
+  useEffect(() => {
+    // The render that shows the fallback marks it shown; the next move (view or channel) is the person's.
+    if (fallback.current === 'set') fallback.current = 'shown'
+    else if (fallback.current === 'shown') fallback.current = 'none'
+  }, [view, channelId])
   // On a narrow screen the channel's context opens over the page (the team frame only).
   const [contextOpen, setContextOpen] = useState(false)
   // Team channels (lot 1): what the workbench serves, or why it could not be read.
-  const [chatChannels, setChatChannels] = useState<readonly ChatChannel[] | undefined>(undefined)
+  const [servedChannels, setChatChannels] = useState<readonly ChatChannel[] | undefined>(undefined)
+  // Messages directs (B5), on the team page. The face always has the methods (httpChat): whether the core
+  // opens directs is asked, through GET /directs/limits. Only a limit read turns them on; a 404, a refusal
+  // or an unreadable body leaves every direct out (absence is refusal).
+  const directsAsked = team !== undefined && chat?.openDirect !== undefined && chat.directLimits !== undefined
+  const [directMax, setDirectMax] = useState<number | undefined>(undefined)
+  const directsOn = directsAsked && directMax !== undefined
+  // Every list, label and view of the page reads this one: a direct never reaches a path that did not ask for it.
+  const chatChannels = useMemo(
+    () => (servedChannels === undefined ? undefined : shownChannels(servedChannels, directsOn, state?.you)),
+    [servedChannels, directsOn, state?.you],
+  )
   const [chatAgents, setChatAgents] = useState<readonly ChatAgent[]>([])
   const [chatError, setChatError] = useState<string | undefined>(undefined)
   const [chatId, setChatId] = useState<string | undefined>(undefined)
@@ -261,6 +311,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   // The thread's cards, decided ones included (who and when), read apart from the page state.
   const [chatCards, setChatCards] = useState<readonly ThreadCard[] | undefined>(undefined)
+  // The agents' space (B7), held apart: never a channel of the lists, the selects or the labels.
+  const [agentsSpace, setAgentsSpace] = useState<ChatChannel | undefined>(undefined)
+  // The space no longer served while it is shown (withdrawn, or a second one served): back to the lane's place.
+  useEffect(() => {
+    if (view === 'agents-space' && agentsSpace === undefined) setView('chat')
+  }, [view, agentsSpace])
   const [cardsError, setCardsError] = useState<string | undefined>(undefined)
   // The agents' open questions after their peers' help, across the reader's channels: À traiter.
   const [escalations, setEscalations] = useState<readonly OpenEscalation[]>([])
@@ -317,19 +373,29 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     try {
       const [channels, agents] = await Promise.all([chat.channels(), chat.agents()])
       // A read that left before the page's last change would undo what is shown of it.
-      if (started >= lastWrite.current) setChatChannels(channels)
+      // One filter at the source: the agents' space is shown by its own screen alone, on the team page.
+      if (started >= lastWrite.current) {
+        setChatChannels(channels.filter(c => !isAgentsKind(c)))
+        setAgentsSpace(team === undefined ? undefined : agentsSpaceOf(channels))
+      }
       setChatAgents(agents)
       setChatError(undefined)
       if (!arrived.current) {
         arrived.current = true
         // The person lands in their lane, or else in their first team channel; on the team page with
         // neither, on the arrival screen that says so (never on a page of the advanced mode).
-        const first = channels.find(c => c.kind === 'solo') ?? channels[0]
+        const first = channels.find(c => c.kind === 'solo') ?? channels.find(c => !isAgentsKind(c))
         if (first !== undefined) setChatId(held => held ?? first.id)
-        if (first !== undefined || team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
+        if (team !== undefined) setView(held => (held === 'channel' ? 'chat' : held))
+        else if (first === undefined) fallBack()
+        else if (fallback.current !== 'none') {
+          fallback.current = 'none'
+          setView(held => (held === 'channel' ? 'chat' : held))
+        }
       }
     } catch (failure) {
       setChatError(reasonOf(failure, tc))
+      if (!arrived.current && team === undefined) fallBack()
     }
   }, [chat, tc, loadCards, loadMounted, loadOffered])
 
@@ -366,6 +432,41 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       return reasonOf(failure, tc)
     }
   }, [chat, tc])
+
+  useEffect(() => {
+    if (!directsAsked || chat.directLimits === undefined) return
+    void chat.directLimits().then((raw) => { setDirectMax(directLimitOf(raw)) }, () => { setDirectMax(undefined) })
+  }, [chat, directsAsked])
+  // « Nouveau message », or « Ajouter » on a direct (its people already in, a new conversation).
+  const [directDraft, setDirectDraft] = useState<{ readonly preset: readonly string[]; readonly widening: boolean }>(
+    { preset: [], widening: false },
+  )
+  const openDirect = useCallback(async (members: readonly string[]): Promise<string | undefined> => {
+    if (chat?.openDirect === undefined) return tc('directRefused')
+    try {
+      const made = await chat.openDirect(members)
+      // The core answers the direct that already exists for exactly these people: never listed twice.
+      setChatChannels(held => [...(held ?? []).filter(c => c.id !== made.id), made])
+      setChatId(made.id)
+      setView('chat')
+      return undefined
+    } catch (failure) {
+      return directRefusal(failure, tc)
+    }
+  }, [chat, tc])
+  const leaveDirect = useCallback(async (channelId: string): Promise<string | undefined> => {
+    if (chat?.leaveChannel === undefined) return tc('directLeaveRefused')
+    try {
+      await chat.leaveChannel(channelId)
+    } catch {
+      return tc('directLeaveRefused')
+    }
+    setChatChannels(held => (held ?? []).filter(c => c.id !== channelId))
+    const lane = chatChannels?.find(c => c.kind === 'solo')
+    setChatId(lane?.id)
+    setView('chat')
+    return undefined
+  }, [chat, chatChannels, tc])
 
   const addChatAgent = useCallback(async (agentId: string): Promise<string | undefined> => {
     if (chat === undefined || chatId === undefined) return undefined
@@ -420,6 +521,26 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   }, [loadSkills, tc])
   // The agent whose readable sheet is open in the Agents view (lot 3), for everyone.
   const [viewing, setViewing] = useState<ChatAgent | undefined>(undefined)
+  // Rôles des agents (B6): the catalogue, read for its screen and for the cards that propose or name
+  // a role; undefined while unknown or not served (a proposal then offers « Refuser » only).
+  // The face always has the method (httpChat); whether the core serves it is asked: only a catalogue
+  // read shows the tile. A 404, a refusal or an unreadable body leaves it out (absence is refusal).
+  const rolesAsked = team !== undefined && chat?.roles !== undefined
+  const [roles, setRoles] = useState<readonly Role[] | undefined>(undefined)
+  const rolesOn = roles !== undefined
+  const loadRoles = useCallback(async (): Promise<void> => {
+    if (!rolesAsked || chat.roles === undefined) return
+    try {
+      setRoles(rolesOf(await chat.roles()))
+    } catch {
+      setRoles(undefined)
+    }
+  }, [chat, rolesAsked])
+  useEffect(() => { void loadRoles() }, [loadRoles])
+  // Réglages → Rôles des agents: a pane of the settings, the role to open first when one is named.
+  const [rolesPane, setRolesPane] = useState<{ readonly open: string | undefined } | undefined>(undefined)
+  // Leaving the settings closes the pane: « Réglages » opens on its tiles again.
+  useEffect(() => { if (view !== 'settings') setRolesPane(undefined) }, [view])
   const openAgent = useCallback(async (agent: ChatAgent): Promise<void> => {
     if (chat === undefined) return
     try {
@@ -533,6 +654,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (outcome.ok) {
       void load()
       void loadCards()
+      void loadRoles()
       // An approved proposal created an agent: the list is read again.
       if (decision === 'approved' && options?.showsProposal === true && chat !== undefined) void chat.agents().then(setChatAgents, () => undefined)
       return undefined
@@ -542,6 +664,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (options?.showsProposal === true) {
       void loadOffered()
       void loadMounted()
+      void loadRoles()
     }
     // A context changed since its proposal (#109): said, the channels read again so the card shows
     // the context as it is now, and offers « Refuser » only.
@@ -549,8 +672,13 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       void loadChat()
       return tc('proposeContextStale')
     }
+    // Decided meanwhile (the core settles a connection card itself): fixed words, the cards read again.
+    if (outcome.code === 'decided') {
+      void loadCards()
+      return tc('cardAlreadyDecided')
+    }
     return decisionRefusal(outcome.error ?? decision, tc)
-  }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat])
+  }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
   // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
@@ -560,17 +688,110 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat?.domains === undefined || team?.owner !== true || view !== 'settings') return
     void chat.domains().then((raw) => { setDomainsOn(catalogueOf(raw) !== undefined) }, () => { setDomainsOn(false) })
   }, [chat, team?.owner, view])
+  // The reader's connections, read again at each move of the page: « Mes connecteurs » shows for every
+  // member only where the core serves them, and the thread's cards and turns read their rows (B2).
+  const [connectionRows, setConnectionRows] = useState<readonly Connection[] | undefined>(undefined)
+  const readConnections = useCallback(async (): Promise<void> => {
+    if (chat?.connections === undefined || team === undefined) return
+    try {
+      setConnectionRows(connectionsOf(await chat.connections()))
+    } catch {
+      setConnectionRows(undefined)
+    }
+  }, [chat, team])
+  useEffect(() => { void readConnections() }, [readConnections, view])
+  const connectionsOn = connectionRows !== undefined
+  // « Connexions de l'équipe » only where the core serves the grid to this reader (deciders): a refusal hides it.
+  const [teamConnectionsOn, setTeamConnectionsOn] = useState(false)
+  useEffect(() => {
+    if (chat?.teamConnections === undefined || team === undefined || view !== 'settings') return
+    void chat.teamConnections().then(
+      (raw) => { setTeamConnectionsOn(teamConnectionsOf(raw) !== undefined) },
+      () => { setTeamConnectionsOn(false) },
+    )
+  }, [chat, team, view])
+  // The connector whose key field opens when a card or a turn leads to « Mes connecteurs ».
+  const [connectionOpen, setConnectionOpen] = useState<string | undefined>(undefined)
+  useEffect(() => { if (view !== 'connections') setConnectionOpen(undefined) }, [view])
+  const connectionsReach = useMemo((): ConnectionsReach | undefined => {
+    const face = chat
+    if (face?.connections === undefined || team === undefined) return undefined
+    // Absent route, absent gesture: the thread then offers no « Déconnecter ».
+    const leave = face.disconnect?.bind(face)
+    return {
+      rows: connectionRows,
+      open: (connector) => {
+        setConnectionOpen(connector)
+        setView('connections')
+      },
+      disconnect: leave === undefined ? undefined : async (connector) => {
+        // The catalogue's label only: never the raw id, which may have come with the card.
+        const label = connectionRows?.find(c => c.connector === connector)?.label ?? tc('proposeConnectionTitle')
+        let refused: string | undefined
+        try {
+          await leave(connector)
+        } catch (failure) {
+          refused = connectionRefusal(failure, label, tc, 'disconnect')
+        }
+        await readConnections()
+        // The core marks the card done once it sees the disconnection: its thread is read again.
+        settled()
+        return refused
+      },
+    }
+  }, [chat, team, connectionRows, readConnections, settled, tc])
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
+  // The face always has the method (httpChat, every one forwarded): whether the core serves the tasks
+  // is asked, for the owner too; a 404, a refusal or an unreadable body leaves them out (C, 11/12).
+  // undefined while asked: the legacy feed's redirection waits for the answer.
+  const [schedulesServed, setSchedulesServed] = useState<boolean | undefined>(undefined)
   const [readsTasks, setReadsTasks] = useState(false)
   useEffect(() => {
-    if (team === undefined || team.owner === true || chat?.schedules === undefined) return
+    if (team === undefined || chat?.schedules === undefined) return
+    let live = true
     void chat.schedules({}).then(
-      (rows) => { setReadsTasks(rows.some(row => scheduleRowOf(row) !== undefined)) },
-      () => { setReadsTasks(false) },
+      (rows) => {
+        if (!live) return
+        setSchedulesServed(Array.isArray(rows))
+        setReadsTasks(Array.isArray(rows) && rows.some(row => scheduleRowOf(row) !== undefined))
+      },
+      () => { if (live) { setSchedulesServed(false); setReadsTasks(false) } },
     )
+    return () => { live = false }
   }, [chat, team])
-  const scheduledOn = team?.owner === true || readsTasks
+  // The owner's screen also carries the missions and automations (the page's api): it stays theirs;
+  // the tasks in it are shown only where the core served them. Anyone else: their readable tasks.
+  const scheduledOn = team?.owner === true || (schedulesServed === true && readsTasks)
+  // The open channel's writes that have no read of their own (its context, its coordination): probed
+  // without writing. The core checks the rights, then the body, before any write: an empty body answers
+  // 400 where the route is served and the reader may (403 refused, 404 not served). Owners and admins
+  // only (rights.write), the only ones the gestures are for; for anyone else nothing is asked.
+  const [channelWrites, setChannelWrites] = useState<
+    { readonly id: string; readonly context: boolean; readonly coordination: boolean } | undefined
+  >(undefined)
+  useEffect(() => {
+    if (team === undefined || chat === undefined || chatId === undefined || state?.canAdmin !== true) return
+    let live = true
+    const probe = async (write: (() => Promise<unknown>) | undefined): Promise<boolean> => {
+      if (write === undefined) return false
+      try {
+        await write()
+        return false
+      } catch (failure) {
+        return failure instanceof ChatRefusal && failure.status === 400
+      }
+    }
+    const context = chat.setContext === undefined ? undefined : () => chat.setContext?.(chatId, {} as never) ?? Promise.resolve()
+    const coordination = chat.setCoordination === undefined
+      ? undefined
+      : () => chat.setCoordination?.(chatId, {} as never) ?? Promise.resolve()
+    void Promise.all([probe(context), probe(coordination)]).then(([contextOn, coordinationOn]) => {
+      if (live) setChannelWrites({ id: chatId, context: contextOn, coordination: coordinationOn })
+    })
+    return () => { live = false }
+  }, [chat, team, chatId, state?.canAdmin])
+  const writesHere = state?.canAdmin === true && channelWrites?.id === chatId ? channelWrites : undefined
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true
@@ -583,8 +804,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // Any other channel opens as it is.
   useEffect(() => {
     if (team === undefined || view !== 'channel' || channelId !== 'team') return
-    setView(team.owner === true || readsTasks ? 'scheduled' : 'chat')
-  }, [team, view, channelId, readsTasks])
+    // The tasks still asked: wait for the answer (a core without them lands in the lane).
+    if (team.owner !== true && chat?.schedules !== undefined && schedulesServed === undefined) return
+    setView(scheduledOn ? 'scheduled' : 'chat')
+  }, [team, view, channelId, chat, schedulesServed, scheduledOn])
 
   type MemberRole = 'viewer' | 'operator' | 'admin' | 'owner'
   const MEMBER_ROLES: readonly MemberRole[] = ['viewer', 'operator', 'admin', 'owner']
@@ -884,14 +1107,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (team === undefined) return page
     const current = chatChannels?.find(c => c.id === chatId)
     const place: TeamPlace | undefined = view === 'chat'
-      ? (current === undefined || current.kind === 'solo' ? 'lane' : 'channels')
+      ? (current === undefined || current.kind === 'solo' ? 'lane' : current.kind === 'direct' ? undefined : 'channels')
       : view === 'pending' || view === 'memory' || view === 'channels' || view === 'agents' || view === 'scheduled' || view === 'machine' || view === 'settings'
         ? view
-        : 'settings'
+        : view === 'direct-new' ? undefined : 'settings'
     return (
       <TeamShell
         t={t}
-        place={place}
+        place={view === 'agents-space' ? 'agents-space' : place}
         onPlace={(next) => {
           if (next === 'lane') {
             const lane = chatChannels?.find(c => c.kind === 'solo')
@@ -902,10 +1125,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           setView(next)
         }}
         pending={pendingCards.length + escalations.length}
-        channels={(chatChannels ?? []).filter(c => c.kind !== 'solo').map(c => ({
+        channels={(chatChannels ?? []).filter(c => c.kind === 'team').map(c => ({
           id: c.id, label: c.title || c.name, active: view === 'chat' && c.id === chatId,
         }))}
         onChannel={(id) => { setChatId(id); setView('chat') }}
+        directs={!directsOn ? undefined : (chatChannels ?? []).filter(c => c.kind === 'direct').map(c => ({
+          id: c.id, label: directLabel(c, state?.you, team.names, tc), active: view === 'chat' && c.id === chatId,
+        }))}
+        onDirect={(id) => { setChatId(id); setView('chat') }}
+        onNewDirect={!directsOn ? undefined : () => { setDirectDraft({ preset: [], widening: false }); setView('direct-new') }}
         agents={chatAgents.filter(a => a.retiredAt === undefined).map(a => ({ id: a.id, label: a.name, active: false }))}
         onAgent={() => { setView('agents') }}
         org={team.org}
@@ -914,8 +1142,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         live={error === undefined}
         scheduled={scheduledOn}
         machine={machinesOn}
+        agentsSpace={agentsSpace !== undefined}
       >
-        {page}
+        <ConnectionsContext.Provider value={connectionsReach}>{page}</ConnectionsContext.Provider>
       </TeamShell>
     )
   }
@@ -924,7 +1153,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // Without the channels, the page state's cards count only for whoever decides.
   const pendingCards: readonly ThreadCard[] = chatCards === undefined
     ? (state?.canAdmin === true ? state.approvals : [])
-    : chatCards.filter(card => (card.state === undefined || card.state === 'pending') && (card.canDecide ?? state?.canAdmin === true))
+    : chatCards.filter(card => awaitsReader(card, state?.you, state?.canAdmin === true))
 
   if (state === undefined) {
     return frame(
@@ -966,7 +1195,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         {chatChannels === undefined || chatChannels.length === 0 ? undefined : (
           <optgroup label={tc('channels')}>
             {chatChannels.map(c => (
-              <option key={c.id} value={`chat:${c.id}`}>{c.kind === 'solo' ? tc('lane') : `# ${c.title || c.name}`}</option>
+              <option key={c.id} value={`chat:${c.id}`}>{channelLabel(c, tc, state.you, undefined)}</option>
             ))}
           </optgroup>
         )}
@@ -1351,22 +1580,45 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             </section>
           )
         }
+        if (chat !== undefined && team === undefined && chatChannels === undefined && chatError === undefined) {
+          // Before the first read of the team channels: said, never an empty page.
+          return (
+            <section className="mndt-main mndt-chat" style={{ display: view === 'chat' ? undefined : 'none' }} data-testid="advanced-loading">
+              <p className="mndt-hint">{tc('loading')}</p>
+            </section>
+          )
+        }
         if (chat === undefined || current === undefined) return undefined
         if (team !== undefined) {
           // As mndt-web draws a channel: a large title and its kind, the feed with its composer, and
           // the context card beside it (a full-screen sheet below 1024 px, behind « Contexte »).
           return (
             <div className="mw-channel" style={{ display: view === 'chat' ? undefined : 'none' }}>
-              <section className="mw-channel-main" aria-label={current.kind === 'solo' ? tc('lane') : `# ${current.title || current.name}`}>
-                <header className="mw-channel-head">
-                  <div>
-                    <h1 className="mw-title">{current.kind === 'solo' ? tc('lane') : `# ${current.title || current.name}`}</h1>
-                    {current.kind === 'solo' ? undefined : <p className="mw-subtitle">{tc('ctxKindTeam')}</p>}
-                  </div>
-                  <button type="button" className="mw-secondary mw-context-open" onClick={() => { setContextOpen(true) }}>
-                    <Icon name="Info" /> {tc('context')}
-                  </button>
-                </header>
+              <section className="mw-channel-main" aria-label={channelLabel(current, tc, state.you, team.names)}>
+                {current.kind === 'direct' ? (
+                  <DirectHead
+                    channel={current}
+                    you={state.you}
+                    names={team.names}
+                    onAdd={!directsOn ? undefined : () => {
+                      const me = state.you.toLowerCase()
+                      setDirectDraft({ preset: current.members.filter(m => m.toLowerCase() !== me), widening: true })
+                      setView('direct-new')
+                    }}
+                    onLeave={chat.leaveChannel === undefined ? undefined : () => leaveDirect(current.id)}
+                    t={tc}
+                  />
+                ) : (
+                  <header className="mw-channel-head">
+                    <div>
+                      <h1 className="mw-title">{current.kind === 'solo' ? tc('lane') : `# ${current.title || current.name}`}</h1>
+                      {current.kind === 'solo' ? undefined : <p className="mw-subtitle">{tc('ctxKindTeam')}</p>}
+                    </div>
+                    <button type="button" className="mw-secondary mw-context-open" onClick={() => { setContextOpen(true) }}>
+                      <Icon name="Info" /> {tc('context')}
+                    </button>
+                  </header>
+                )}
                 <ChannelThread
                   chat={chat}
                   channel={current}
@@ -1375,7 +1627,6 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   cardsError={cardsError}
                   canDecide={state.canAdmin === true}
                   onDecide={decideCard}
-                  openTrace={openTrace}
                   you={state.you}
                   onSettled={settled}
                   t={tc}
@@ -1384,10 +1635,11 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
                   isOwner={state.role === 'owner'}
                   offered={offered}
+                  roles={roles}
                   seed={composerSeed}
                   canAnswer={state.canWrite}
                   arrival={{
-                    channels: (chatChannels ?? []).filter(c => c.kind !== 'solo').map(c => ({ id: c.id, label: c.title || c.name })),
+                    channels: (chatChannels ?? []).filter(c => c.kind === 'team').map(c => ({ id: c.id, label: c.title || c.name })),
                     onChannel: (id) => { setChatId(id) },
                     pending: pendingCards.length,
                     onPending: () => { setView('pending') },
@@ -1399,39 +1651,45 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                       },
                     } : {}),
                   }}
-                  look="mndt-web"
                 />
               </section>
-              <aside className="mw-aside" data-open={contextOpen ? 'true' : undefined} aria-label={tc('channelContext')}>
-                {!contextOpen ? undefined : (
-                  <div className="mw-aside-close">
-                    <button type="button" className="mw-secondary" aria-label={tc('closeContext')} onClick={() => { setContextOpen(false) }}>
-                      <Icon name="X" />
-                    </button>
-                  </div>
-                )}
-                <TeamContext
+              {/* A direct has no context, coordination nor agents to set: no card beside it. */}
+              {current.kind === 'direct' ? undefined : (
+                <aside className="mw-aside" data-open={contextOpen ? 'true' : undefined} aria-label={tc('channelContext')}>
+                  {!contextOpen ? undefined : (
+                    <div className="mw-aside-close">
+                      <button type="button" className="mw-secondary" aria-label={tc('closeContext')} onClick={() => { setContextOpen(false) }}>
+                        <Icon name="X" />
+                      </button>
+                    </div>
+                  )}
+                  <TeamContext
                   // One card per channel: a refusal met on a channel is not shown on the next one.
-                  key={current.id}
-                  channel={current}
-                  agents={chatAgents}
-                  schedules={chat.schedules === undefined ? undefined : chat}
-                  t={tc}
-                  onToggleAgent={toggleChatAgent}
-                  canRemoveAgents={chat.removeAgents !== undefined}
-                  onToggleConnector={toggleChannelConnector}
-                  mounted={mounted}
-                  mountedError={mountedError}
-                  canManage={state.canWrite}
-                  names={team.names}
-                  documents={documents}
-                  onCoordination={chat.setCoordination === undefined ? undefined : setChannelCoordination}
-                  canCoordinate={state.canAdmin === true}
-                  onContext={chat.setContext === undefined ? undefined : setChannelContext}
-                  onAsk={(text) => { setContextOpen(false); setComposerSeed({ text, at: Date.now() }) }}
-                  onMemory={() => { setContextOpen(false); setView('memory') }}
-                />
-              </aside>
+                    key={current.id}
+                    channel={current}
+                    agents={chatAgents}
+                    schedules={schedulesServed === true ? chat : undefined}
+                    t={tc}
+                    onToggleAgent={toggleChatAgent}
+                    // Taking an agent out is the same route as adding one (POST /channels/:id/agents, the core's
+                    // workflows.write): offered on the same right, never on the method's mere presence.
+                    canRemoveAgents={state.canWrite}
+                    onToggleConnector={toggleChannelConnector}
+                    mounted={mounted}
+                    mountedError={mountedError}
+                    canManage={state.canWrite}
+                    // The channel's connectors are the core's rights.write: owners and admins, not every writer.
+                    canSetConnectors={state.canAdmin === true}
+                    names={team.names}
+                    documents={documents}
+                    onCoordination={writesHere?.coordination === true ? setChannelCoordination : undefined}
+                    canCoordinate={state.canAdmin === true}
+                    onContext={writesHere?.context === true ? setChannelContext : undefined}
+                    onAsk={(text) => { setContextOpen(false); setComposerSeed({ text, at: Date.now() }) }}
+                    onMemory={() => { setContextOpen(false); setView('memory') }}
+                  />
+                </aside>
+              )}
             </div>
           )
         }
@@ -1444,22 +1702,27 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 </div>
                 <div className="mndt-channel-head-side">{mobileSwitcher}</div>
               </header>
-              <ChannelThread
-                chat={chat}
-                channel={current}
-                agents={chatAgents}
-                cards={chatCards ?? state.approvals}
-                cardsError={cardsError}
-                canDecide={state.canAdmin === true}
-                onDecide={decideCard}
-                openTrace={openTrace}
-                you={state.you}
-                onSettled={settled}
-                t={tc}
-              />
+              {/* The same thread as the team's page: its look, scoped by mw-app, carried by the same component. */}
+              <div className="mw-app mw-embedded" data-testid="advanced-thread">
+                <ChannelThread
+                  chat={chat}
+                  channel={current}
+                  agents={chatAgents}
+                  cards={chatCards ?? state.approvals}
+                  cardsError={cardsError}
+                  canDecide={state.canAdmin === true}
+                  onDecide={decideCard}
+                  you={state.you}
+                  onSettled={settled}
+                  isOwner={state.role === 'owner'}
+                  canAnswer={state.canWrite}
+                  trace={{ open: openTrace }}
+                  t={tc}
+                />
+              </div>
             </section>
             <aside className="mndt-context" aria-label={t('ui.contexte')} style={{ display: view === 'chat' ? undefined : 'none' }}>
-              <ChannelAgents channel={current} agents={chatAgents} onAdd={addChatAgent} t={tc} />
+              {current.kind === 'direct' ? undefined : <ChannelAgents channel={current} agents={chatAgents} onAdd={addChatAgent} t={tc} />}
               <div className="mndt-context-block">
                 <h3 className="mndt-context-title">{tc('members')}</h3>
                 <ul className="mndt-plain-list">
@@ -1792,7 +2055,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                       <PendingQuestion
                         key={e.turnId}
                         escalation={e}
-                        where={where === undefined ? undefined : where.kind === 'solo' ? tc('lane') : `# ${where.title || where.name}`}
+                        where={where === undefined ? undefined : channelLabel(where, tc, state.you, team.names)}
                         onOpen={where === undefined ? undefined : () => { setChatId(where.id); setView('chat') }}
                         onAnswer={state.canWrite ? async (text) => {
                           // Answered in place, as in the channel: a reply to the published question.
@@ -1822,7 +2085,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                         <div key={card.id} className="mw-queue-item">
                           {where !== undefined ? (
                             <button type="button" className="mw-queue-where" onClick={() => { setChatId(where.id); setView('chat') }}>
-                              {where.kind === 'solo' ? tc('lane') : `# ${where.title || where.name}`}
+                              {channelLabel(where, tc, state.you, team.names)}
                             </button>
                           ) : originOf(card) === 'lane' ? (
                             // Raised from a lane the decider does not read: who, never a link.
@@ -1835,12 +2098,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                           )}
                           <WebCard
                             card={card}
+                            you={state.you}
                             canDecide={card.canDecide ?? state.canAdmin === true}
                             onDecide={decideCard}
                             names={team.names}
                             mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
                             isOwner={state.role === 'owner'}
                             offered={offered}
+                            roles={roles}
                             channel={chatChannels?.find(c => c.id === card.channelId)}
                             agents={new Map(chatAgents.map(a => [a.id, a]))}
                             t={tc}
@@ -1900,7 +2165,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 : (
                   <div className="mw-card">
                     <ChannelList
-                      channels={chatChannels.filter(c => c.kind !== 'solo')}
+                      channels={chatChannels.filter(c => c.kind === 'team')}
                       selected={undefined}
                       onSelect={(id) => { setChatId(id); setView('chat') }}
                       onCreate={createChat}
@@ -1937,17 +2202,20 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   key={viewing.id}
                   agent={chatAgents.find(a => a.id === viewing.id) ?? viewing}
                   agents={chatAgents}
-                  schedules={chat?.schedules === undefined ? undefined : chat}
+                  schedules={schedulesServed === true ? chat : undefined}
                   skills={skills}
                   channels={chatChannels ?? []}
                   mounted={mounted === undefined || mounted === 'absent' ? undefined : mounted}
                   names={team.names}
+                  roles={roles}
+                  onRole={(roleId) => { setViewing(undefined); setRolesPane({ open: roleId }); setView('settings') }}
                   onEdit={canManageAgents ? () => { const agent = viewing; setViewing(undefined); void openAgent(agent) } : undefined}
                   onClose={() => { setViewing(undefined) }}
                   t={tc}
                 />
               )}
-              {chat?.skills === undefined ? undefined : (
+              {/* Only where the core served the skills (a 404, a refusal: no section, never a « loading » left). */}
+              {chat?.skills === undefined || skills === undefined ? undefined : (
                 <SkillsSection
                   skills={skills}
                   canManage={canManageAgents}
@@ -2037,6 +2305,27 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               )}
             </section>
           )}
+          {view !== 'agents-space' || agentsSpace === undefined || chat === undefined ? undefined : (
+            <AgentsSpaceScreen
+              chat={chat}
+              space={agentsSpace}
+              agents={chatAgents}
+              owner={state.role === 'owner'}
+              names={team.names}
+              nameOf={subject => shownName(subject, team.names)}
+              openCard={(id) => {
+                // A card opens where it is decided, if this reader can see it: its channel, or « À traiter ».
+                const card = chatCards?.find(c => c.id === id)
+                if (card === undefined) return undefined
+                const where = chatChannels?.find(c => c.id === card.channelId)
+                if (where !== undefined) return () => { setChatId(where.id); setView('chat') }
+                return pendingCards.some(c => c.id === id) ? () => { setView('pending') } : undefined
+              }}
+              you={state.you}
+              onChanged={loadChat}
+              t={tc}
+            />
+          )}
           {view !== 'machine' || !machinesOn || chat === undefined ? undefined : (
             <MachineScreen face={chat} canSeeMembers={state.canAdmin === true} names={team.names} title={t('shell.machine')} t={tc} />
           )}
@@ -2046,7 +2335,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               missions={state.missions}
               onMissionsChanged={() => { void load() }}
               automations={team.owner === true}
-              tasks={chat === undefined ? undefined : {
+              tasks={chat === undefined || schedulesServed !== true ? undefined : {
                 face: chat,
                 agents: chatAgents,
                 where: destination => (destination.kind === 'lane'
@@ -2063,11 +2352,30 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               t={tc}
             />
           )}
+          {view !== 'connections' || chat?.connections === undefined ? undefined : (
+            <ConnectionsScreen key={connectionOpen ?? ''} face={chat} open={connectionOpen} t={tc} />
+          )}
+          {view !== 'team-connections' || chat?.teamConnections === undefined ? undefined : (
+            <TeamConnectionsScreen face={chat} catalogue={connectionRows} names={team.names} t={tc} />
+          )}
           {view !== 'domains' || team.owner !== true || chat?.domains === undefined ? undefined : (
             <DomainsScreen face={chat} names={team.names} t={tc} />
           )}
+          {view !== 'direct-new' || !directsOn ? undefined : (
+            <NewDirectScreen
+              // A fresh sheet for each opening: « Ajouter » on another direct starts from its own people.
+              key={directDraft.preset.join(',')}
+              members={(state.members ?? []).map(m => m.subject).filter(m => m.toLowerCase() !== state.you.toLowerCase())}
+              names={team.names}
+              max={directMax}
+              preset={directDraft.preset}
+              widening={directDraft.widening}
+              onOpen={openDirect}
+              t={tc}
+            />
+          )}
           {view !== 'settings' ? undefined : (
-            <section className="mw-screen" data-testid="team-settings">
+            <section className="mw-screen" data-testid="team-settings" style={rolesPane !== undefined && rolesOn ? { display: 'none' } : undefined}>
               <h1 className="mw-title">{t('shell.settings')}</h1>
               <ul className="mw-tiles">
                 <li>
@@ -2084,11 +2392,35 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                     </button>
                   </li>
                 )}
+                {!connectionsOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-connections" onClick={() => { setView('connections') }}>
+                      <span className="mw-tile-title"><Icon name="Plug" className="mw-slate" />{tc('myConnTitle')}</span>
+                      <span className="mw-tile-text">{tc('myConnTile')}</span>
+                    </button>
+                  </li>
+                )}
+                {!teamConnectionsOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-team-connections" onClick={() => { setView('team-connections') }}>
+                      <span className="mw-tile-title"><Icon name="Plug" className="mw-slate" />{tc('teamConnTitle')}</span>
+                      <span className="mw-tile-text">{tc('teamConnTile')}</span>
+                    </button>
+                  </li>
+                )}
                 {team.owner !== true || !domainsOn ? undefined : (
                   <li>
                     <button type="button" className="mw-tile mw-tile-link" data-testid="settings-domains" onClick={() => { setView('domains') }}>
                       <span className="mw-tile-title"><Icon name="Lock" className="mw-slate" />{tc('domainsTitle')}</span>
                       <span className="mw-tile-text">{tc('domainsTile')}</span>
+                    </button>
+                  </li>
+                )}
+                {!rolesOn ? undefined : (
+                  <li>
+                    <button type="button" className="mw-tile mw-tile-link" data-testid="settings-roles" onClick={() => { setRolesPane({ open: undefined }) }}>
+                      <span className="mw-tile-title"><Icon name="Bot" className="mw-slate" />{tc('rolesTitle')}</span>
+                      <span className="mw-tile-text">{tc('rolesTile')}</span>
                     </button>
                   </li>
                 )}
@@ -2102,6 +2434,29 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                 )}
               </ul>
             </section>
+          )}
+          {view !== 'settings' || rolesPane === undefined || !rolesOn || chat === undefined ? undefined : (
+            <RolesScreen
+              key={rolesPane.open ?? ''}
+              face={chat}
+              agents={chatAgents}
+              open={rolesPane.open}
+              // Proposing a role is deciding the space's rules: rights.write (canAdmin), not workflows.write.
+              canPropose={state.canAdmin === true}
+              nameOf={subject => shownName(subject, team.names)}
+              onAgent={(agent) => { setRolesPane(undefined); setEditing(undefined); setViewing(agent); setView('agents') }}
+              onSchedules={scheduledOn ? () => { setRolesPane(undefined); setView('scheduled') } : undefined}
+              onLane={() => {
+                const lane = chatChannels?.find(c => c.kind === 'solo')
+                // The template's card was put meanwhile: the cards are read again before the lane shows.
+                void loadCards()
+                setRolesPane(undefined)
+                if (lane !== undefined) setChatId(lane.id)
+                setView('chat')
+              }}
+              onBack={() => { setRolesPane(undefined) }}
+              t={tc}
+            />
           )}
         </>
       )}

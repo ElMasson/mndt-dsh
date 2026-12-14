@@ -166,7 +166,7 @@ function card(over: Partial<ThreadCard> = {}): ThreadCard {
 describe('a card that proposes a context', () => {
   it('shows the whole proposed text and what it replaces; one click validates, saying it shows it', async () => {
     const onDecide = vi.fn(async () => undefined)
-    render(<WebCard card={card()} canDecide onDecide={onDecide} channel={channel} t={chatFrench} />)
+    render(<WebCard you={undefined} card={card()} canDecide onDecide={onDecide} channel={channel} t={chatFrench} />)
     expect(screen.getByText('Changer le contexte de #compta (33 caractères)')).toBeTruthy()
     expect(screen.getByTestId('context-proposed').textContent).toContain('Sodiac paie à 45 jours désormais.')
     expect(screen.getByTestId('context-replaced').textContent).toContain('Sodiac paie à 60 jours.')
@@ -175,13 +175,23 @@ describe('a card that proposes a context', () => {
   })
 
   it('the context changed since the proposal: only « Refuser », and why', () => {
-    render(<WebCard card={card({ contextProposal: { text: 'x', baseVersion: 2 } })} canDecide onDecide={vi.fn()} channel={channel} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ contextProposal: { text: 'x', baseVersion: 2 } })} canDecide onDecide={vi.fn()} channel={channel} t={chatFrench}
+      />,
+    )
     expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
     expect(screen.getByTestId('context-stale').textContent).toBe('Le contexte a changé depuis cette proposition : elle ne peut qu\'être refusée.')
   })
 
   it('an unreadable proposal: only « Refuser »', () => {
-    render(<WebCard card={card({ contextProposal: { text: 'a'.repeat(4001), baseVersion: 3 } })} canDecide onDecide={vi.fn()} channel={channel} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ contextProposal: { text: 'a'.repeat(4001), baseVersion: 3 } })} canDecide onDecide={vi.fn()} channel={channel} t={chatFrench}
+      />,
+    )
     expect(screen.queryByTestId('context-proposed')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Valider' })).toBeNull()
     expect(screen.getByTestId('proposal-unreadable')).toBeTruthy()
@@ -202,7 +212,12 @@ describe('an erased context and an erase proposal (#109)', () => {
   })
 
   it('a proposal to erase says so plainly', () => {
-    render(<WebCard card={card({ title: 'Effacer le contexte de #compta', contextProposal: { text: '', baseVersion: 3 } })} canDecide onDecide={vi.fn()} channel={channel} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ title: 'Effacer le contexte de #compta', contextProposal: { text: '', baseVersion: 3 } })} canDecide onDecide={vi.fn()} channel={channel} t={chatFrench}
+      />,
+    )
     expect(screen.getByTestId('context-proposed').textContent).toBe('Effacer le contexte : les agents ne liront plus rien ici.')
     expect(screen.getByRole('button', { name: 'Valider' })).toBeTruthy()
   })
@@ -213,7 +228,12 @@ describe('a proposed context is read whole before it is validated', () => {
     const text = Array.from({ length: 30 }, (_, i) => `Ligne ${i + 1}`).join('\n')
     const long = Array.from({ length: 12 }, (_, i) => `Ancienne ${i + 1}`).join('\n')
     const now = { ...channel, context: { text: long, version: 3 } }
-    render(<WebCard card={card({ contextProposal: { text, baseVersion: 3 } })} canDecide onDecide={vi.fn()} channel={now} t={chatFrench} />)
+    render(
+      <WebCard
+        you={undefined}
+        card={card({ contextProposal: { text, baseVersion: 3 } })} canDecide onDecide={vi.fn()} channel={now} t={chatFrench}
+      />,
+    )
     const proposed = screen.getByTestId('context-proposed')
     expect(proposed.textContent).toContain('Ligne 1')
     expect(proposed.textContent).toContain('Ligne 30')

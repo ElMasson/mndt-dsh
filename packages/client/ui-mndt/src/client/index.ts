@@ -22,6 +22,7 @@ import type { ChatFace } from './chat.ts'
 import { CHAT_NS, chatEn, chatFr, chatZh } from './chatLocales.ts'
 import type { ChatKey } from './chatLocales.ts'
 import { CSS } from './styles.ts'
+import { TEAM_CSS } from './teamStyles.ts'
 import { en, fr, zh } from './locales.ts'
 import type { MndtKey } from './locales.ts'
 
@@ -144,24 +145,30 @@ function remoteFace(ctx: ClientContext): MndtFace | undefined {
  * @param served - what the gateway says of the API on this origin, probed once for the page.
  * @returns the channel face.
  */
-function chatFace(served: Promise<Probe>): ChatFace {
-  const http = createHttpChat()
+/**
+ * The channel face the page receives: every method of the HTTP face, routed through the probe.
+ * @param served - the probe of the product API. @param http - the face behind (the HTTP one; a test's).
+ * @returns the face; an optional method the face behind lacks refuses, never succeeds.
+ */
+export function chatFace(served: Promise<Probe>, http: ChatFace = createHttpChat()): ChatFace {
   const route = async <T>(pick: (face: ChatFace) => Promise<T>): Promise<T> => {
     // A workspace that is down keeps the HTTP face: its calls say so, and recover when it is back.
     if ((await served) === 'absent') throw new Error('the product API is not served on this workstation')
     return pick(http)
   }
-  return {
-    channels: () => route(next => next.channels()),
-    createChannel: input => route(next => next.createChannel(input)),
-    messages: channelId => route(next => next.messages(channelId)),
-    changes: (channelId, since) => route(next => next.changes(channelId, since)),
-    post: (channelId, text, replyTo) => route(next => next.post(channelId, text, replyTo)),
-    remove: (channelId, messageId) => route(next => next.remove(channelId, messageId)),
-    cards: () => route(next => next.cards()),
-    agents: () => route(next => next.agents()),
-    addAgents: (channelId, agentIds) => route(next => next.addAgents(channelId, agentIds)),
+  // Every method the HTTP face serves, derived from it, never listed by hand: a hand list forgot
+  // `memory` and `eraseMemory` (no « Effacer » on the Memory page, tenth acceptance, 11/12) and 30 more.
+  // A method the face behind lacks refuses, never succeeds.
+  const face: Record<string, (...args: unknown[]) => Promise<unknown>> = {}
+  for (const name of Object.keys(createHttpChat())) {
+    face[name] = (...args) => route((next) => {
+      const method: unknown = (next as unknown as Record<string, unknown>)[name]
+      return typeof method === 'function'
+        ? (method as (...a: unknown[]) => Promise<unknown>).apply(next, args)
+        : Promise.reject(new Error(`${name} is not served here`))
+    })
   }
+  return face as unknown as ChatFace
 }
 
 /**
@@ -243,6 +250,24 @@ function rememberView(view: 'team' | 'conversation'): void {
   }
 }
 
+/** What this page reads of the workspace service: opening a session, as the shell does. */
+interface SessionOpener {
+  readonly openSession: (target: string) => void
+}
+
+/**
+ * How a turn's trace opens: the session in the shell's conversation view, where this workstation
+ * has the workspace service (read through `ctx.get`, never declared in `inject`, so the page
+ * never waits for it); else nothing, and the page shows the session's id to look up.
+ * @param ctx - client root context.
+ * @returns the opener, or undefined.
+ */
+export function traceOpener(ctx: ClientContext): ((sessionId: string) => void) | undefined {
+  const workspace = ctx.get('uiWorkspace') as Partial<SessionOpener> | undefined
+  if (typeof workspace?.openSession !== 'function') return undefined
+  return (sessionId) => { workspace.openSession?.(sessionId) }
+}
+
 /**
  * Install the page.
  * @param ctx - client root context.
@@ -260,7 +285,8 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.id = 'mndt-workbench-styles'
-    style.textContent = CSS
+    // The thread is the team's in both pages: its rules, all scoped under .mw-app, come too.
+    style.textContent = CSS + TEAM_CSS
     document.head.append(style)
     return () => { style.remove() }
   }, 'ui-mndt: styles')
@@ -273,7 +299,7 @@ export function apply(ctx: ClientContext): void {
       name: 'main',
       key: PAGE,
       locale: NS,
-      inject: () => ({ api: face(ctx, served), t: ctx.locale.bind(NS), chat, tc: ctx.locale.bind(CHAT_NS) }),
+      inject: () => ({ api: face(ctx, served), t: ctx.locale.bind(NS), chat, tc: ctx.locale.bind(CHAT_NS), openTrace: traceOpener(ctx) }),
     }, CollabPage)
     let live = true
     let decided = false

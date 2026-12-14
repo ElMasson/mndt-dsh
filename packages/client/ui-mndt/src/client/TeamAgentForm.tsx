@@ -283,6 +283,11 @@ export function proposalOf(raw: unknown): AgentInput | undefined {
     if (typeof eur !== 'number' || !Number.isFinite(eur) || eur <= 0 || eur > MAX_CEILING_EUR) return undefined
     eurPerMonth = eur
   }
+  let role: string | undefined
+  if (p.role !== undefined) {
+    if (typeof p.role !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(p.role)) return undefined
+    role = p.role
+  }
   let instructions: string | undefined
   if (p.instructions !== undefined) {
     if (typeof p.instructions !== 'string') return undefined
@@ -298,6 +303,7 @@ export function proposalOf(raw: unknown): AgentInput | undefined {
     connectors,
     ...(instructions === undefined ? {} : { instructions }),
     ...(eurPerMonth === undefined ? {} : { eurPerMonth }),
+    ...(role === undefined ? {} : { role }),
   }
 }
 
@@ -308,6 +314,8 @@ export function proposalOf(raw: unknown): AgentInput | undefined {
 export function AgentSheetView(props: {
   readonly proposal: AgentInput
   readonly mounted: readonly MountedConnector[]
+  /** The proposed role's name in the catalogue; undefined when it is not there (said unreadable). */
+  readonly roleName?: string | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { proposal: p, t } = props
@@ -337,6 +345,12 @@ export function AgentSheetView(props: {
       </dd>
       <dt>{t('agentCeiling')}</dt>
       <dd>{p.eurPerMonth ?? ADMIN_CEILING_EUR}</dd>
+      {p.role === undefined ? undefined : (
+        <>
+          <dt>{t('agentRole')}</dt>
+          <dd data-testid="proposed-agent-role">{props.roleName ?? <span className="mw-ctx-muted">{t('roleLineUnreadable')}</span>}</dd>
+        </>
+      )}
     </dl>
   )
 }

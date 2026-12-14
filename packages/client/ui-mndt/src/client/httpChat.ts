@@ -62,6 +62,9 @@ export function createHttpChat(
       (await get<{ channels: ChatChannel[] }>('/channels')).channels,
     createChannel: async (input: ChannelCreate) =>
       (await post<{ channel: ChatChannel }>('/channels', input)).channel,
+    openDirect: async members => (await post<{ channel: ChatChannel }>('/directs', { members })).channel,
+    directLimits: async () => get<unknown>('/directs/limits'),
+    leaveChannel: async (channelId) => { await post<unknown>(`/channels/${id(channelId)}/leave`, {}) },
     messages: async channelId =>
       get<ChatChanges>(`/channels/${id(channelId)}/messages`),
     changes: async (channelId, since) =>
@@ -98,6 +101,8 @@ export function createHttpChat(
       ).channel,
     removeAgents: async (channelId, agentIds) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/agents`, { remove: agentIds })).channel,
+    pauseChannel: async (channelId) => { await post<unknown>(`/channels/${id(channelId)}/pause`, {}) },
+    resumeChannel: async (channelId) => { await post<unknown>(`/channels/${id(channelId)}/resume`, {}) },
     setContext: async (channelId, change) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/context`, change)).channel,
     setCoordination: async (channelId, change) =>
@@ -139,12 +144,19 @@ export function createHttpChat(
     createSkill: async markdown => writtenOf(await post<Record<string, unknown>>('/skills', { markdown })),
     updateSkill: async (slug, change) => writtenOf(await post<Record<string, unknown>>(`/skills/${id(slug)}`, change)),
     eraseMemory: async (noteId) => { await remove<unknown>(`/memory/${id(noteId)}`) },
+    connections: async () => get<unknown>('/me/connections'),
+    connectKey: async (connector, key) => { await post<unknown>(`/me/connections/${id(connector)}/key`, { key }) },
+    disconnect: async (connector) => { await remove<unknown>(`/me/connections/${id(connector)}`) },
+    teamConnections: async () => get<unknown>('/connections'),
     domains: async () => get<unknown>('/domains'),
     addDomain: async (domain) => { await post<unknown>('/domains', { id: domain }) },
     domainImpact: async domain => get<unknown>(`/domains/${id(domain)}/impact`),
     removeDomain: async (domain) => { await remove<unknown>(`/domains/${id(domain)}`) },
     memberDomains: async () => (await get<{ readonly members?: unknown }>('/members')).members,
     setMemberDomains: async (subject, change) => { await post<unknown>(`/members/${id(subject)}/domains`, change) },
+    roles: async () => get<unknown>('/roles'),
+    roleTemplates: async () => get<unknown>('/roles/templates'),
+    proposeRoleTemplate: async (templateId) => { await post<unknown>(`/roles/templates/${id(templateId)}/propose`, {}) },
     memory: async query => get<unknown>(`/memory?${new URLSearchParams(Object.entries(query)).toString()}`),
     machine: async () => get<unknown>('/me/machine'),
     startMachine: async () => (await post<{ machine?: unknown }>('/me/machine/start', {})).machine,

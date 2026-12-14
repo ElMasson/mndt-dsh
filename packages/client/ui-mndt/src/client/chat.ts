@@ -40,6 +40,8 @@ export interface ChatAgent {
   /** The space's skills it reads, by slug. */
   readonly skills?: readonly string[]
   readonly retiredAt?: string
+  /** The role it carries (B6), by id: read as a string only, its name from the catalogue. */
+  readonly role?: unknown
   /** Its model route does not answer (served only while it lasts): read by `routeDown`. */
   readonly routeUnreachable?: unknown
 }
@@ -56,7 +58,8 @@ export interface ChatChannel {
   /** Unique identifier form. */
   readonly name: string
   readonly title: string
-  readonly kind: 'team' | 'solo'
+  /** `direct`: a conversation of two or a few people, readable by its members alone (B5). */
+  readonly kind: 'team' | 'solo' | 'direct'
   /** Members' e-mails. */
   readonly members: readonly string[]
   /** Ids of the agents that may be mentioned here. */
@@ -68,6 +71,8 @@ export interface ChatChannel {
   readonly coordination?: unknown
   /** What the channel's agents read before answering (lot 3), read through `contextOf`. Members only. */
   readonly context?: unknown
+  /** The agents' space only (B7): whether it is paused, read through `pausedOf`; absent, no gesture. */
+  readonly paused?: unknown
 }
 
 /** Who wrote a message. */
@@ -136,6 +141,8 @@ export interface ChatTurn {
   readonly help?: unknown
   /** The channel's servers whose tools were not ready when the turn ran (#126): it ran without them. */
   readonly toolsUnavailable?: unknown
+  /** The connectors it needed and its actor had no live connection for: read by `missingOf`. */
+  readonly missingConnection?: unknown
   /** A council's deliberation on this turn, read through `councilOf`, never trusted as is. */
   readonly council?: unknown
 }
@@ -155,12 +162,16 @@ export interface ChatMessage {
   readonly mentionsIgnored?: unknown
   /** An agent's answer points to the message that mentioned it. */
   readonly replyTo?: string
+  /** On a system message, what happened (`{ kind: 'left', who }`), put in words by the screen: never its text. */
+  readonly systemEvent?: unknown
   /** On a human message: one turn per agent mentioned. */
   readonly turns?: readonly ChatTurn[]
   readonly createdAt: string
   /** Moves at the creation, at each step of a turn and at the deletion. */
   readonly updatedAt: string
   readonly deletedAt?: string
+  /** In the agents' space (B7): the cards this message produced, read through `cardRefsOf`. */
+  readonly cardRefs?: unknown
 }
 
 /** A card a turn asked for, decided or not, as `GET /approvals?state=all` serves it. */
@@ -187,8 +198,12 @@ export interface ChatCard {
   readonly proposal?: unknown
   /** What a propose_context card proposes (`{ text, baseVersion }`, #109), read through `contextProposalOf`. */
   readonly contextProposal?: unknown
+  /** What a propose_connection card proposes (`{ connector, action }`), read through `connectionProposalOf`. */
+  readonly connectionProposal?: unknown
   /** What a propose_memory card proposes to remember (tenth jump), read through `memoryProposalOf`. */
   readonly memoryProposal?: unknown
+  /** What a propose_role card proposes (B6), read through `roleProposalOf`, never trusted as is. */
+  readonly roleProposal?: unknown
   /** Whether this reader may validate it, and why not, as the core says. */
   readonly canApprove?: unknown
   readonly refusedBecause?: unknown
@@ -234,6 +249,12 @@ export interface ChatFace {
   /** The reader's channels, the solo lane first. */
   channels(): Promise<readonly ChatChannel[]>
   createChannel(input: ChannelCreate): Promise<ChatChannel>
+  /** Open the direct of exactly these people, the reader included (`POST /directs`): the existing one, else a new one. */
+  openDirect?(members: readonly string[]): Promise<ChatChannel>
+  /** How many people a direct may hold (`GET /directs/limits`), read by `directLimitOf`. */
+  directLimits?(): Promise<unknown>
+  /** Leave a direct (`POST /channels/:id/leave`). */
+  leaveChannel?(channelId: string): Promise<void>
   /** The first page of a channel, oldest first, with the cursor to read changes from. */
   messages(channelId: string): Promise<ChatChanges>
   /** Every message created or changed since `since` (inclusive), and the next cursor. */
@@ -256,6 +277,10 @@ export interface ChatFace {
   ): Promise<ChatChannel>
   /** Take agents out of a channel; they stop answering there. Optional: the team page only. */
   removeAgents?(channelId: string, agentIds: readonly string[]): Promise<ChatChannel>
+  /** Pause the agents' space (`POST /channels/:id/pause`, owners, B7): no turn starts there until resumed. */
+  pauseChannel?(channelId: string): Promise<void>
+  /** Resume the agents' space (`POST /channels/:id/resume`, owners). */
+  resumeChannel?(channelId: string): Promise<void>
   /** Set a channel's connectors, the whole list. Optional: the team page only. */
   setConnectors?(channelId: string, servers: readonly string[]): Promise<ChatChannel>
   /**
@@ -307,6 +332,17 @@ export interface ChatFace {
    */
   /** Erase a note for good (`DELETE /memory/:id`, owner). */
   eraseMemory?(id: string): Promise<void>
+  /**
+   * The reader's own connections (`GET /me/connections`, personal connectors), as served: read row
+   * by row by connections.tsx. Never a value. Optional: the team page only.
+   */
+  connections?(): Promise<unknown>
+  /** Connect with a key (`POST /me/connections/:connector/key`): sent once, never read back. */
+  connectKey?(connector: string, key: string): Promise<void>
+  /** Take a connection away (`DELETE /me/connections/:connector`). */
+  disconnect?(connector: string): Promise<void>
+  /** Who has connected which connector (`GET /connections`, deciders): never an account nor a value. */
+  teamConnections?(): Promise<unknown>
   /** The space's domains and who has which (tenth jump, owner), as served: read by domains.tsx. */
   domains?(): Promise<unknown>
   addDomain?(id: string): Promise<void>
@@ -314,6 +350,12 @@ export interface ChatFace {
   removeDomain?(id: string): Promise<void>
   memberDomains?(): Promise<unknown>
   setMemberDomains?(subject: string, change: { readonly domains: readonly string[]; readonly version: number }): Promise<void>
+  /** The tenant's roles (`GET /roles`, B6), as served: read by roles.tsx. Optional: absent, no tile. */
+  roles?(): Promise<unknown>
+  /** The starting templates the core offers (`GET /roles/templates`); may be empty. */
+  roleTemplates?(): Promise<unknown>
+  /** Ask the core to put a `propose_role` card from a template in the reader's lane (creates nothing). */
+  proposeRoleTemplate?(templateId: string): Promise<void>
   memory?(query: {
     readonly scope: MemoryScope
     readonly channelId?: string
@@ -346,6 +388,8 @@ export interface AgentInput {
   readonly eurPerMonth?: number
   /** The space's skills the agent reads, by slug: three at most. */
   readonly skills?: readonly string[]
+  /** The role it would carry (B6), by id in the tenant's catalogue. */
+  readonly role?: string
 }
 
 /** A reusable skill of the space (`GET /skills`): read by every member, written by owners and admins. */

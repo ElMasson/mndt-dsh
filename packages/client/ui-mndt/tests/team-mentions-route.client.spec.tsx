@@ -64,7 +64,7 @@ describe('an agent whose model route is unreachable', () => {
       expect(screen.queryAllByTestId('agent-route-down')).toHaveLength(down ? 1 : 0)
       cleanup()
       const chat = createMockChat({ you, agents: [a], channels: [channel] }, () => Date.parse(at))
-      render(<ChannelThread chat={chat} channel={channel} agents={[a]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} look="mndt-web" />)
+      render(<ChannelThread chat={chat} channel={channel} agents={[a]} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />)
       fireEvent.change(await screen.findByRole('textbox'), { target: { value: '@q', selectionStart: 2 } })
       const option = within(await screen.findByTestId('chat-mentions')).getByRole('option')
       expect(option.textContent?.includes('route du modèle injoignable')).toBe(down)

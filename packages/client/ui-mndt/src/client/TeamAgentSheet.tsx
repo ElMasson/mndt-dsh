@@ -17,6 +17,7 @@ import { renderBrief } from './markdown.tsx'
 import { modelLabel } from './TeamAgentForm.tsx'
 import { SkillPills } from './skills.tsx'
 import { shownName } from './TeamFeed.tsx'
+import type { Role } from './roles.tsx'
 
 /** Beyond this many lines the instructions are folded. */
 const FOLD_LINES = 10
@@ -36,6 +37,10 @@ export interface TeamAgentSheetProps {
   readonly skills?: readonly ChatSkill[] | undefined
   /** The team's names by lower-case address, where they are served. */
   readonly names?: Readonly<Record<string, string>> | undefined
+  /** The tenant's roles (B6); undefined where none is served (no « Rôle » line then). */
+  readonly roles?: readonly Role[] | undefined
+  /** Open a role's sheet. */
+  readonly onRole?: ((roleId: string) => void) | undefined
   /** Change the agent: owners and admins, and never a retired one. */
   readonly onEdit?: (() => void) | undefined
   readonly onClose: () => void
@@ -56,6 +61,9 @@ export function TeamAgentSheet(props: TeamAgentSheetProps): ReactNode {
   // Who wrote the instructions: an agent (a proposed agent), by its handle; otherwise a person.
   const writer = props.agents?.find(other => other.id === a.createdBy || other.handle === a.createdBy)
   const retired = a.retiredAt !== undefined
+  // Its role, by id, named from the catalogue only: an id the catalogue does not hold is « non lisible ».
+  const roleId = typeof a.role === 'string' ? a.role : undefined
+  const role = roleId === undefined ? undefined : props.roles?.find(r => r.id === roleId)
   return (
     <article className="mw-agent-sheet" data-testid="agent-sheet" aria-label={a.name}>
       <header className="mw-agent-sheet-head">
@@ -93,6 +101,16 @@ export function TeamAgentSheet(props: TeamAgentSheetProps): ReactNode {
         </dd>
         {props.skills === undefined ? undefined : (
           <><dt>{t('skillsTitle')}</dt><dd><SkillPills skills={props.skills} chosen={a.skills ?? []} t={t} /></dd></>
+        )}
+        {props.roles === undefined || a.role === undefined ? undefined : (
+          <>
+            <dt>{t('agentRole')}</dt>
+            <dd data-testid="agent-role">
+              {role === undefined ? <span className="mw-ctx-muted">{t('roleLineUnreadable')}</span>
+                : props.onRole === undefined ? role.name
+                  : <button type="button" className="mw-ctx-link" onClick={() => { props.onRole?.(role.id) }}>{role.name}</button>}
+            </dd>
+          </>
         )}
         <dt>{t('agentCeiling')}</dt>
         <dd>{t('agentMonth', { spent: euros(a.eurThisMonth ?? 0), ceiling: euros(a.eurPerMonth) })}</dd>

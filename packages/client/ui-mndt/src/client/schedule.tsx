@@ -390,6 +390,12 @@ export function ScheduleList(props: {
                   {t('scheduledRunNow')}
                 </button>
               ) : undefined}
+              {/* One click (coordination, 11/12), its bound said beside it: what the agent may still spend this month. */}
+              {r.can.run && !r.running && face.runSchedule !== undefined && agent !== undefined ? (
+                <span className="mw-ctx-small mw-ctx-muted" data-testid="schedule-run-left">
+                  {t('scheduleRunLeft', { eur: euros(Math.max(0, agent.eurPerMonth - (agent.eurThisMonth ?? 0))) })}
+                </span>
+              ) : undefined}
               {r.state === 'active' && r.can.pause ? (
                 <button type="button" className="mw-secondary" disabled={busy === r.id} onClick={() => { void act(r.id, face.pauseSchedule === undefined ? undefined : () => face.pauseSchedule?.(r.id) ?? Promise.resolve()) }}>{t('schedulePause')}</button>
               ) : undefined}
