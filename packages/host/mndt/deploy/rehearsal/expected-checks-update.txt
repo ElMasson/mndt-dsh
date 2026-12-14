@@ -50,6 +50,7 @@ route-fallback
 route-direct
 route-lifted
 memory-agent-rule
+memory-card
 restart-closes
 restart-closes-council
 routes-real-scaleway
