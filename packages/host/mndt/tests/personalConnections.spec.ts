@@ -14,8 +14,8 @@ import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { TurnScheduler } from '../src/turns.ts'
 import {
-  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, MAX_MASKED_LENGTH, MessageTooLong, missingConnections,
-  myConnections, readerOf, teamConnections, VaultDamaged, VaultKeySource, VaultUnavailable,
+  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, MAX_KEY_LENGTH, MAX_MASKED_LENGTH, MessageTooLong,
+  missingConnections, myConnections, readerOf, teamConnections, VaultDamaged, VaultKeySource, VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
 
@@ -594,7 +594,7 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys('?k=%41b3%28dEf6hIj9kLm2nOp5q', [key]).text).toBe(`?k=${MASKED}`)
   })
 
-  it('masking is linear: a 64 KiB message of the costliest shapes is masked in less than 200 ms', () => {
+  it('masking is linear: a 64 Ki message of the costliest shapes, known keys of 512 characters included, is masked in less than 200 ms', () => {
     const fill = (unit: string, prefix = '') => (prefix + unit.repeat(Math.ceil(MAX_MASKED_LENGTH / unit.length))).slice(0, MAX_MASKED_LENGTH)
     const known = [QONTO_KEY, BREVO_KEY, 'Ab3(dEf6hIj9kLm2nOp5q', `${'a'.repeat(40)}b`]
     const shapes = [
@@ -603,9 +603,11 @@ describe('masking a key pasted in a thread', () => {
     ]
     for (const text of shapes) {
       expect(text).toHaveLength(MAX_MASKED_LENGTH)
-      for (const keys of [[], known]) {
-        // The best of three: the cost of the masking, not the scheduler's of a loaded machine.
-        const spent = Math.min(...[0, 1, 2].map(() => {
+      // C's case: a known key of 512 characters (the longest kept), one and five, on 64 KiB of « a ».
+      const long = ['b', 'c', 'd', 'e', 'f'].map(last => `${'a'.repeat(MAX_KEY_LENGTH - 1)}${last}`)
+      for (const keys of [[], known, long.slice(0, 1), long]) {
+        // The best of five: the cost of the masking, not the scheduler's of a loaded machine.
+        const spent = Math.min(...[0, 1, 2, 3, 4].map(() => {
           const start = performance.now()
           maskPastedKeys(text, keys)
           return performance.now() - start
@@ -614,7 +616,10 @@ describe('masking a key pasted in a thread', () => {
       }
     }
     expect(() => maskPastedKeys(`${'a'.repeat(MAX_MASKED_LENGTH)}b`)).toThrow(MessageTooLong)
-  })
+    const key = `${'a'.repeat(MAX_KEY_LENGTH - 1)}b`
+    expect(maskPastedKeys(`${'a'.repeat(1000)}${key} fin`, [key]).text).toBe(`${'a'.repeat(1000)}${MASKED} fin`)
+    expect(maskPastedKeys(`x ${encodeURIComponent(key).replace(/a/g, '%61')} y`, [key]).text).toBe(`x ${MASKED} y`)
+  }, 60_000)
 
   it('a link is left whole: a Google Docs identifier is not a key; a known key in a link is still masked', () => {
     const link = 'https://docs.google.com/document/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit'

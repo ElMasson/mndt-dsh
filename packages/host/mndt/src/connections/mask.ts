@@ -21,15 +21,22 @@
  * and a cut key whose fragment at its start or in its middle carries no digit. The vault's own
  * keys are masked everywhere, links included, in any %-encoded form.
  *
- * Linear in the text: one pattern for all the writer's keys, built once per message; a cut key
- * joined from 8 fragments at most; a text of 64 KiB at most (longer: refused whole, 413).
+ * Linear in the text: the writer's keys sought in the text read once as bytes (blanks dropped,
+ * %xx decoded), by Knuth-Morris-Pratt, never a pattern that goes back; a cut key joined from 8
+ * fragments at most; a text of 64 Ki UTF-16 code units at most (a JavaScript string's length;
+ * longer: refused whole, 413).
+ *
+ * Also accepted for a key UNKNOWN to the vault: one holding characters out of a key's alphabet
+ * (`( ! ~ * '`…) in plain text is read in pieces, and may be left. Known keys of fewer than 8
+ * characters are not sought: the vault never keeps one (keyShape).
  */
 
 /** What replaces a masked key. */
 export const MASKED = '[clé masquée]'
 
 /**
- * The longest text masked, in characters (64 KiB). The masking is linear in the text, bounded
+ * The longest text masked: 64 Ki UTF-16 code units (a JavaScript string's length, what the
+ * route reads), so at most 192 KiB of UTF-8. The masking is linear in the text, bounded
  * here: a longer message is refused whole (413, never echoed), never masked in part.
  */
 export const MAX_MASKED_LENGTH = 64 * 1024
@@ -66,47 +73,148 @@ const LINK_CONTINUED = /(?:[ \t]*\r?\n[ \t]*|[ \t])[A-Za-z0-9_\-+=.:/%&?#;~]{4,}
 const CUT = /^(?:[ \t]*\r?\n[ \t]*|[ \t])$/
 
 /**
- * A fragment that may continue a key: a digit, or a case change inside it (a key's tail
- * of letters alone, `RstUvwXyz…`). A word after a key (`merci`, `Bonjour`) never does.
+ * The text read as bytes, once: its blanks dropped, each byte with the span it came from in
+ * the text (a character's UTF-8 bytes share its span; a `%xx` decoded spans its three
+ * characters and the blanks inside it).
  */
-function continues(fragment: string): boolean {
-  return /[0-9]/.test(fragment) || /[a-z][A-Z]/.test(fragment)
+interface Normalized {
+  readonly bytes: Uint8Array
+  readonly from: Uint32Array
+  readonly to: Uint32Array
+  readonly length: number
 }
 
-/** @param token - a run of the key's alphabet. @returns whether it reads as a key (mixed case and digits). */
-function looksLikeKey(token: string): boolean {
-  const letters = token.replace(/[^A-Za-z0-9]/g, '')
-  return token.length >= 32 && letters.length >= 24 && /[a-z]/.test(letters) && /[A-Z]/.test(letters) && /[0-9]/.test(letters)
+/** @param code - a character's code. @returns whether it is a blank (what `\s` reads). */
+function isBlank(code: number): boolean {
+  return (code >= 0x09 && code <= 0x0d) || code === 0x20 || code === 0xa0 || code === 0x1680 || (code >= 0x2000 && code <= 0x200a)
+    || code === 0x2028 || code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff
+}
+
+/** @param code - a character's code. @returns its value as a hexadecimal digit, or -1. */
+function hexValue(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30
+  if (code >= 0x41 && code <= 0x46) return code - 0x37
+  if (code >= 0x61 && code <= 0x66) return code - 0x57
+  return -1
+}
+
+/** @param code - a code point. @returns its UTF-8 bytes. */
+function utf8(code: number): number[] {
+  if (code < 0x80) return [code]
+  if (code < 0x800) return [0xc0 | (code >> 6), 0x80 | (code & 0x3f)]
+  if (code < 0x10000) return [0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)]
+  return [0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)]
 }
 
 /**
- * @param key - a known key.
- * @returns the pattern of its characters, each raw or %-encoded: a `%xx` for every UTF-8 byte of
- * EVERY character (any encoder's form: `%41` for `A`, `%21` `%27` `%28` `%29` `%2A` that
- * encodeURIComponent leaves raw, `%2B`…), its hexadecimal in either case, a blank or a line break
- * allowed between any two characters, escapes included.
+ * One pass over the text, linear.
+ * @param text - the message.
+ * @param decode - whether a `%xx` (blanks allowed inside it, hexadecimal in either case) is read as its byte.
+ * @returns its bytes without blanks, each with its span in the text.
  */
-function knownSource(key: string): string {
-  // By code point: an emoji stays whole, its four bytes encoded together.
-  const chars = Array.from(key.replace(/\s+/g, '')).map((char) => {
-    const raw = char.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-    const encoded = Array.from(Buffer.from(char, 'utf8')).map((byte) => {
-      const hex = byte.toString(16).toUpperCase().padStart(2, '0').split('')
-      return ['%', ...hex.map(one => (/[A-F]/.test(one) ? `[${one}${one.toLowerCase()}]` : one))].join('\\s*')
-    }).join('\\s*')
-    return `(?:${raw}|${encoded})`
-  })
-  return chars.join('\\s*')
+function normalize(text: string, decode: boolean): Normalized {
+  // A code point gives four bytes at most.
+  const bytes = new Uint8Array(text.length * 4)
+  const from = new Uint32Array(text.length * 4)
+  const to = new Uint32Array(text.length * 4)
+  let length = 0
+  const push = (byte: number, start: number, end: number): void => {
+    bytes[length] = byte
+    from[length] = start
+    to[length] = end
+    length += 1
+  }
+  let at = 0
+  while (at < text.length) {
+    const code = text.codePointAt(at) as number
+    const width = code > 0xffff ? 2 : 1
+    if (isBlank(code)) {
+      at += width
+      continue
+    }
+    if (decode && code === 0x25) {
+      // `%`, then two hexadecimal digits, blanks allowed between: each blank read once.
+      let next = at + 1
+      while (next < text.length && isBlank(text.charCodeAt(next))) next += 1
+      const high = next < text.length ? hexValue(text.charCodeAt(next)) : -1
+      if (high >= 0) {
+        next += 1
+        while (next < text.length && isBlank(text.charCodeAt(next))) next += 1
+        const low = next < text.length ? hexValue(text.charCodeAt(next)) : -1
+        if (low >= 0) {
+          push(high * 16 + low, at, next + 1)
+          at = next + 1
+          continue
+        }
+      }
+    }
+    for (const byte of utf8(code)) push(byte, at, at + width)
+    at += width
+  }
+  return { bytes, from, to, length }
 }
 
 /**
- * @param known - the writer's keys.
- * @returns one pattern for all of them, built once per message (the longest first: a key that
- * contains another is masked whole), or none.
+ * Every place a key's bytes appear, by Knuth-Morris-Pratt: linear in the text and the key,
+ * whatever they hold (no going back).
+ * @param text - the text, normalized.
+ * @param key - the key's bytes.
+ * @param found - the spans found, in the text as written.
  */
-function knownPattern(known: readonly string[]): RegExp | undefined {
-  const keys = [...new Set(known)].filter(candidate => candidate.replace(/\s+/g, '').length >= 8).sort((a, b) => b.length - a.length)
-  return keys.length === 0 ? undefined : new RegExp(keys.map(knownSource).join('|'), 'g')
+function findKey(text: Normalized, key: Uint8Array, found: { start: number; end: number }[]): void {
+  const fail = new Int32Array(key.length)
+  for (let i = 1, k = 0; i < key.length; i += 1) {
+    while (k > 0 && key[i] !== key[k]) k = fail[k - 1] as number
+    if (key[i] === key[k]) k += 1
+    fail[i] = k
+  }
+  for (let i = 0, k = 0; i < text.length; i += 1) {
+    while (k > 0 && text.bytes[i] !== key[k]) k = fail[k - 1] as number
+    if (text.bytes[i] === key[k]) k += 1
+    if (k === key.length) {
+      found.push({ start: text.from[i - key.length + 1] as number, end: text.to[i] as number })
+      // Places that do not overlap: the next is sought after this one.
+      k = 0
+    }
+  }
+}
+
+/**
+ * The writer's keys masked, raw or %-encoded (a `%xx` for any UTF-8 byte of any character,
+ * `%21 %27 %28 %29 %2A` included, which encodeURIComponent leaves raw; hexadecimal in either
+ * case), even cut by blanks or line breaks, blanks inside a `%xx` included. The text is read
+ * twice, linear each time: as written without its blanks (a key holding a `%` of its own), and
+ * decoded. Keys of fewer than 8 characters are not sought: the vault never keeps one (keyShape).
+ * @param text - the message.
+ * @param known - the writer's keys (as many as their connections).
+ * @returns the text with each place masked once, and how many were.
+ */
+function maskKnown(text: string, known: readonly string[]): { readonly text: string; readonly masked: number } {
+  const keys = [...new Set(known.map(key => key.replace(/\s+/g, '')))].filter(key => key.length >= 8)
+  if (keys.length === 0) return { text, masked: 0 }
+  const found: { start: number; end: number }[] = []
+  const encoder = new TextEncoder()
+  for (const decode of [false, true]) {
+    const normalized = normalize(text, decode)
+    for (const key of keys) findKey(normalized, encoder.encode(key), found)
+  }
+  if (found.length === 0) return { text, masked: 0 }
+  // Places that overlap (a key inside another, the same key found raw and decoded) are one.
+  found.sort((x, y) => x.start - y.start || y.end - x.end)
+  let out = ''
+  let at = 0
+  let masked = 0
+  for (const span of found) {
+    if (span.end <= at) continue
+    if (span.start < at) {
+      at = span.end
+      continue
+    }
+    out += text.slice(at, span.start) + MASKED
+    masked += 1
+    at = span.end
+  }
+  return { text: out + text.slice(at), masked }
 }
 
 /** A fragment of a key's alphabet, with what the join weighs of it. */
@@ -131,6 +239,8 @@ interface Fragment {
  * @returns the text, and how many were masked.
  */
 function maskShapes(text: string): { readonly text: string; readonly masked: number } {
+  // A key reads 32 characters at least: a shorter text holds none.
+  if (text.length < 32) return { text, masked: 0 }
   // Each fragment read once: what the join needs of it, kept, so a run is weighed without rereading.
   const fragments: Fragment[] = []
   let previousEnd = -1
@@ -138,11 +248,28 @@ function maskShapes(text: string): { readonly text: string; readonly masked: num
     const fragment = match[0]
     const start = match.index
     const gap = previousEnd < 0 ? '' : text.slice(previousEnd, Math.min(start, previousEnd + MAX_CUT + 1))
+    // One pass over its characters: letters and digits, the cases, a case change (`…zA…`).
+    let letters = 0
+    let lower = false
+    let upper = false
+    let digit = false
+    let change = false
+    let wasLower = false
+    for (let at = 0; at < fragment.length; at += 1) {
+      const code = fragment.charCodeAt(at)
+      const isLower = code >= 0x61 && code <= 0x7a
+      const isUpper = code >= 0x41 && code <= 0x5a
+      const isDigit = code >= 0x30 && code <= 0x39
+      if (isLower || isUpper || isDigit) letters += 1
+      lower ||= isLower
+      upper ||= isUpper
+      digit ||= isDigit
+      change ||= wasLower && isUpper
+      wasLower = isLower
+    }
     fragments.push({
-      start, end: start + fragment.length, length: fragment.length,
-      letters: fragment.replace(/[^A-Za-z0-9]/g, '').length,
-      lower: /[a-z]/.test(fragment), upper: /[A-Z]/.test(fragment), digit: /[0-9]/.test(fragment),
-      continues: continues(fragment), key: looksLikeKey(fragment),
+      start, end: start + fragment.length, length: fragment.length, letters, lower, upper, digit,
+      continues: digit || change, key: fragment.length >= 32 && letters >= 24 && lower && upper && digit,
       cutBefore: previousEnd >= 0 && start - previousEnd <= MAX_CUT && CUT.test(gap),
     })
     previousEnd = start + fragment.length
@@ -218,12 +345,9 @@ function maskLink(link: string): { readonly text: string; readonly masked: numbe
  */
 export function maskPastedKeys(text: string, known: readonly string[] = []): { readonly text: string; readonly masked: number } {
   if (text.length > MAX_MASKED_LENGTH) throw new MessageTooLong()
-  let masked = 0
-  const pattern = knownPattern(known)
-  const out = pattern === undefined ? text : text.replace(pattern, () => {
-    masked += 1
-    return MASKED
-  })
+  const own = maskKnown(text, known)
+  const out = own.text
+  let masked = own.masked
   // Key shapes, between the links and in their query and fragment (`?api_key=…`, `#token=…`).
   let result = ''
   let at = 0
