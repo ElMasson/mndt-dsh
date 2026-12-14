@@ -63,6 +63,9 @@ export function canReadMission(reader: Reader, item: { readonly visibility?: 'te
  * @returns whether the reader may see this card at all (title and payload included).
  */
 export function canReadApproval(reader: Reader, approval: Approval): boolean {
+  // A connection card is its requester's own account: theirs alone, never a channel's,
+  // never a decider's (contract of 04/12, §4). Filed in their lane.
+  if (approval.kind === 'propose_connection') return approval.requestedBy.trim().toLowerCase() === reader.identity.trim().toLowerCase()
   // A card for someone's personal note: theirs alone, never a channel's nor a decider's from outside
   // (its text is personal data; C on #195). It is filed in their lane.
   if (approval.memoryProposal?.scope.kind === 'person') return approval.memoryProposal.scope.id === reader.identity.trim().toLowerCase()
@@ -216,6 +219,9 @@ export function canReadEvent(
     // Role changes asked through the members routes: for those who administer rights.
     case 'member':
       return reader.decider
+    // A member's own connection: theirs to read alone, never an admin's (the team's grid says who, not when nor what).
+    case 'connection':
+      return event.actor.trim().toLowerCase() === reader.identity.trim().toLowerCase()
     default:
       return false
   }

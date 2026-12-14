@@ -141,7 +141,17 @@ export interface MemoryNote {
 
 /** An action that touches the outside world, so a person must decide it. */
 export type ApprovalAction = 'send-email' | 'publish' | 'spend' | 'delete' | 'propose_agent' | 'propose_context' | 'propose_schedule'
-  | 'propose_memory' | 'propose_memory_scope'
+  | 'propose_memory' | 'propose_memory_scope' | 'propose_connection'
+
+/**
+ * What a propose_connection card proposes (contract of 04/12, §4): a connector of the
+ * catalog, to connect or to disconnect. No value, no field to type: no key, no URL,
+ * no account.
+ */
+export interface ConnectionProposal {
+  readonly connector: string
+  readonly action: 'connect' | 'disconnect'
+}
 
 /**
  * Where an approval stands. `writing`: a memory card whose approval is decided and
@@ -209,6 +219,12 @@ export interface Approval {
   readonly memoryProposal?: MemoryProposal
   /** A propose_memory_scope card: a note to move, by its author alone (the base invalidates a note for its author). */
   readonly memoryScopeProposal?: MemoryScopeProposal
+  /**
+   * A propose_connection card: its requester's own account (contract of 04/12, §4).
+   * Read and decided by its requester alone, filed in their lane; approved when the
+   * host sees the connection made (or removed), never by a decision.
+   */
+  readonly connectionProposal?: ConnectionProposal
   /** The note the approval wrote. */
   readonly noteId?: string
   /**
@@ -517,6 +533,12 @@ export interface Turn {
   readonly reasonKind?: TurnFailureKind
   /** The channel's servers whose tools were not ready when the turn ran: it ran without them, and was told so. */
   readonly toolsUnavailable?: readonly string[]
+  /**
+   * The connections the turn needed that its actor does not hold alive (missing,
+   * expired, or the vault closed): catalog identifiers, served to every reader of the
+   * channel. The turn ran without those servers. Distinct from toolsUnavailable (a fault).
+   */
+  readonly missingConnection?: readonly string[]
   /**
    * Who the turn acts for: the author of the mention. The connectors that act
    * as a person (their mailbox, their computer) act as this one, never another.
@@ -847,5 +869,5 @@ export function isMissionStatus(value: unknown): value is MissionStatus {
 /** @param value - the candidate action. @returns true when it leaves the building. */
 export function needsApproval(value: string): value is ApprovalAction {
   return value === 'send-email' || value === 'publish' || value === 'spend' || value === 'delete' || value === 'propose_agent' || value === 'propose_context'
-    || value === 'propose_schedule' || value === 'propose_memory' || value === 'propose_memory_scope'
+    || value === 'propose_schedule' || value === 'propose_memory' || value === 'propose_memory_scope' || value === 'propose_connection'
 }
