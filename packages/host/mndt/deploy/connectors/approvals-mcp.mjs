@@ -126,10 +126,20 @@ function followUp() {
   if (following) return
   following = true
   const fastUntil = Date.now() + FOLLOW_FAST_FOR_MS
+  let said = false
   const later = () => { setTimeout(() => { void again() }, Date.now() < fastUntil ? FOLLOW_FAST_MS : FOLLOW_SLOW_MS).unref() }
   const again = async () => {
     const answer = await connectorsAnswer()
-    if (answer === undefined) { later(); return }
+    if (answer === undefined) {
+      // Said once, after the first minute: an API that never starts leaves a line in
+      // the logs, and one only, however long the following lasts (C on #197).
+      if (!said && Date.now() >= fastUntil) {
+        said = true
+        process.stderr.write('approvals: the API never answered /connectors in the first minute: asked again every 30 s, the tools stay as written until it answers\n')
+      }
+      later()
+      return
+    }
     following = false
     if (JSON.stringify(toolsFrom(answer)) !== served) process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`)
   }
