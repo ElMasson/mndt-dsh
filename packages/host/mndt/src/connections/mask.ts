@@ -26,10 +26,15 @@
  * fragments at most; a text of 64 Ki UTF-16 code units at most (a JavaScript string's length;
  * longer: refused whole, 413).
  *
- * Also accepted for a key UNKNOWN to the vault: one holding characters out of a key's alphabet
- * (`( ! ~ * '`…) in plain text is read in pieces, and may be left. Known keys of fewer than 8
- * characters are not sought: the vault never keeps one (keyShape).
+ * A key's alphabet takes in `! * ' ( ) ~`, which a URL carries raw. Known keys of fewer than 8
+ * characters are not sought: the vault never keeps one (keyShape). A writer's known keys are
+ * one per catalog connector at most (keysOf; more is refused here): the cost stays O(text × 5).
  */
+
+import { CONNECTIONS } from './catalog.ts'
+
+/** The most keys a writer holds: one per catalog connector. */
+export const MAX_KNOWN_KEYS = CONNECTIONS.length
 
 /** What replaces a masked key. */
 export const MASKED = '[clé masquée]'
@@ -59,8 +64,8 @@ const MAX_CUT = 16
 /** A link: its scheme, host and path are left whole (a document's identifier is not a key); its query and fragment are not. */
 const LINK = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi
 
-/** A fragment of a key's alphabet (`%` for a key %-encoded in a link: `%2B`, `%2F`). */
-const FRAGMENT = /[A-Za-z0-9_\-+=.:/%]{4,}/g
+/** A fragment of a key's alphabet (`%` for a key %-encoded in a link: `%2B`, `%2F`; `! * ' ( ) ~`, which a URL carries raw). */
+const FRAGMENT = /[A-Za-z0-9_\-+=.:/%!*'()~]{4,}/g
 
 /**
  * What continues a link's query or fragment after a cut (a client's wrap): one blank or one
@@ -191,6 +196,8 @@ function findKey(text: Normalized, key: Uint8Array, found: { start: number; end:
  */
 function maskKnown(text: string, known: readonly string[]): { readonly text: string; readonly masked: number } {
   const keys = [...new Set(known.map(key => key.replace(/\s+/g, '')))].filter(key => key.length >= 8)
+  // One key per catalog connector at most (keysOf): the cost stays O(text × connectors).
+  if (keys.length > MAX_KNOWN_KEYS) throw new Error(`mndt: ${keys.length} known keys given to the masking, ${MAX_KNOWN_KEYS} at most`)
   if (keys.length === 0) return { text, masked: 0 }
   const found: { start: number; end: number }[] = []
   const encoder = new TextEncoder()

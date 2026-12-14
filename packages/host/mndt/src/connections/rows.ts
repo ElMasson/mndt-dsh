@@ -154,7 +154,7 @@ export async function missingConnections(
  * holds a connection whose key cannot be opened now (the vault closed, a damaged file)
  * cannot be masked for, so their message is refused rather than kept in clear.
  * @param vault - the space's vault. @param member - the writer.
- * @returns their keys, opened in memory for this message only.
+ * @returns their keys, opened in memory for this message only: one per catalog connector at most.
  * @throws VaultUnavailable when the vault is closed and they hold a connection;
  * VaultDamaged when one of their files does not open.
  */
@@ -164,6 +164,8 @@ export async function keysOf(vault: ConnectionVault, member: string): Promise<re
   if (!vault.usable()) throw new VaultUnavailable()
   const keys: string[] = []
   for (const [connector, record] of held) {
+    // The catalog's connectors alone: a member holds as many keys as it has rows, never more.
+    if (connectionEntry(connector) === undefined) continue
     if (record.damaged === true) throw new VaultDamaged(connector)
     const key = await vault.secret(member, connector)
     if (key !== undefined) keys.push(key)

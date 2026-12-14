@@ -14,8 +14,9 @@ import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { TurnScheduler } from '../src/turns.ts'
 import {
-  ConnectionBusy, ConnectionVault, keyOf, keyShape, maskPastedKeys, MASKED, MAX_KEY_LENGTH, MAX_MASKED_LENGTH, MessageTooLong,
-  missingConnections, myConnections, readerOf, teamConnections, VaultDamaged, VaultKeySource, VaultUnavailable,
+  CONNECTIONS, ConnectionBusy, ConnectionVault, keyOf, keyShape, keysOf, maskPastedKeys, MASKED, MAX_KNOWN_KEYS, MAX_KEY_LENGTH,
+  MAX_MASKED_LENGTH, MessageTooLong, missingConnections, myConnections, readerOf, teamConnections, VaultDamaged, VaultKeySource,
+  VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
 
@@ -38,6 +39,15 @@ describe('the vault', () => {
     dir = mkdtempSync(join(tmpdir(), 'mndt-vault-'))
     keys = [sealed()]
     vault = new ConnectionVault(dir, () => keys)
+  })
+
+  it('keysOf gives one key per catalog connector at most: a file of a connector out of the catalog is not a key', async () => {
+    for (const entry of CONNECTIONS) await vault.put(lea, entry.connector, `${QONTO_KEY}${entry.connector}`)
+    for (const extra of ['extra1', 'extra2', 'extra3']) await vault.put(lea, extra, `${BREVO_KEY}${extra}`)
+    const known = await keysOf(vault, lea)
+    expect(known).toHaveLength(CONNECTIONS.length)
+    expect(known.length).toBeLessThanOrEqual(MAX_KNOWN_KEYS)
+    expect(known.some(key => key.includes('extra'))).toBe(false)
   })
 
   it('keeps a secret sealed, one file of mode 600 per member and connector, and gives it back to its member alone', async () => {
@@ -578,6 +588,24 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys(`clé ${head} ${tail} fin`).text).toBe(`clé ${MASKED} fin`)
     // Prose with a year and long words is not joined into a key.
     expect(maskPastedKeys('Le budget 2026 Prévisionnel Consolidated Revenue Analysis').masked).toBe(0)
+  })
+
+  it('an unknown key holding « ! », « * », « ( » or « ~ » in a query is masked whole; « 50% » and a Google Docs link are left', () => {
+    for (const char of ['!', '*', '(', '~']) {
+      const key = `Zq8Xk2Lm9Pq3Rs7Tu4V${char}w5Xy6Za7Bc8De9FgHh1J`
+      expect(key).toHaveLength(40)
+      expect(maskPastedKeys(`https://api.exemple.fr/v1?token=${key}&page=2`).text).toBe(`https://api.exemple.fr/v1?token=${MASKED}&page=2`)
+    }
+    expect(maskPastedKeys('remise de 50% (hors taxes) sur la facture !').masked).toBe(0)
+    const link = 'https://docs.google.com/document/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit'
+    expect(maskPastedKeys(`le doc (${link}) à relire`).masked).toBe(0)
+  })
+
+  it('a writer\'s known keys are one per catalog connector at most: more are refused by the masking', () => {
+    expect(MAX_KNOWN_KEYS).toBe(CONNECTIONS.length)
+    const many = Array.from({ length: MAX_KNOWN_KEYS + 1 }, (_, index) => `Ab3dEf6hIj9kLm2nOp5q${index}`)
+    expect(() => maskPastedKeys('bonjour', many.slice(0, MAX_KNOWN_KEYS))).not.toThrow()
+    expect(() => maskPastedKeys('bonjour', many)).toThrow(/at most/)
   })
 
   it('a known key %-encoded where encodeURIComponent leaves it raw (%21 !, %27 \', %28 (, %29 ), %2A *, %41 A) is masked', () => {
