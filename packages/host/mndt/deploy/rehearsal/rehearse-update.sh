@@ -391,11 +391,19 @@ secrets_before=$(find "$root/etc/mndt/datanalysis" -maxdepth 1 -name 'memory_*' 
 # Their files as the old version left them (mode, owner, inode, time, size): never their values.
 secrets_print() { for secret in memory_super memory_owner memory_app memory_backup; do stat -c "$secret=%a:%u:%i:%Y:%s" "$root/etc/mndt/datanalysis/$secret" 2>/dev/null || echo "$secret=absent"; done | tr '\n' ' '; }
 secrets_files_before=$(secrets_print)
-# The old version's notes, by text, as its members read them (GET /memory): the owner's and the admin's, once each.
-repetition_notes() { { for who in "$owner" "$admin"; do curl -s -H "x-forwarded-email: $who" http://127.0.0.1:18080/mndt-api/memory | jq -r '.notes[]?.text // empty' 2>/dev/null; done; } | grep -a '^Repetition: ' | sort -u | grep -c . || true; }
-if [ "$secrets_before" -gt 0 ] || docker inspect $project-memory-db >/dev/null 2>&1; then
+# The old version's notes as its members read them (GET /memory), the owner's and the admin's:
+# one line per note, « id<TAB>text », a note both read listed once (by its id, never by its
+# text: two notes of the same text stay two lines).
+repetition_notes() { for who in "$owner" "$admin"; do curl -s -H "x-forwarded-email: $who" http://127.0.0.1:18080/mndt-api/memory | jq -r '.notes[]? | select(.text | startswith("Repetition: ")) | "\(.id)\t\(.text)"' 2>/dev/null; done | sort -u; }
+lines_of() { printf '%s' "$1" | grep -c . || true; }
+twice_of() { printf '%s\n' "$1" | cut -f2 | grep . | sort | uniq -d | grep -c . || true; } # texts held by more than one note
+# The departure, from the old version itself: its tree ships the memory base's migrations
+# from the tenth (#189), none up to the ninth. Never from a container left on this machine.
+if git -C "$repo" cat-file -e "$old_ref:packages/host/mndt/deploy/memory/migrations" 2>/dev/null; then
   departure=tenth
-  old_notes=$(repetition_notes)
+  notes_before=$(repetition_notes)
+  old_notes=$(lines_of "$notes_before")
+  twice_before=$(twice_of "$notes_before")
   where_notes="the memory base holds $old_notes of them (GET /memory)"
 else
   departure=ninth
@@ -409,20 +417,25 @@ echo "departure: the $departure jump's memory; the old version wrote: $planted; 
 # the rollback rehearsal (reverse-rollback-10.sh) puts them back, as the guide does.
 # The data (state, grants, the cards' descriptor, automations, roles) in a folder of
 # their own, never beside the compose: the rollback copies the compose's folder back whole.
-mkdir -p "$root/backup" && mkdir -m 700 "$root/backup/data"
-# From the tenth, the memory's four secrets are 400 to the base's uid (999): on the server
-# root makes the copy; here it is made as root in a container of the base's image, owners
-# and modes kept. A ninth has none: a plain copy.
+# The backups hold the memory's secrets from the tenth: readable by their owner only.
+mkdir -m 700 "$root/backup" && mkdir -m 700 "$root/backup/data"
+# From the tenth, the memory's four secrets are 400 to the base's uid (999). On the server root
+# makes the copy; here too, as root (--user 0:0, said, never the image's default): uid 999 could
+# read them but neither write into this user's backup folder nor keep the other files' owner,
+# and cp -a must keep both owners and modes for the rollback. The image: the base's, as the old
+# create-tenant.sh names it. A ninth has none: a plain copy.
 backup_etc() {
-  if [ -e "$root/etc/mndt/datanalysis/memory_super" ]; then
-    docker run --rm -v "$root/etc/mndt/datanalysis:/c:ro" -v "$root/backup:/b" --entrypoint cp \
-      "$(docker inspect -f '{{.Config.Image}}' $project-memory-db)" -a /c /b/etc
+  if [ "$departure" = tenth ]; then
+    docker run --rm --user 0:0 -v "$root/etc/mndt/datanalysis:/c:ro" -v "$root/backup:/b" --entrypoint cp \
+      "$(sed -n 's/^memory_image=//p' "$old/create-tenant.sh")" -a /c /b/etc
   else cp -a "$root/etc/mndt/datanalysis" "$root/backup/etc"; fi
 }
 cp -a "$app" "$root/backup/compose" && backup_etc \
   && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/data/" \
   || die backup "the guide's backups could not be made"
 for f in automations.json roles.json; do if [ -e "$data/$f" ]; then cp -a "$data/$f" "$root/backup/data/"; fi; done
+# When the update starts: a copy the new version made would be dated after it.
+update_started=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
 own
 roles_before=absent; [ -f "$data/roles.json" ] && roles_before=$(sha256sum < "$data/roles.json")
@@ -541,17 +554,23 @@ if [ "$departure" = ninth ]; then
   if [ -n "$copied" ] && [ "$copied_n" = "$old_notes" ]; then echo "OK  memory-notes-copied  « $copied »: the $old_notes note(s) of the old state.json"
   else echo "KO  memory-notes-copied  « ${copied:-no copy line} », the old state.json held $old_notes"; fi
 else
-  # From the tenth: the base says its copy was made before (by the old version), copies nothing
-  # again, and its members read the same notes.
+  # From the tenth: the new version copies nothing. Read on this start only (this_start_log):
+  # the launch volume keeps the old version's log (.1), and a tenth wrote « copied, once » at
+  # its own first start. The base dates its copy: before the update started, so the old
+  # version's. And the notes are the very same: same ids, no text held twice that was not.
   ready=""
   for _ in $(seq 1 60); do
-    ready=$(operator_log | grep -o "the base is ready (state.json's [0-9]* note(s) copied on [^)]*)" | tail -1)
+    ready=$(this_start_log | grep -o "the base is ready (state.json's [0-9]* note(s) copied on [^)]*)" | tail -1)
     [ -n "$ready" ] && break; sleep 2
   done
-  copied_again=$(operator_log | grep -c 'copied, once') || copied_again=0
-  kept_notes=$(repetition_notes)
-  if [ -n "$ready" ] && [ "$copied_again" = 0 ] && [ "$kept_notes" = "$old_notes" ]; then echo "OK  memory-notes-kept  « $ready »: nothing copied again, the $old_notes note(s) of the old version still read"
-  else echo "KO  memory-notes-kept  « ${ready:-no ready line} », $copied_again copy line(s); $kept_notes note(s) read, $old_notes before"; fi
+  copied_on=$(echo "$ready" | sed -n 's/.* copied on \(.*\))$/\1/p')
+  copied_here=$(this_start_log | grep -c 'copied, once') || copied_here=0
+  notes_after=$(repetition_notes)
+  kept_notes=$(lines_of "$notes_after"); twice_after=$(twice_of "$notes_after")
+  if [ -n "$copied_on" ] && [[ "$copied_on" < "$update_started" ]] && [ "$copied_here" = 0 ] \
+     && [ "$notes_after" = "$notes_before" ] && [ "$twice_after" = "$twice_before" ]; then
+    echo "OK  memory-notes-kept  « $ready », before the update ($update_started): nothing copied again; the same $kept_notes note(s) by id, $twice_after text(s) held twice as before"
+  else echo "KO  memory-notes-kept  « ${ready:-no ready line} » (update at $update_started), $copied_here copy line(s) on this start; $kept_notes note(s) read, $old_notes before; texts held twice $twice_after, $twice_before before"; fi
 fi
 # Where each note lands, read by each member: team → company (everyone); user and mission → person, their author's
 # (a mission is private to whoever asked it); never a lane's note in company.
