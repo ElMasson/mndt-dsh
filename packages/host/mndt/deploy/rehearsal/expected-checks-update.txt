@@ -1,6 +1,7 @@
 # The checks a full rehearse-update.sh run makes (departure « installed »), one
 # name per line: each must print exactly one OK or KO line (the exit trap
-# compares). Change it with the checks.
+# compares). Change it with the checks. « a|b »: exactly one of them, by the
+# departure (memory-notes-copied from a ninth, memory-notes-kept from a tenth).
 admin-no-mission
 admin-no-owner-brief
 agent-turn
@@ -80,7 +81,7 @@ roles-installed
 briefing-after-update
 memory-secrets
 memory-migrated
-memory-notes-copied
+memory-notes-copied|memory-notes-kept
 memory-notes-scopes
 memory-notes-once
 memory-dump-notes
