@@ -286,8 +286,9 @@ compose_for "$old_image"
 # on the ingress network only, behind the signing proxy.
 signed_override
 # Readable by the containers, but never under home/: the workbench refuses a
-# credentials file readable beyond its owner (credentials-local, mode 600).
-find "$root" -path "$data/home" -prune -o -exec chmod a+rX {} + 2>/dev/null
+# credentials file readable beyond its owner (credentials-local, mode 600). Nor the
+# guide's backups (700, the memory's secrets from the tenth): no container reads them.
+find "$root" \( -path "$data/home" -o -path "$root/backup" \) -prune -o -exec chmod a+rX {} + 2>/dev/null
 node "$here/up-run.mjs" "$root/compose.yml" "$root/compose.override.yml" $project || die up "up-run.mjs could not start the containers"
 if health 80; then echo "first start: the API answers"; else
   echo "KO first-start-api  no API after the first start"
@@ -456,8 +457,9 @@ machines_images_present || die machines-images "the computers' images are missin
 compose_for "$new_image"
 signed_override
 # Readable by the containers, but never under home/: the workbench refuses a
-# credentials file readable beyond its owner (credentials-local, mode 600).
-find "$root" -path "$data/home" -prune -o -exec chmod a+rX {} + 2>/dev/null
+# credentials file readable beyond its owner (credentials-local, mode 600). Nor the
+# guide's backups (700, the memory's secrets from the tenth): no container reads them.
+find "$root" \( -path "$data/home" -o -path "$root/backup" \) -prune -o -exec chmod a+rX {} + 2>/dev/null
 node "$here/up-run.mjs" "$root/compose.yml" "$root/compose.override.yml" $project || die up "up-run.mjs could not start the containers"
 # As the guide does: seed-team.sh right after up -d, without waiting here.
 gateway_code=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $project-gateway | grep -c '^MNDT_GATEWAY_CODE=' || true)
@@ -531,8 +533,11 @@ if [ "$departure" = ninth ]; then
 else
   # From the tenth: the same four files, never rewritten (a new password would lock the base out).
   secrets_files_after=$(secrets_print)
-  if [ "$secrets_ok" = 1 ] && [ "$secrets_before" = 4 ] && [ "$secrets_files_after" = "$secrets_files_before" ]; then echo "OK  memory-secrets  the old version's four, kept as they were by create-tenant.sh:$modes"
-  else echo "KO  memory-secrets  before the update $secrets_before « $secrets_files_before », after « $secrets_files_after » (the same four files, 400:999, expected)"; fi
+  # Their backup too: in a folder of 700, each 400 to the base's uid, as the old version left them.
+  backup_kept="$(stat -c '%a' "$root/backup" 2>/dev/null)$(for secret in memory_super memory_owner memory_app memory_backup; do stat -c " %a:%u" "$root/backup/etc/$secret" 2>/dev/null || echo " absent"; done | tr -d '\n')"
+  if [ "$secrets_ok" = 1 ] && [ "$secrets_before" = 4 ] && [ "$secrets_files_after" = "$secrets_files_before" ] \
+     && [ "$backup_kept" = "700 400:999 400:999 400:999 400:999" ]; then echo "OK  memory-secrets  the old version's four, kept as they were by create-tenant.sh:$modes; their backup: $backup_kept"
+  else echo "KO  memory-secrets  before the update $secrets_before « $secrets_files_before », after « $secrets_files_after » (the same four files, 400:999, expected); their backup « $backup_kept » (700 and 400:999 expected)"; fi
 fi
 migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2>/dev/null || echo absent)
 migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
