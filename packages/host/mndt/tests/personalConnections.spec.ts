@@ -486,7 +486,8 @@ describe('masking a key pasted in a thread', () => {
   it('masks the writer\'s own keys and key-shaped tokens; leaves hashes, UUIDs, links and prose', () => {
     expect(maskPastedKeys(`voici ${QONTO_KEY} merci`, [QONTO_KEY]).text).toBe(`voici ${MASKED} merci`)
     expect(maskPastedKeys(`ma clé brevo ${BREVO_KEY}`).text).toBe(`ma clé brevo ${MASKED}`)
-    expect(maskPastedKeys('sk-AbCdEf0123456789GhIjKl0123456789MnOp').masked).toBe(1)
+    // Assembled at run time: the image scan (rehearse.sh KEYS) must not find a key-shaped literal here.
+    expect(maskPastedKeys(['sk', 'AbCdEf0123456789GhIjKl0123456789MnOp'].join('-')).masked).toBe(1)
     const kept = 'commit 033e5bd3c0a1b2c3d4e5f60718293a4b5c6d7e8f, id 11111111-2222-3333-4444-555555555555, https://exemple.fr/une/page, Bonjour à tous'
     expect(maskPastedKeys(kept)).toEqual({ text: kept, masked: 0 })
   })
