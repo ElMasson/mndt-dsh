@@ -11,7 +11,7 @@
 # by the identity header given to the gateway.
 #
 #   rehearse-update.sh <old image> <new image> [rehearsal root]
-# OLD_REF (required) names the commit the instance runs: the rehearsal starts
+# OLD_REF (default 033e5bd3c0, the tenth jump) names the commit the instance runs: the rehearsal starts
 # from an instance installed and working there, with that commit's tenant
 # scripts; an automation briefing runs on it first, so the update must stop
 # serving an old shared brief to the team. OLD_STATE, if given, must be
@@ -34,8 +34,9 @@ deploy=$(cd "$here/.." && pwd)
 repo=$(cd "$deploy/../../../.." && pwd)
 old_state=${OLD_STATE:-installed}
 if [ "$old_state" != installed ]; then echo "KO unknown-old-state  OLD_STATE=$old_state: only « installed » is rehearsed (the 13/11 departure was retired on 23/11)" >&2; exit 2; fi
-if [ -z "${OLD_REF:-}" ]; then echo "refused: OLD_REF is required, the commit the instance runs (9979d2532e before the second jump)" >&2; exit 2; fi
-old_ref=$OLD_REF
+# OLD_REF: the commit the instance runs; by default the tenth jump's (033e5bd3c0), the
+# version installed on the server before the eleventh. A ninth (73ca030185) is still rehearsed.
+old_ref=${OLD_REF:-033e5bd3c045357e8cd904d001a7f494204301a2}
 # The checks a full run makes, by name, each printed once OK or KO (the exit
 # trap compares): change the list with the checks.
 EXPECTED_CHECKS=$here/expected-checks-update.txt
@@ -370,8 +371,10 @@ if [ "$old_seen" -ge 1 ]; then broke=1; echo "OK old-brief-shared  the viewer re
 elif [ "$old_own" -ge 1 ]; then broke=1; echo "OK old-brief-private  already private on the old version: the owner reads $old_own, the viewer none"
 else broke=0; echo "KO old-brief-missing  nobody reads the old brief: no starting point"; exit 1; fi
 
-step "A3. notes written by the old version (team, user, mission; the owner and the admin): the update copies them once"
-# The instance's case: its state.json carries notes, which the tenth jump copies into the base.
+step "A3. notes written by the old version (team, user, mission; the owner and the admin): the update copies them once, or keeps them"
+# Two departures. Up to the ninth, the notes live in state.json and the tenth jump copies them
+# into the base once. From the tenth, they already live in the memory base (its secrets written
+# by create-tenant.sh, its memory-db container): the update keeps them and copies nothing.
 old_note() { # <author> <scope> <text>
   curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $1" -H 'content-type: application/json' \
     -d "$(jq -cn --arg scope "$2" --arg text "$3" '{scope: $scope, kind: "fact", text: $text}')" http://127.0.0.1:18080/mndt-api/memory
@@ -383,11 +386,24 @@ NOTE_ADMIN_USER="Repetition: note personnelle de l'admin"
 NOTE_ADMIN_MISSION="Repetition: note de mission de l'admin"
 planted="$(old_note "$owner" team "$NOTE_TEAM") $(old_note "$owner" user "$NOTE_OWNER_USER") $(old_note "$owner" mission "$NOTE_OWNER_MISSION")"
 planted="$planted $(old_note "$admin" user "$NOTE_ADMIN_USER") $(old_note "$admin" mission "$NOTE_ADMIN_MISSION")"
-old_notes=$(docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); console.log((s.memories ?? []).length)' 2>/dev/null || echo '?')
-# The base's secrets: none before this version's create-tenant.sh.
+# The base's secrets: none before a ninth is updated; a tenth has its four.
 secrets_before=$(find "$root/etc/mndt/datanalysis" -maxdepth 1 -name 'memory_*' 2>/dev/null | wc -l)
-echo "the old version wrote: $planted; state.json holds $old_notes note(s); the base's secrets before the update: $secrets_before"
-[ "$planted" = "201 201 201 201 201" ] && [ "$old_notes" != '?' ] && [ "$old_notes" -ge 5 ] || die old-notes "the old version did not keep the notes ($planted, $old_notes in state.json)"
+# Their files as the old version left them (mode, owner, inode, time, size): never their values.
+secrets_print() { for secret in memory_super memory_owner memory_app memory_backup; do stat -c "$secret=%a:%u:%i:%Y:%s" "$root/etc/mndt/datanalysis/$secret" 2>/dev/null || echo "$secret=absent"; done | tr '\n' ' '; }
+secrets_files_before=$(secrets_print)
+# The old version's notes, by text, as its members read them (GET /memory): the owner's and the admin's, once each.
+repetition_notes() { { for who in "$owner" "$admin"; do curl -s -H "x-forwarded-email: $who" http://127.0.0.1:18080/mndt-api/memory | jq -r '.notes[]?.text // empty' 2>/dev/null; done; } | grep -a '^Repetition: ' | sort -u | grep -c . || true; }
+if [ "$secrets_before" -gt 0 ] || docker inspect $project-memory-db >/dev/null 2>&1; then
+  departure=tenth
+  old_notes=$(repetition_notes)
+  where_notes="the memory base holds $old_notes of them (GET /memory)"
+else
+  departure=ninth
+  old_notes=$(docker exec $project-workbench node -e 'const s = JSON.parse(require("fs").readFileSync("/state/state.json", "utf8")); console.log((s.memories ?? []).length)' 2>/dev/null || echo '?')
+  where_notes="state.json holds $old_notes note(s)"
+fi
+echo "departure: the $departure jump's memory; the old version wrote: $planted; $where_notes; the base's secrets before the update: $secrets_before"
+[ "$planted" = "201 201 201 201 201" ] && [ "$old_notes" != '?' ] && [ "$old_notes" -ge 5 ] || die old-notes "the old version did not keep the notes ($planted; $where_notes)"
 
 # The guide's backups (§13.11 c.), before anything of the new version is written:
 # the rollback rehearsal (reverse-rollback-10.sh) puts them back, as the guide does.
@@ -487,8 +503,15 @@ for secret in memory_super memory_owner memory_app memory_backup; do
   mode=$(stat -c '%a:%u' "$root/etc/mndt/datanalysis/$secret" 2>/dev/null || echo absent)
   modes="$modes $secret=$mode"; [ "$mode" = 400:999 ] || secrets_ok=0
 done
-if [ "$secrets_ok" = 1 ] && [ "$secrets_before" = 0 ]; then echo "OK  memory-secrets  none before the update, after create-tenant.sh:$modes"
-else echo "KO  memory-secrets  before the update $secrets_before, after:$modes (each 400:999 expected)"; fi
+if [ "$departure" = ninth ]; then
+  if [ "$secrets_ok" = 1 ] && [ "$secrets_before" = 0 ]; then echo "OK  memory-secrets  none before the update, after create-tenant.sh:$modes"
+  else echo "KO  memory-secrets  before the update $secrets_before, after:$modes (each 400:999 expected)"; fi
+else
+  # From the tenth: the same four files, never rewritten (a new password would lock the base out).
+  secrets_files_after=$(secrets_print)
+  if [ "$secrets_ok" = 1 ] && [ "$secrets_before" = 4 ] && [ "$secrets_files_after" = "$secrets_files_before" ]; then echo "OK  memory-secrets  the old version's four, kept as they were by create-tenant.sh:$modes"
+  else echo "KO  memory-secrets  before the update $secrets_before « $secrets_files_before », after « $secrets_files_after » (the same four files, 400:999, expected)"; fi
+fi
 migrate_code=$(docker inspect -f '{{.State.ExitCode}}' $project-memory-migrate 2>/dev/null || echo absent)
 migrate_said=$(docker logs $project-memory-migrate 2>&1 | grep -o 'the schema is at version [0-9]*' | tail -1)
 if [ "$migrate_code" = 0 ] && [ -n "$migrate_said" ]; then echo "OK  memory-migrated  memory-migrate exited 0 ($migrate_said)"
@@ -499,14 +522,28 @@ else echo "KO  memory-migrated  memory-migrate exit $migrate_code « ${migrate_s
 # (keep_log) is read too.
 operator_log() { cat "$root/operator-kept.log" 2>/dev/null; docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
 this_start_log() { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG" 2>/dev/null'; }
-copied=""
-for _ in $(seq 1 60); do
-  copied=$(operator_log | grep -o 'the base is ready; [0-9]* note(s) of state.json copied, once[^"]*' | tail -1)
-  [ -n "$copied" ] && break; sleep 2
-done
-copied_n=$(echo "$copied" | grep -o '[0-9]* note(s)' | grep -o '[0-9]*')
-if [ -n "$copied" ] && [ "$copied_n" = "$old_notes" ]; then echo "OK  memory-notes-copied  « $copied »: the $old_notes note(s) of the old state.json"
-else echo "KO  memory-notes-copied  « ${copied:-no copy line} », the old state.json held $old_notes"; fi
+if [ "$departure" = ninth ]; then
+  copied=""
+  for _ in $(seq 1 60); do
+    copied=$(operator_log | grep -o 'the base is ready; [0-9]* note(s) of state.json copied, once[^"]*' | tail -1)
+    [ -n "$copied" ] && break; sleep 2
+  done
+  copied_n=$(echo "$copied" | grep -o '[0-9]* note(s)' | grep -o '[0-9]*')
+  if [ -n "$copied" ] && [ "$copied_n" = "$old_notes" ]; then echo "OK  memory-notes-copied  « $copied »: the $old_notes note(s) of the old state.json"
+  else echo "KO  memory-notes-copied  « ${copied:-no copy line} », the old state.json held $old_notes"; fi
+else
+  # From the tenth: the base says its copy was made before (by the old version), copies nothing
+  # again, and its members read the same notes.
+  ready=""
+  for _ in $(seq 1 60); do
+    ready=$(operator_log | grep -o "the base is ready (state.json's [0-9]* note(s) copied on [^)]*)" | tail -1)
+    [ -n "$ready" ] && break; sleep 2
+  done
+  copied_again=$(operator_log | grep -c 'copied, once') || copied_again=0
+  kept_notes=$(repetition_notes)
+  if [ -n "$ready" ] && [ "$copied_again" = 0 ] && [ "$kept_notes" = "$old_notes" ]; then echo "OK  memory-notes-kept  « $ready »: nothing copied again, the $old_notes note(s) of the old version still read"
+  else echo "KO  memory-notes-kept  « ${ready:-no ready line} », $copied_again copy line(s); $kept_notes note(s) read, $old_notes before"; fi
+fi
 # Where each note lands, read by each member: team → company (everyone); user and mission → person, their author's
 # (a mission is private to whoever asked it); never a lane's note in company.
 memory_of() { curl -s -H "x-forwarded-email: $1" http://127.0.0.1:18080/mndt-api/memory; }
