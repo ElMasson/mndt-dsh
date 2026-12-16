@@ -238,7 +238,10 @@ createServer((req, res) => {
     {
       const first = textOf(messages.find(message => message.role === 'user')?.content ?? '')
       const who = /Tu es @([a-z0-9-]+) \(/.exec(first)?.[1] ?? '-'
-      const where = /du canal #([a-z0-9-]+)/.exec(first)?.[1] ?? '-'
+      // The agent's own line names its channel (« Tu es @x (Nom), un agent du canal #c. », or
+      // vérificateur / synthèse / conseil « dans le canal #c. »): read there only, never from
+      // a rule's prose (the memory rules mention « une note du canal #nom »).
+      const where = /^Tu es @[a-z0-9-]+ \([^\n]*?\), [^\n]*?canal #([a-z0-9-]+)\.$/m.exec(first)?.[1] ?? '-'
       const key = `${who}#${where}`
       const before = previousFirst.get(key)
       let common = 0
