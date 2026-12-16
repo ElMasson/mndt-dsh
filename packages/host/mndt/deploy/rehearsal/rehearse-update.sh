@@ -410,7 +410,16 @@ echo "departure: the $departure jump's memory; the old version wrote: $planted; 
 # The data (state, grants, the cards' descriptor, automations, roles) in a folder of
 # their own, never beside the compose: the rollback copies the compose's folder back whole.
 mkdir -p "$root/backup" && mkdir -m 700 "$root/backup/data"
-cp -a "$app" "$root/backup/compose" && cp -a "$root/etc/mndt/datanalysis" "$root/backup/etc" \
+# From the tenth, the memory's four secrets are 400 to the base's uid (999): on the server
+# root makes the copy; here it is made as root in a container of the base's image, owners
+# and modes kept. A ninth has none: a plain copy.
+backup_etc() {
+  if [ -e "$root/etc/mndt/datanalysis/memory_super" ]; then
+    docker run --rm -v "$root/etc/mndt/datanalysis:/c:ro" -v "$root/backup:/b" --entrypoint cp \
+      "$(docker inspect -f '{{.Config.Image}}' $project-memory-db)" -a /c /b/etc
+  else cp -a "$root/etc/mndt/datanalysis" "$root/backup/etc"; fi
+}
+cp -a "$app" "$root/backup/compose" && backup_etc \
   && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/data/" \
   || die backup "the guide's backups could not be made"
 for f in automations.json roles.json; do if [ -e "$data/$f" ]; then cp -a "$data/$f" "$root/backup/data/"; fi; done
