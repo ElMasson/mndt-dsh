@@ -368,6 +368,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    */
   const memoryRefusal = (error: unknown, route: string): MndtApiResponse => {
     if (error instanceof MemoryRefusal) {
+      // Said by its code alone (the recipe of 11/12): a rule of the base broken, never the note's text.
+      warnInternal(`mndt memory: ${route} refused by the base (${error.code})`)
       if (error.code === 'invalid') return respond(400, { error: 'cette note n’est pas valide', code: 'invalid' })
       if (error.code === 'not-found') return respond(404, { error: 'note introuvable', code: 'not-found' })
       return respond(403, { error: 'cette note sort de vos droits', code: 'not-allowed' })
@@ -399,6 +401,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     const identity = card.decidedBy ?? ''
     const noteId = `mem_${card.id}`.slice(0, 64)
     const reopen = async (code: string, refused: MndtApiResponse) => {
+      warnInternal(`mndt memory: the note of card ${card.id} was not written (${code}); the card is pending again`)
       const approval = await service.reopenApproval(card.id, identity, code).catch(() => undefined)
       return approval === undefined ? { refused } : { approval, refused }
     }
@@ -494,6 +497,19 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     }
   }
   /** @param channelId - a channel. @param identity - the caller. @returns it, when they are a member. */
+  /**
+   * What the reader may write of a channel that has no read of its own (contrat-contexte-get.md):
+   * its context and its coordination, both owners and admins only (rights.write), as their POST
+   * routes decide. Served with each channel so the screen no longer probes them by an empty POST.
+   * The context and the coordination themselves stay readable by every member of the channel:
+   * the context is what its agents are told, the coordination what runs, and both reach each turn.
+   * @param identity - the reader. @returns their gestures; none when the role table cannot be read.
+   */
+  const channelWrites = async (identity: string): Promise<{ readonly context: boolean; readonly coordination: boolean }> => {
+    const table = await grants.grants()
+    const may = table.ok && can(table.grants, identity, 'rights.write').allowed
+    return { context: may, coordination: may }
+  }
   const memberChannel = async (channelId: string, identity: string): Promise<Channel | undefined> => {
     const channel = await service.channel(channelId)
     return channel !== undefined && channel.members.includes(identity) ? channel : undefined
@@ -754,7 +770,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
     // ---- channels
     if (request.method === 'GET' && parts.length === 1) {
-      return respond(200, { channels: await service.channelsOf(identity) })
+      const can = await channelWrites(identity)
+      return respond(200, { channels: (await service.channelsOf(identity)).map(channel => ({ ...channel, can })) })
     }
     if (request.method === 'POST' && parts.length === 1) {
       const denied = await authorise(identity, 'workflows.write')
@@ -779,7 +796,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     const activities = (await service.snapshot()).machineActivity
     const served = (message: Message): ServedMessage => servedMessage(message, identity, activities)
 
-    if (request.method === 'GET' && parts.length === 2) return respond(200, { channel })
+    if (request.method === 'GET' && parts.length === 2) return respond(200, { channel: { ...channel, can: await channelWrites(identity) } })
 
     if (request.method === 'GET' && parts.length === 3 && parts[2] === 'messages') {
       const limit = Number(request.query?.limit ?? 200)
@@ -1672,47 +1689,56 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         // A memory card: decided by whoever the base lets write its note, in their own name (B's canApprove).
         if (card.kind === 'propose_memory' || card.kind === 'propose_memory_scope') {
-          const memory = options.memory
-          if (memory === undefined) return respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' })
-          const available = memoryBase(memory)
-          if ('refused' in available) return available.refused
-          const input = parseBody(request.body)
-          if (input.decision !== 'approved' && input.decision !== 'rejected') return respond(400, { error: 'decision must be approved or rejected' })
-          if (card.state === 'writing') await finishMemoryCard(card)
-          if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
-          const table = await grants.grants()
-          const role = table.ok ? roleOf(table.grants, identity) : undefined
-          const reader = await memoryReaderOf(memory, identity)
-          const right = await memoryCardRight(available.base, reader, role, card).catch((error: unknown) => { throw error })
-          // Rejecting: whoever could approve it, or a decider (rights.write).
-          if (input.decision === 'rejected' && !right.canApprove && !(table.ok && can(table.grants, identity, 'rights.write').allowed)) {
-            return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
-          }
-          if (input.decision === 'approved') {
-            if (request.headers?.['x-mndt-shows-proposal'] !== '1') {
-              return respond(409, { error: 'this card proposes a note: approve it from a screen that shows the whole proposal (x-mndt-shows-proposal)', code: 'shows-proposal-required' })
-            }
-            if (!right.canApprove) {
+          // Every refusal of a memory card's decision is said to the operator (the recipe of 11/12:
+          // a first « Valider » without effect, and nothing in the log): its status, code and card, never a note's text.
+          const memoryAnswer = await (async (): Promise<MndtApiResponse> => {
+            const memory = options.memory
+            if (memory === undefined) return respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' })
+            const available = memoryBase(memory)
+            if ('refused' in available) return available.refused
+            const input = parseBody(request.body)
+            if (input.decision !== 'approved' && input.decision !== 'rejected') return respond(400, { error: 'decision must be approved or rejected' })
+            if (card.state === 'writing') await finishMemoryCard(card)
+            if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+            const table = await grants.grants()
+            const role = table.ok ? roleOf(table.grants, identity) : undefined
+            const reader = await memoryReaderOf(memory, identity)
+            const right = await memoryCardRight(available.base, reader, role, card).catch((error: unknown) => { throw error })
+            // Rejecting: whoever could approve it, or a decider (rights.write).
+            if (input.decision === 'rejected' && !right.canApprove && !(table.ok && can(table.grants, identity, 'rights.write').allowed)) {
               return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
             }
+            if (input.decision === 'approved') {
+              if (request.headers?.['x-mndt-shows-proposal'] !== '1') {
+                return respond(409, { error: 'this card proposes a note: approve it from a screen that shows the whole proposal (x-mndt-shows-proposal)', code: 'shows-proposal-required' })
+              }
+              if (!right.canApprove) {
+                return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
+              }
+            }
+            const readable = (state: WorkbenchState, approval: Approval): boolean =>
+              canReadApproval(readerIn(state, table, identity), approval)
+            // The card's transition first, inside the state's own write (a card no longer pending is refused):
+            // two approvals at once make one decision, then one note (C on #195). Approved, it is first
+            // `writing`: decided, its note to write; replayed until it is written or the card pending again.
+            let decided: Approval
+            try {
+              const decision = input.decision === 'approved' ? 'writing' : 'rejected'
+              decided = await service.decideApproval(id, identity, decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
+            } catch (error) {
+              if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
+              if (isRefusal(error) && /already/.test((error as Error).message)) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+              throw error
+            }
+            if (input.decision === 'rejected') return respond(200, { approval: decided })
+            const ended = await finishMemoryCard(decided)
+            return ended.refused ?? respond(200, { approval: ended.approval })
+          })()
+          if (memoryAnswer.status === 403 || memoryAnswer.status === 409 || memoryAnswer.status === 503) {
+            const code = (memoryAnswer.body as { code?: unknown } | undefined)?.code
+            warnInternal(`mndt memory: a memory card's decision refused ${memoryAnswer.status} (${typeof code === 'string' ? code : 'no code'}; card ${card.id})`)
           }
-          const readable = (state: WorkbenchState, approval: Approval): boolean =>
-            canReadApproval(readerIn(state, table, identity), approval)
-          // The card's transition first, inside the state's own write (a card no longer pending is refused):
-          // two approvals at once make one decision, then one note (C on #195). Approved, it is first
-          // `writing`: decided, its note to write; replayed until it is written or the card pending again.
-          let decided: Approval
-          try {
-            const decision = input.decision === 'approved' ? 'writing' : 'rejected'
-            decided = await service.decideApproval(id, identity, decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
-          } catch (error) {
-            if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
-            if (isRefusal(error) && /already/.test((error as Error).message)) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
-            throw error
-          }
-          if (input.decision === 'rejected') return respond(200, { approval: decided })
-          const ended = await finishMemoryCard(decided)
-          return ended.refused ?? respond(200, { approval: ended.approval })
+          return memoryAnswer
         }
         const denied = await authorise(identity, 'rights.write')
         if (denied !== undefined) return denied
@@ -2048,6 +2074,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (path === '/machines/members') {
           const denied = await authorise(identity, 'rights.write')
           if (denied !== undefined) return denied
+        }
+        // Starting a computer spends one of the space's four places: a person of the space,
+        // with a role in grants.json (rights.read, every role holds it), never an identity alone.
+        if (path === '/me/machine/start' && request.method === 'POST') {
+          const denied = await authorise(identity, 'rights.read')
+          if (denied !== undefined) return denied.status === 403 ? respond(403, { ...(denied.body as Record<string, unknown>), code: 'not-allowed' }) : denied
         }
         const base = machines.baseUrl.replace(/\/$/, '')
         const verb = path === '/me/machine/start' ? 'start' : path === '/me/machine/stop' ? 'stop' : undefined

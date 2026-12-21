@@ -120,6 +120,24 @@ describe('collaboration page', () => {
     expect(screen.getByText(/un autre humain/i)).toBeTruthy()
   })
 
+  it('says a refused decision of the old feed, never a silent no-op (the recipe of 11/12)', async () => {
+    const decide = vi.fn(async () => ({ ok: false, error: 'refus du coeur pour cette carte' }))
+    render(<CollabPage api={fakeFace({ decide: decide as never })} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approuver' }))
+    await waitFor(() => { expect(decide).toHaveBeenCalledWith('apr_1', 'approved', undefined) }, { timeout: 10_000 })
+    expect(await screen.findByText('refus du coeur pour cette carte', undefined, { timeout: 10_000 })).toBeTruthy()
+  }, 30_000)
+
+  it('a decision granted on the old feed says nothing and reads the page again', async () => {
+    const decide = vi.fn(async () => ({ ok: true, value: {} }))
+    const states = vi.fn(async () => state() as never)
+    render(<CollabPage api={fakeFace({ decide: decide as never, state: states })} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approuver' }))
+    await waitFor(() => { expect(decide).toHaveBeenCalledTimes(1) })
+    await waitFor(() => { expect(states.mock.calls.length).toBeGreaterThanOrEqual(2) }, { timeout: 10_000 })
+    expect(document.querySelector('.mndt-error-banner')).toBeNull()
+  }, 30_000)
+
   it('adds the Host search results to the command palette', async () => {
     const search = vi.fn(async () => ({
       hits: [

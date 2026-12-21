@@ -1,0 +1,149 @@
+/**
+ * The safety tickets after the eleventh (tickets-apres-saut.md): a computer starts for a
+ * person of the space only; each channel says what its reader may write of it (no probe by
+ * an empty POST); the memory's refusals and a memory card's refused decisions are said to
+ * the operator, by code, never with a note's text.
+ */
+import { describe, expect, it } from 'vitest'
+import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
+import type { Channel } from '../src/core/index.ts'
+import { createMndtApi } from '../src/api.ts'
+import type { MissionRunner } from '../src/api.ts'
+import { MemoryRefusal } from '../src/memory/base.ts'
+
+const owner = 'duke@datanalysis.re'
+const admin = 'jadmin@datanalysis.re'
+const operator = 'operateur@datanalysis.re'
+const viewer = 'smarion@datanalysis.re'
+const stranger = 'inconnu@datanalysis.re'
+const noMissions: MissionRunner = { run: async () => ({ title: 't', markdown: 'm', sources: [] }) }
+const people = { owner, admin, operator, viewer, stranger }
+
+/** @param extra - more options of the API. @returns the API over five people (the stranger without a role), and the warnings said. */
+function bench(extra: Record<string, unknown> = {}, readable = true) {
+  const warned: string[] = []
+  const service = new WorkbenchService({ store: new MemoryStore() })
+  const api = createMndtApi({
+    service,
+    runner: noMissions,
+    identity: { tokens: Object.fromEntries(Object.entries(people).map(([token, user]) => [token, { user }])) },
+    grants: {
+      grants: async () => readable
+        ? { ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: operator, role: 'operator' }, { subject: viewer, role: 'viewer' }] }
+        : { ok: false, reason: 'grants.json unreadable' },
+    },
+    warn: (line: string) => { warned.push(line) },
+    ...extra,
+  } as never)
+  const call = async (method: string, path: string, who: string, body?: unknown, headers?: Record<string, string>) => {
+    const answer = await api({
+      method, path, authorization: `Bearer ${who}`,
+      ...(headers === undefined ? {} : { headers }),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    return { status: answer.status, body: answer.body as Record<string, unknown> }
+  }
+  return { call, warned, service }
+}
+
+describe('POST /me/machine/start: a person of the space, with a role', () => {
+  // A sidecar nowhere: a call that gets past the right ends unreachable (502), never 403.
+  const machines = { machines: { baseUrl: 'http://127.0.0.1:9', token: 'tok', timeoutMs: 300 } }
+
+  it('refuses an identity without a role in grants.json: 403 not-allowed, the sidecar never asked', async () => {
+    const { call } = bench(machines)
+    const refused = await call('POST', '/me/machine/start', 'stranger', {})
+    expect(refused.status).toBe(403)
+    expect(refused.body.code).toBe('not-allowed')
+  })
+
+  it('lets every role through, the viewer included (their own computer)', async () => {
+    const { call } = bench(machines)
+    for (const who of ['viewer', 'operator', 'owner']) expect((await call('POST', '/me/machine/start', who, {})).status).toBe(502)
+  })
+
+  it('an unreadable role table is said as such, never a 403 nor a start', async () => {
+    const { call } = bench(machines, false)
+    const answer = await call('POST', '/me/machine/start', 'viewer', {})
+    expect(answer.status).not.toBe(403)
+    expect(answer.status).not.toBe(502)
+    expect(answer.status).toBeGreaterThanOrEqual(500)
+  })
+})
+
+describe('GET /channels serves what the reader may write of each channel (contrat-contexte-get.md)', () => {
+  it('owners and admins may write the context and the coordination; an operator and a viewer read them, without gestures', async () => {
+    const { call } = bench()
+    const made = await call('POST', '/channels', 'owner', { name: 'compta', members: [admin, operator, viewer] })
+    const id = (made.body.channel as Channel).id
+    expect((await call('POST', `/channels/${id}/context`, 'owner', { text: 'Client : Orange.', version: 0 })).status).toBe(200)
+    for (const [who, may] of [['owner', true], ['admin', true], ['operator', false], ['viewer', false]] as const) {
+      const listed = await call('GET', '/channels', who)
+      const row = (listed.body.channels as (Channel & { can?: unknown })[]).find(channel => channel.id === id)
+      expect(row?.can).toEqual({ context: may, coordination: may })
+      expect(row?.context?.text).toBe('Client : Orange.')
+      const one = await call('GET', `/channels/${id}`, who)
+      expect((one.body.channel as { can?: unknown }).can).toEqual({ context: may, coordination: may })
+    }
+    // Each one's own lane too: the same gestures, by role.
+    const lanes = (await call('GET', '/channels', 'viewer')).body.channels as (Channel & { can?: unknown })[]
+    expect(lanes.every(channel => JSON.stringify(channel.can) === JSON.stringify({ context: false, coordination: false }))).toBe(true)
+  })
+
+  it('an unreadable role table offers no gesture, and the channels are still served', async () => {
+    const { call, service } = bench({}, false)
+    await service.laneOf(owner)
+    const listed = await call('GET', '/channels', 'owner')
+    expect(listed.status).toBe(200)
+    expect((listed.body.channels as { can?: unknown }[])[0]?.can).toEqual({ context: false, coordination: false })
+  })
+})
+
+describe('the memory\'s refusals, said to the operator by code', () => {
+  /** @param write - what the base's write does. @returns a memory that is ready, its base's write replaced. */
+  const memoryWith = (write: () => Promise<never>) => ({
+    company: 'datanalysis',
+    ready: () => ({ write }),
+    status: () => ({ ok: true }),
+    scopeOf: (_asked: string, who: string) => ({ scope: { kind: 'person', id: who } }),
+    readerFor: () => ({}),
+  })
+
+  it('a MemoryRefusal on POST /memory: 403 served, one line with its code, never the note\'s text', async () => {
+    const { call, warned } = bench({ memory: memoryWith(() => Promise.reject(new MemoryRefusal('not-allowed', 'secret words'))) })
+    const answer = await call('POST', '/memory', 'owner', { kind: 'fact', text: 'Le salaire de Paul est confidentiel', scope: 'person' })
+    expect(answer.status).toBe(403)
+    expect(warned).toContain('mndt memory: POST /memory refused by the base (not-allowed)')
+    expect(warned.join('\n')).not.toMatch(/salaire|secret words/)
+  })
+
+  it('a memory card\'s decision refused 503 (no memory, memory not ready) and 409 (decided): each said once, by status and code', async () => {
+    const noMemory = bench()
+    const card = await noMemory.service.requestApproval({
+      kind: 'propose_memory', title: 'Mémoire : une note', payload: {}, requestedBy: owner,
+      memoryProposal: { kind: 'fact', text: 'Le salaire de Paul est confidentiel', scope: { kind: 'company', id: 'datanalysis' } },
+    } as never)
+    const none = await noMemory.call('POST', `/approvals/${card.id}/decide`, 'owner', { decision: 'approved' })
+    expect(none.status).toBe(503)
+    expect(noMemory.warned).toContain(`mndt memory: a memory card's decision refused 503 (no-memory; card ${card.id})`)
+
+    const starting = bench({ memory: { company: 'datanalysis', ready: () => undefined, status: () => ({ ok: false, reason: 'la mémoire démarre' }) } })
+    const late = await starting.service.requestApproval({
+      kind: 'propose_memory', title: 'Mémoire : une note', payload: {}, requestedBy: owner,
+      memoryProposal: { kind: 'fact', text: 'Le salaire de Paul est confidentiel', scope: { kind: 'company', id: 'datanalysis' } },
+    } as never)
+    expect((await starting.call('POST', `/approvals/${late.id}/decide`, 'owner', { decision: 'approved' })).status).toBe(503)
+    expect(starting.warned).toContain(`mndt memory: a memory card's decision refused 503 (memory-unavailable; card ${late.id})`)
+
+    const ready = bench({ memory: memoryWith(() => Promise.reject(new Error('never written'))) })
+    const done = await ready.service.requestApproval({
+      kind: 'propose_memory', title: 'Mémoire : une note', payload: {}, requestedBy: owner,
+      memoryProposal: { kind: 'fact', text: 'Le salaire de Paul est confidentiel', scope: { kind: 'company', id: 'datanalysis' } },
+    } as never)
+    await ready.service.decideApproval(done.id, owner, 'rejected', 'non')
+    const decided = await ready.call('POST', `/approvals/${done.id}/decide`, 'owner', { decision: 'approved' })
+    expect(decided).toMatchObject({ status: 409, body: { code: 'decided' } })
+    expect(ready.warned).toContain(`mndt memory: a memory card's decision refused 409 (decided; card ${done.id})`)
+    for (const said of [noMemory.warned, starting.warned, ready.warned]) expect(said.join('\n')).not.toMatch(/salaire/)
+  })
+})
