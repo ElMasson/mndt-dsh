@@ -791,3 +791,14 @@ Puis, sur l'instance, avec les deux valeurs retenues dans `model.env` :
 
 `--print` montre le bloc sans l'écrire. On l'écrit (sans `--print`) une fois le
 résultat validé.
+
+## Coffre des connexions personnelles (douzième)
+
+« Mes connecteurs » ne s'allume que si l'instance a le lecteur du coffre :
+
+1. Dans la console Scaleway, projet `mndt-coffre` : le secret `mndt-datanalysis-vault-key` (32 octets, ou leur base64), et une application IAM qui ne peut que lire ses versions. Sa clé secrète n'est affichée qu'une fois.
+2. Sur l'instance, en root : `/etc/mndt/datanalysis/vault-reader.env`, mode 600, avec trois lignes `SCW_SECRET_KEY=…`, `MNDT_VAULT_SECRET_ID=…`, `MNDT_VAULT_REGION=fr-par`. `create-tenant.sh` refuse un fichier lisible par d'autres.
+3. Relancer `create-tenant.sh` avec les mêmes arguments : le fichier est monté en lecture seule dans le seul workbench (`/run/secrets/mndt-vault-reader`, hors de `/state` et de `/etc`), avec `MNDT_VAULT_READER_FILE`. `MNDT_PERSONAL_CONNECTIONS` vaut `0` : un tour garde le compte de l'espace tant que les lanceurs ne prennent pas la clé de leur acteur (`--enforce-personal-connections` le passe à `1`).
+4. Le journal du workbench dit `vault key loaded (version N)`. Sans le fichier, il dit `the personal connections are off`, et rien ne change par rapport à la onzième.
+
+Si Secret Manager ne répond pas, les connexions restent enregistrées mais inutilisables, et un message d'un membre qui en a une est refusé (503, `vault-unavailable`) : rien n'est gardé en clair. La lecture est retentée toutes les 5 minutes.

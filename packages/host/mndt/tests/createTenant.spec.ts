@@ -65,6 +65,55 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     expect(existsSync(join(live, 'prices.json'))).toBe(false)
   })
 
+  it('mounts the vault\'s reader in the workbench alone, only when its file exists; without it, nothing of the vault is rendered', () => {
+    const root = rootWithEntra()
+    const args = ['datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re']
+    const composeFile = join(root, 'opt/mndt/datanalysis/docker-compose.yml')
+    type Service = { environment?: Record<string, string>; volumes?: string[] }
+    const services = (): Record<string, Service> => (load(readFileSync(composeFile, 'utf8')) as { services: Record<string, Service> }).services
+    const run = (...more: string[]) => spawnSync('bash', [script, ...args, ...more, '--no-docker'], { env: { ...process.env, MNDT_ROOT: root }, encoding: 'utf8' })
+    // Without the file: as before, no line of the vault, not even a comment, and said.
+    const off = run()
+    expect(off.status).toBe(0)
+    expect(off.stdout).toContain('personal connections off')
+    const bare = readFileSync(composeFile, 'utf8')
+    expect(bare).not.toMatch(/VAULT|vault-reader|PERSONAL_CONNECTIONS/)
+    expect(services().workbench?.environment).not.toHaveProperty('MNDT_VAULT_READER_FILE')
+    // --enforce-personal-connections needs the file: refused before anything is written.
+    const lonely = run('--enforce-personal-connections')
+    expect([lonely.status, lonely.stderr]).toEqual([1, expect.stringContaining('needs /etc/mndt/datanalysis/vault-reader.env')])
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // A reader others may read is refused, nothing written.
+    const reader = join(root, 'etc/mndt/datanalysis/vault-reader.env')
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o644 })
+    chmodSync(reader, 0o644)
+    const exposed = run()
+    expect([exposed.status, exposed.stderr]).toEqual([1, expect.stringContaining('readable beyond its owner')])
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // Mode 600: mounted read-only in the workbench alone, outside /state and /etc, with its variables.
+    chmodSync(reader, 0o600)
+    const on = run()
+    expect(on.status).toBe(0)
+    expect(on.stdout).toContain('personal connections on')
+    const rendered = services()
+    expect(rendered.workbench?.environment).toMatchObject({ MNDT_VAULT_READER_FILE: '/run/secrets/mndt-vault-reader', MNDT_PERSONAL_CONNECTIONS: '0' })
+    expect(rendered.workbench?.volumes).toContain('/etc/mndt/datanalysis/vault-reader.env:/run/secrets/mndt-vault-reader:ro')
+    for (const [name, service] of Object.entries(rendered)) {
+      if (name === 'workbench') continue
+      expect((service.volumes ?? []).filter(volume => volume.includes('vault-reader'))).toEqual([])
+    }
+    expect(readFileSync(composeFile, 'utf8')).not.toContain('#__VAULT__')
+    // The file's content is never copied anywhere the script writes.
+    expect(readFileSync(composeFile, 'utf8')).not.toContain('SCW_SECRET_KEY')
+    // Enforced on request only.
+    expect(run('--enforce-personal-connections').status).toBe(0)
+    expect(services().workbench?.environment?.MNDT_PERSONAL_CONNECTIONS).toBe('1')
+    // The file removed: back to the eleventh's compose, byte for byte.
+    rmSync(reader)
+    expect(run().status).toBe(0)
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+  })
+
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {
     const root = rootWithEntra()
     create(root, 'datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re')

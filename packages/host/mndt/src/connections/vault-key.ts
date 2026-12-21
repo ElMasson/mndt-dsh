@@ -9,7 +9,9 @@
  *
  * The reader's settings come from a file outside /state (MNDT_VAULT_READER_FILE, mode
  * 600, read-only in the workbench), never from the environment, which every child
- * process inherits: SCW_SECRET_KEY, MNDT_VAULT_SECRET_ID and MNDT_VAULT_REGION.
+ * process inherits: SCW_SECRET_KEY, MNDT_VAULT_SECRET_ID and MNDT_VAULT_REGION, and
+ * MNDT_VAULT_API (the API's origin, https://api.scaleway.com unless the file names
+ * another: a rehearsal's stand-in, never the environment).
  */
 import { readFile, stat } from 'node:fs/promises'
 import type { VaultKey } from './vault.ts'
@@ -23,7 +25,12 @@ export interface VaultReader {
   readonly token: string
   readonly secretId: string
   readonly region: string
+  /** The API's origin, without a trailing slash: https://api.scaleway.com unless the file names another. */
+  readonly api: string
 }
+
+/** Secret Manager's origin. */
+export const SCALEWAY_API = 'https://api.scaleway.com'
 
 /** How long between two reads of the keys (missing, or in steady state to follow a rotation). */
 export const VAULT_KEY_RETRY_MS = 5 * 60_000
@@ -35,6 +42,8 @@ const VERSION_PAGES = 10
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** A Scaleway region (fr-par, nl-ams, pl-waw). */
 const REGION = /^[a-z]{2}-[a-z]{3}$/
+/** An origin: a scheme, a host and maybe a port; no path, no credential, no query. */
+const ORIGIN = /^https?:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/
 
 /**
  * @param text - the reader file's text (KEY=value lines).
@@ -50,8 +59,9 @@ export function readerOf(text: string): VaultReader | undefined {
   const token = values.get('SCW_SECRET_KEY') ?? ''
   const secretId = values.get('MNDT_VAULT_SECRET_ID') ?? ''
   const region = values.get('MNDT_VAULT_REGION') ?? 'fr-par'
-  if (!UUID.test(token) || !UUID.test(secretId) || !REGION.test(region)) return undefined
-  return { token, secretId, region }
+  const api = (values.get('MNDT_VAULT_API') ?? SCALEWAY_API).replace(/\/$/, '')
+  if (!UUID.test(token) || !UUID.test(secretId) || !REGION.test(region) || !ORIGIN.test(api)) return undefined
+  return { token, secretId, region, api }
 }
 
 /**
@@ -239,7 +249,7 @@ export class VaultKeySource {
 
   /** @returns the JSON answer of the secret's versions route (`/versions<suffix>`), or why not. */
   async #get(reader: VaultReader, suffix: string): Promise<{ readonly body: unknown } | { readonly cause: VaultKeyCause }> {
-    const url = `https://api.scaleway.com/secret-manager/v1beta1/regions/${reader.region}/secrets/${reader.secretId}/versions${suffix}`
+    const url = `${reader.api}/secret-manager/v1beta1/regions/${reader.region}/secrets/${reader.secretId}/versions${suffix}`
     let response: Response
     try {
       response = await this.#fetch(url, { headers: { 'x-auth-token': reader.token }, signal: AbortSignal.timeout(15_000) })

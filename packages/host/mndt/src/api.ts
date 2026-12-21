@@ -49,7 +49,7 @@ import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
-import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
+import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, TooManyConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
 
 /** One request as the handler sees it. */
@@ -808,12 +808,24 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         try {
           known = await keysOf(options.connections.vault, identity)
         } catch (error) {
-          const cause = error instanceof VaultUnavailable ? 'vault key or its version not read' : error instanceof VaultDamaged ? 'a damaged connection file' : 'vault unreadable'
+          const cause = error instanceof VaultUnavailable ? 'vault key or its version not read'
+            : error instanceof VaultDamaged ? 'a damaged connection file'
+              : error instanceof TooManyConnections ? `${error.held} connection files, more than the masking reads`
+                : 'vault unreadable'
           warnInternal(`mndt: a message refused before it was kept: its writer's keys cannot be opened (${cause})`)
           return connectionRefusal('vault-unavailable')
         }
       }
-      const text = maskPastedKeys(written, known).text
+      // The masking itself fails closed too: whatever it throws (its cap on known keys, an
+      // unforeseen error), the message is refused (503), never kept in clear, and neither
+      // its text nor the error's (which might quote it) is served or logged; its name alone is.
+      let text: string
+      try {
+        text = maskPastedKeys(written, known).text
+      } catch (error) {
+        warnInternal(`mndt: a message refused before it was kept: its masking failed (${error instanceof Error ? error.name : 'unknown'})`)
+        return connectionRefusal('vault-unavailable')
+      }
       const replyTo = typeof input.replyTo === 'string' ? input.replyTo : undefined
       const message = await service.postMessage(channel.id, identity, text, replyTo)
       // A reply to an agent's escalated question, by a member who may write,

@@ -128,6 +128,16 @@ services:
       # The machine service: the members' computers (« Mon ordinateur »).
       MNDT_MACHINES_URL: http://machines-api:8796
       MACHINES_TOKEN_FILE: /run/secrets/mndt-machines
+      # The members' personal connections (« Mes connecteurs »), rendered only when #__VAULT__
+      # __CONF__/vault-reader.env exists (create-tenant.sh): the reader of the vault's #__VAULT__
+      # key in Secret Manager, read-only, outside /state and /etc (an agent's commands #__VAULT__
+      # read /etc), in this container alone. Without the file, these lines are not #__VAULT__
+      # rendered and the personal connections are off. #__VAULT__
+      MNDT_VAULT_READER_FILE: /run/secrets/mndt-vault-reader #__VAULT__
+      # A turn leaves out a catalog connector its actor has not connected (contract §5): #__VAULT__
+      # "1" only with --enforce-personal-connections, once each connector's launcher #__VAULT__
+      # takes its actor's key; until then a turn keeps the space's own account. #__VAULT__
+      MNDT_PERSONAL_CONNECTIONS: "__PERSONAL_CONNECTIONS__" #__VAULT__
       PUBLIC_URL: https://__DOMAIN__/
       TRUSTED_HOST: __DOMAIN__
     command: ["sh", "/opt/mndt-tools/workbench-entrypoint.sh"]
@@ -141,6 +151,8 @@ services:
       - __CONF__/machines_token:/run/secrets/mndt-machines:ro
       # The memory base's application password, outside /state: the API reads it, no connector does (Landlock).
       - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
+      # The vault's reader (mode 600, root), when it exists: this container alone. #__VAULT__
+      - __CONF__/vault-reader.env:/run/secrets/mndt-vault-reader:ro #__VAULT__
       - launch:/run/mndt-launch
     networks:
       # The shell binds its address on this network (WEB_HOST_ALIAS, resolved by

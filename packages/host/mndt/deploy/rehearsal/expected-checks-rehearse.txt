@@ -107,3 +107,12 @@ viewer-no-shell
 viewer-team
 workbench-alive
 plugin-loaded
+vault-off
+vault-mounted
+vault-loaded
+vault-connect
+vault-masked
+vault-down-503
+vault-back
+vault-connectors
+vault-no-key-logs

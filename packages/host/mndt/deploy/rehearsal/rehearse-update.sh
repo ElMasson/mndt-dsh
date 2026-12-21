@@ -506,6 +506,21 @@ for _ in $(seq 1 30); do
   grep -aq 'host-mndt: loaded\|host-mndt: failed\|failed to import' "$loaded_log" && break; sleep 2
 done
 plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}" "$loaded_start"; rm -f "$loaded_log"
+# The personal connections, new with the twelfth: an instance updated without the vault's
+# reader (/etc/mndt/<slug>/vault-reader.env, put by hand) keeps them off, as before it: no
+# line of the vault in its compose, the workbench says so once, every row unusable.
+vault_lines=$(grep -c 'vault-reader\|MNDT_VAULT_READER_FILE\|MNDT_PERSONAL_CONNECTIONS' "$app/docker-compose.yml") || vault_lines=0
+vault_said=0
+for _ in $(seq 1 30); do
+  vault_said=$( { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; docker logs $project-workbench 2>&1; } | grep -ac 'no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off') || vault_said=0
+  [ "$vault_said" -ge 1 ] && break; sleep 2
+done
+vault_rows=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/me/connections | jq -r '[.connections[]?.usable] | unique | join(",")' 2>/dev/null)
+if [ "$vault_lines" = 0 ] && [ "$vault_said" -ge 1 ] && [ "$vault_rows" = false ]; then
+  echo "OK  vault-off-kept  updated without a reader's file: nothing of the vault in the compose, « the personal connections are off » said, every row usable: false"
+else
+  echo "KO  vault-off-kept  compose lines $vault_lines, said $vault_said, rows usable « $vault_rows »"
+fi
 
 # The space's models by role, on an instance that had none: create-tenant.sh wrote
 # the default policy (or kept the operator's, byte for byte), the workbench is

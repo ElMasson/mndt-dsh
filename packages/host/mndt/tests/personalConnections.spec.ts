@@ -15,7 +15,8 @@ import { createMndtApi } from '../src/api.ts'
 import type { TurnScheduler } from '../src/turns.ts'
 import {
   CONNECTIONS, ConnectionBusy, ConnectionVault, keyOf, keyShape, keysOf, maskPastedKeys, MASKED, MAX_KNOWN_KEYS, MAX_KEY_LENGTH,
-  MAX_MASKED_LENGTH, MessageTooLong, missingConnections, myConnections, readerOf, teamConnections, VaultDamaged, VaultKeySource,
+  MAX_MASKED_LENGTH, MessageTooLong, missingConnections, myConnections, readerOf, teamConnections, TooManyConnections, VaultDamaged,
+  VaultKeySource,
   VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
@@ -41,13 +42,18 @@ describe('the vault', () => {
     vault = new ConnectionVault(dir, () => keys)
   })
 
-  it('keysOf gives one key per catalog connector at most: a file of a connector out of the catalog is not a key', async () => {
+  it('keysOf reads every file the member holds, a connector out of the catalog included, up to MAX_KNOWN_KEYS', async () => {
     for (const entry of CONNECTIONS) await vault.put(lea, entry.connector, `${QONTO_KEY}${entry.connector}`)
     for (const extra of ['extra1', 'extra2', 'extra3']) await vault.put(lea, extra, `${BREVO_KEY}${extra}`)
     const known = await keysOf(vault, lea)
-    expect(known).toHaveLength(CONNECTIONS.length)
-    expect(known.length).toBeLessThanOrEqual(MAX_KNOWN_KEYS)
-    expect(known.some(key => key.includes('extra'))).toBe(false)
+    expect(known).toHaveLength(CONNECTIONS.length + 3)
+    expect(known.filter(key => key.includes('extra'))).toHaveLength(3)
+    // Up to the cap, every file is read; one more and the writer is refused whole, never masked for a part.
+    for (let index = CONNECTIONS.length + 3; index < MAX_KNOWN_KEYS; index += 1) await vault.put(lea, `more${index}`, `${BREVO_KEY}more${index}`)
+    expect(await keysOf(vault, lea)).toHaveLength(MAX_KNOWN_KEYS)
+    await vault.put(lea, 'onetoomany', `${BREVO_KEY}onetoomany`)
+    await expect(keysOf(vault, lea)).rejects.toBeInstanceOf(TooManyConnections)
+    expect(() => maskPastedKeys('x', Array.from({ length: MAX_KNOWN_KEYS + 1 }, (_, index) => `${BREVO_KEY}${index}`))).toThrow()
   })
 
   it('keeps a secret sealed, one file of mode 600 per member and connector, and gives it back to its member alone', async () => {
@@ -200,7 +206,12 @@ describe('the vault key from Secret Manager', () => {
     async () => new Response(JSON.stringify(body), { status })
 
   it('reads its settings from a file, never a malformed one', () => {
-    expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID="${ID}"\n`)).toEqual({ token: TOKEN, secretId: ID, region: 'fr-par' })
+    expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID="${ID}"\n`)).toEqual({ token: TOKEN, secretId: ID, region: 'fr-par', api: 'https://api.scaleway.com' })
+    // The API's origin from the file alone (a rehearsal's stand-in): an origin, never a path, a credential or a query.
+    expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=http://fakesm:8000/\n`)?.api).toBe('http://fakesm:8000')
+    for (const api of ['ftp://x', 'http://user:pw@x', 'https://x/path', 'https://x?q=1', 'x:80']) {
+      expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=${api}\n`)).toBeUndefined()
+    }
     expect(readerOf(`SCW_SECRET_KEY=nope\nMNDT_VAULT_SECRET_ID=${ID}\n`)).toBeUndefined()
     expect(keyOf(randomBytes(32))?.length).toBe(32)
     expect(keyOf(Buffer.from(randomBytes(32).toString('base64')))?.length).toBe(32)
@@ -602,8 +613,8 @@ describe('masking a key pasted in a thread', () => {
     expect(maskPastedKeys(`le doc (${link}) à relire`).masked).toBe(0)
   })
 
-  it('a writer\'s known keys are one per catalog connector at most: more are refused by the masking', () => {
-    expect(MAX_KNOWN_KEYS).toBe(CONNECTIONS.length)
+  it('a writer\'s known keys are MAX_KNOWN_KEYS at most (one per file held, the catalog\'s or not): more are refused by the masking', () => {
+    expect(MAX_KNOWN_KEYS).toBeGreaterThanOrEqual(CONNECTIONS.length)
     const many = Array.from({ length: MAX_KNOWN_KEYS + 1 }, (_, index) => `Ab3dEf6hIj9kLm2nOp5q${index}`)
     expect(() => maskPastedKeys('bonjour', many.slice(0, MAX_KNOWN_KEYS))).not.toThrow()
     expect(() => maskPastedKeys('bonjour', many)).toThrow(/at most/)
