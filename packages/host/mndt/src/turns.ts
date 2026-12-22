@@ -1351,8 +1351,10 @@ export class TurnScheduler {
                 this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} is over ${MAX_VERDICT_CHARS} chars: not asked again, the draft published unverified`)
               } else {
                 // Its first answer given back to be rewritten, with the rule that any reserve is a false.
-                // saidNegative is a net, not a proof: a first answer that wrote « false » or a remark
-                // cannot come back as ok; a reserve said in prose only is the verifier's to carry over.
+                // saidNegative is the net: a first answer with « false » or any `issues` but [] or null
+                // never comes back as ok. A reserve said in prose only is the verifier's to carry over:
+                // chosen on purpose (coordination, 22/12), so that a sound answer badly shaped is not
+                // « verdict illisible » again, the recette's very fault.
                 const negative = saidNegative(checked.output.text)
                 const again = await call(verifier, 'v2', verdictRetryPrompt(checking, checked.output.text, randomUUID().slice(0, 8)), 'none')
                   .catch((error: unknown) => {
