@@ -1035,7 +1035,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             email => roleOf(table.grants, email.trim().toLowerCase()) !== undefined)
           return respond(opened.created ? 201 : 200, { channel: opened.channel })
         } catch (error) {
-          if (error instanceof DirectRefusal) return respond(error.code === 'not-allowed' ? 403 : 400, { error: error.message, code: error.code })
+          if (error instanceof DirectRefusal) return respond(error.code === 'not-allowed' ? 403 : 400, { error: `direct refused: ${error.code}`, code: error.code })
           throw error
         }
       }
