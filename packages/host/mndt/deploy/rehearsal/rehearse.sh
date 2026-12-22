@@ -131,6 +131,7 @@ page_ready() {
 # port, so the proxy also joins an "outside" network that does); the gateway
 # listens only there and publishes nothing.
 signed_override() {
+  vault_tls_make || die vault-tls "the vault stand-in's certificate could not be made (openssl)"
   cat > "$root/compose.override.yml" <<YML
 networks:
   outside: {}
@@ -138,6 +139,12 @@ services:
   workbench:
     # Nothing leaves this machine: the managed endpoint answers nowhere.
     extra_hosts: ["api.scaleway.ai:127.0.0.1"]
+    # The vault's stand-in (vault-rehearsal.sh), named for a rehearsal only: never in a tenant's compose.
+    environment:
+      MNDT_REHEARSAL: "1"
+      MNDT_VAULT_REHEARSAL_API: https://fakesm:8443
+      NODE_EXTRA_CA_CERTS: /opt/vault-tls/cert.pem
+    volumes: ["$vault_tls/cert.pem:/opt/vault-tls/cert.pem:ro"]
   fakellm:
     image: node:22-bookworm-slim
     command: ["node", "/opt/fake/fake-llm.mjs"]

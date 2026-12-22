@@ -802,3 +802,16 @@ résultat validé.
 4. Le journal du workbench dit `vault key loaded (version N)`. Sans le fichier, il dit `the personal connections are off`, et rien ne change par rapport à la onzième.
 
 Si Secret Manager ne répond pas, les connexions restent enregistrées mais inutilisables, et un message d'un membre qui en a une est refusé (503, `vault-unavailable`) : rien n'est gardé en clair. La lecture est retentée toutes les 5 minutes.
+
+**Coffre retiré ou Secret Manager muet : un membre qui a une connexion ne peut plus poster nulle part.**
+- L'API répond `503` avec le code `vault-unavailable` à chacun de ses messages, dans tous les canaux et dans sa lane. L'écran en fait une phrase.
+- Le journal du workbench dit pourquoi : `vault reader file absent`, `unreadable`, `malformed (…)` ou `readable by others`, ou bien `Secret Manager not reached (…)`. La valeur n'est jamais écrite.
+- `create-tenant.sh` relancé sans le fichier, alors que le coffre était monté, l'annonce par `WARNING personal connections now OFF`.
+- Deux sorties possibles :
+  1. remettre le fichier (root, mode 600), puis relancer `create-tenant.sh` ;
+  2. faire retirer leurs connexions par les membres (« Mes connecteurs », Déconnecter). Cela marche sans clé, et aussi pour un connecteur sorti du catalogue.
+
+**Modifier le fichier du lecteur : redémarrer le workbench ensuite.**
+- Le fichier est monté seul. Une rotation par renommage (éditeur, `mv`) n'est donc pas vue par le conteneur, qui garde l'ancien fichier.
+- Après toute modification (nouvelle clé IAM, autre secret), lancer `docker restart mndt-datanalysis-workbench`.
+- Le fichier doit appartenir à root (`create-tenant.sh` le vérifie) et ne contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser : l'adresse de Secret Manager est figée, https://api.scaleway.com.

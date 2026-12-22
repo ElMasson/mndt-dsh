@@ -16,7 +16,7 @@ import type { TurnScheduler } from '../src/turns.ts'
 import {
   CONNECTIONS, ConnectionBusy, ConnectionVault, keyOf, keyShape, keysOf, maskPastedKeys, MASKED, MAX_KNOWN_KEYS, MAX_KEY_LENGTH,
   MAX_MASKED_LENGTH, MessageTooLong, missingConnections, myConnections, readerOf, teamConnections, TooManyConnections, VaultDamaged,
-  VaultKeySource,
+  VaultKeySource, readerProblem, vaultApiOf,
   VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
@@ -207,10 +207,20 @@ describe('the vault key from Secret Manager', () => {
 
   it('reads its settings from a file, never a malformed one', () => {
     expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID="${ID}"\n`)).toEqual({ token: TOKEN, secretId: ID, region: 'fr-par', api: 'https://api.scaleway.com' })
-    // The API's origin from the file alone (a rehearsal's stand-in): an origin, never a path, a credential or a query.
-    expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=http://fakesm:8000/\n`)?.api).toBe('http://fakesm:8000')
-    for (const api of ['ftp://x', 'http://user:pw@x', 'https://x/path', 'https://x?q=1', 'x:80']) {
-      expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=${api}\n`)).toBeUndefined()
+    // The file never names the API's origin (C on #209): a rehearsal's file copied into production is refused, said.
+    const named = `SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=http://fakesm:8000/\n`
+    expect(readerOf(named)).toBeUndefined()
+    expect(readerProblem(named)).toContain('MNDT_VAULT_API is not read from the reader file')
+    expect(readerProblem(`MNDT_VAULT_SECRET_ID=${ID}\n`)).toBe('SCW_SECRET_KEY is missing')
+    expect(readerProblem(`SCW_SECRET_KEY=${TOKEN}\n`)).toBe('MNDT_VAULT_SECRET_ID is missing')
+    expect(readerProblem(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_REGION=paris\n`)).toContain('MNDT_VAULT_REGION')
+    // Its origin: Scaleway's, https always; a rehearsal alone names its https stand-in.
+    expect(vaultApiOf({})).toEqual({ api: 'https://api.scaleway.com', rehearsal: false })
+    expect(vaultApiOf({ MNDT_VAULT_REHEARSAL_API: 'https://fakesm:8443' })).toEqual({ api: 'https://api.scaleway.com', rehearsal: false })
+    expect(vaultApiOf({ MNDT_REHEARSAL: '1', MNDT_VAULT_REHEARSAL_API: 'https://fakesm:8443/' })).toEqual({ api: 'https://fakesm:8443', rehearsal: true })
+    for (const api of ['http://fakesm:8000', 'ftp://x', 'https://user:pw@x', 'https://x/path', 'https://x?q=1', 'x:80']) {
+      expect(vaultApiOf({ MNDT_REHEARSAL: '1', MNDT_VAULT_REHEARSAL_API: api }).api).toBe('https://api.scaleway.com')
+      expect(readerOf(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`, api)).toBeUndefined()
     }
     expect(readerOf(`SCW_SECRET_KEY=nope\nMNDT_VAULT_SECRET_ID=${ID}\n`)).toBeUndefined()
     expect(keyOf(randomBytes(32))?.length).toBe(32)
@@ -222,15 +232,16 @@ describe('the vault key from Secret Manager', () => {
     const said: string[] = []
     const key = randomBytes(32)
     const file = reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`)
-    let asked: { url: string; token: string | null } | undefined
+    let asked: { url: string; token: string | null; redirect: RequestRedirect | undefined } | undefined
     const fetcher = (async (url: string, init: RequestInit) => {
       if (url.includes('?status=enabled')) return new Response(JSON.stringify({ versions: [{ revision: 2, status: 'enabled' }], total_count: 1 }), { status: 200 })
-      asked = { url, token: new Headers(init.headers).get('x-auth-token') }
+      asked = { url, token: new Headers(init.headers).get('x-auth-token'), redirect: init.redirect }
       return new Response(JSON.stringify({ data: key.toString('base64'), revision: 2 }), { status: 200 })
     }) as unknown as typeof fetch
     const source = new VaultKeySource({ readerFile: file, fetch: fetcher, warn: line => said.push(line) })
     expect(await source.load()).toBe(true)
     expect(asked?.url).toBe(`https://api.scaleway.com/secret-manager/v1beta1/regions/fr-par/secrets/${ID}/versions/latest/access`)
+    expect(asked?.redirect).toBe('error')
     expect(asked?.token).toBe(TOKEN)
     expect(source.keys()[0]?.key.equals(key)).toBe(true)
     expect(said).toEqual(['mndt: vault key loaded (version 2)'])
@@ -244,6 +255,26 @@ describe('the vault key from Secret Manager', () => {
     const none = new VaultKeySource({ warn: line => said.push(line) })
     expect(await none.load()).toBe(false)
     expect(none.cause()).toBe('unconfigured')
+  })
+
+  it('its reader file absent, unreadable or malformed: each said in its words, never a value; Secret Manager not reached: its cause said', async () => {
+    const said: string[] = []
+    const fetcher = (async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('x'), { code: 'ENOTFOUND' }) }) }) as unknown as typeof fetch
+    const load = async (file: string) => {
+      const source = new VaultKeySource({ readerFile: file, fetch: fetcher, warn: line => said.push(line), retryMs: 3_600_000 })
+      await source.load()
+      source.stop()
+      return source.cause()
+    }
+    expect(await load(join(mkdtempSync(join(tmpdir(), 'mndt-reader-')), 'gone.env'))).toBe('absent')
+    expect(said.at(-1)).toContain('vault reader file absent')
+    expect(await load(mkdtempSync(join(tmpdir(), 'mndt-reader-')))).toBe('unreadable')
+    expect(said.at(-1)).toContain('vault reader file unreadable (EISDIR)')
+    expect(await load(reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=http://fakesm:8000\n`))).toBe('malformed')
+    expect(said.at(-1)).toContain('vault reader file malformed (MNDT_VAULT_API is not read from the reader file')
+    expect(await load(reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`))).toBe('unreachable')
+    expect(said).toContain('mndt: Secret Manager not reached (TypeError ENOTFOUND)')
+    expect(said.join('\n')).not.toContain(TOKEN)
   })
 
   it('a reader file others may read is refused, never used (exposed)', async () => {
@@ -614,7 +645,7 @@ describe('masking a key pasted in a thread', () => {
   })
 
   it('a writer\'s known keys are MAX_KNOWN_KEYS at most (one per file held, the catalog\'s or not): more are refused by the masking', () => {
-    expect(MAX_KNOWN_KEYS).toBeGreaterThanOrEqual(CONNECTIONS.length)
+    expect(MAX_KNOWN_KEYS).toBe(16)
     const many = Array.from({ length: MAX_KNOWN_KEYS + 1 }, (_, index) => `Ab3dEf6hIj9kLm2nOp5q${index}`)
     expect(() => maskPastedKeys('bonjour', many.slice(0, MAX_KNOWN_KEYS))).not.toThrow()
     expect(() => maskPastedKeys('bonjour', many)).toThrow(/at most/)
@@ -865,6 +896,22 @@ describe('the routes, the card and the grid', () => {
     // A writer without any connection writes, the vault closed or not.
     keys = []
     expect((await call('POST', `/channels/${channel.id}/messages`, 'max', { text: 'bonjour' })).status).toBe(201)
+  })
+
+  it('a damaged file of a connector out of the catalog is removed by its member: their messages go through again (C on #209)', async () => {
+    await vault.put(lea, 'oldtool', QONTO_KEY)
+    const folder = readdirSync(vaultDir).map(name => join(vaultDir, name)).find(path => existsSync(join(path, 'oldtool.json'))) ?? ''
+    writeFileSync(join(folder, 'oldtool.json'), '{"damaged": true')
+    const refused = await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })
+    expect([refused.status, refused.body.code]).toEqual([503, 'vault-unavailable'])
+    // Out of the catalog: never connected anew, but its own file is removed, without a key.
+    expect((await call('POST', '/me/connections/oldtool/key', 'lea', { key: QONTO_KEY })).body).toMatchObject({ code: 'not-in-catalog' })
+    expect((await call('DELETE', '/me/connections/oldtool', 'max')).body).toMatchObject({ code: 'not-in-catalog' })
+    expect((await call('DELETE', '/me/connections/oldtool', 'lea')).status).toBe(204)
+    expect(existsSync(join(folder, 'oldtool.json'))).toBe(false)
+    expect((await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })).status).toBe(201)
+    // A name the member holds no file of stays refused, never a path built from it.
+    expect((await call('DELETE', '/me/connections/..%2Fetc', 'lea')).body).toMatchObject({ code: 'not-in-catalog' })
   })
 
   it('a message longer than the masking reads is refused whole (413), neither kept nor echoed', async () => {

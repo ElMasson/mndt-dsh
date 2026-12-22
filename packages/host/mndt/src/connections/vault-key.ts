@@ -9,15 +9,27 @@
  *
  * The reader's settings come from a file outside /state (MNDT_VAULT_READER_FILE, mode
  * 600, read-only in the workbench), never from the environment, which every child
- * process inherits: SCW_SECRET_KEY, MNDT_VAULT_SECRET_ID and MNDT_VAULT_REGION, and
- * MNDT_VAULT_API (the API's origin, https://api.scaleway.com unless the file names
- * another: a rehearsal's stand-in, never the environment).
+ * process inherits: SCW_SECRET_KEY, MNDT_VAULT_SECRET_ID and MNDT_VAULT_REGION.
+ *
+ * The API's origin is fixed: https://api.scaleway.com. A rehearsal alone names another
+ * (vaultApiOf: MNDT_REHEARSAL=1 and MNDT_VAULT_REHEARSAL_API, both set by the rehearsal's
+ * compose, never by create-tenant.sh), https too. A reader file that names an origin is
+ * refused (C on #209: a rehearsal's file copied into production would send the token
+ * elsewhere). The token is never sent after a redirect (redirect: 'error').
  */
 import { readFile, stat } from 'node:fs/promises'
 import type { VaultKey } from './vault.ts'
 
 /** Why the key is not loaded, by category: the operator's log says it, never the answer. */
-export type VaultKeyCause = 'unconfigured' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed' | 'too-many-versions'
+export type VaultKeyCause = 'unconfigured' | 'absent' | 'unreadable' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed' | 'too-many-versions'
+
+/** What is said of the reader's file, by cause. */
+const READER_FILE_SAID: Readonly<Record<'absent' | 'unreadable' | 'malformed' | 'exposed', string>> = {
+  absent: 'absent (MNDT_VAULT_READER_FILE is set, the file is gone: put it back, then restart the workbench)',
+  unreadable: 'unreadable',
+  malformed: 'malformed',
+  exposed: 'readable by others (mode 600 is required): refused, never used',
+}
 
 /** The reader's settings. */
 export interface VaultReader {
@@ -25,7 +37,7 @@ export interface VaultReader {
   readonly token: string
   readonly secretId: string
   readonly region: string
-  /** The API's origin, without a trailing slash: https://api.scaleway.com unless the file names another. */
+  /** The API's origin, without a trailing slash: https://api.scaleway.com, a rehearsal's stand-in alone otherwise (vaultApiOf). */
   readonly api: string
 }
 
@@ -42,26 +54,55 @@ const VERSION_PAGES = 10
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** A Scaleway region (fr-par, nl-ams, pl-waw). */
 const REGION = /^[a-z]{2}-[a-z]{3}$/
-/** An origin: a scheme, a host and maybe a port; no path, no credential, no query. */
-const ORIGIN = /^https?:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/
+/** An origin: https, a host and maybe a port; no path, no credential, no query. */
+const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/
+
+/**
+ * @param env - the workbench's environment.
+ * @returns the API's origin: Scaleway's, unless a rehearsal (MNDT_REHEARSAL=1) names an https
+ * stand-in in MNDT_VAULT_REHEARSAL_API; `rehearsal` true then, for the operator's log.
+ */
+export function vaultApiOf(env: Readonly<Record<string, string | undefined>>): { readonly api: string; readonly rehearsal: boolean } {
+  const asked = (env.MNDT_VAULT_REHEARSAL_API ?? '').replace(/\/$/, '')
+  if (env.MNDT_REHEARSAL !== '1' || asked === '' || !ORIGIN.test(asked)) return { api: SCALEWAY_API, rehearsal: false }
+  return { api: asked, rehearsal: true }
+}
 
 /**
  * @param text - the reader file's text (KEY=value lines).
- * @returns its settings, or undefined when one is missing or malformed.
+ * @returns what is wrong with it, in words for the operator (never a value), or undefined when it is sound.
  */
-export function readerOf(text: string): VaultReader | undefined {
+export function readerProblem(text: string): string | undefined {
+  const values = valuesOf(text)
+  if (values.has('MNDT_VAULT_API')) return 'MNDT_VAULT_API is not read from the reader file (the origin is Scaleway\'s; a rehearsal names its own)'
+  if (!values.has('SCW_SECRET_KEY')) return 'SCW_SECRET_KEY is missing'
+  if (!UUID.test(values.get('SCW_SECRET_KEY') ?? '')) return 'SCW_SECRET_KEY is not an IAM secret key (a UUID)'
+  if (!values.has('MNDT_VAULT_SECRET_ID')) return 'MNDT_VAULT_SECRET_ID is missing'
+  if (!UUID.test(values.get('MNDT_VAULT_SECRET_ID') ?? '')) return 'MNDT_VAULT_SECRET_ID is not a secret id (a UUID)'
+  if (!REGION.test(values.get('MNDT_VAULT_REGION') ?? 'fr-par')) return 'MNDT_VAULT_REGION is not a region (fr-par)'
+  return undefined
+}
+
+/** @param text - KEY=value lines. @returns the values, quotes taken off. */
+function valuesOf(text: string): Map<string, string> {
   const values = new Map<string, string>()
   for (const line of text.split('\n')) {
     const at = line.indexOf('=')
     if (line.trim().startsWith('#') || at < 1) continue
     values.set(line.slice(0, at).trim(), line.slice(at + 1).trim().replace(/^(['"])(.*)\1$/, '$2'))
   }
-  const token = values.get('SCW_SECRET_KEY') ?? ''
-  const secretId = values.get('MNDT_VAULT_SECRET_ID') ?? ''
-  const region = values.get('MNDT_VAULT_REGION') ?? 'fr-par'
-  const api = (values.get('MNDT_VAULT_API') ?? SCALEWAY_API).replace(/\/$/, '')
-  if (!UUID.test(token) || !UUID.test(secretId) || !REGION.test(region) || !ORIGIN.test(api)) return undefined
-  return { token, secretId, region, api }
+  return values
+}
+
+/**
+ * @param text - the reader file's text (KEY=value lines).
+ * @param api - the API's origin (vaultApiOf): never the file's.
+ * @returns its settings, or undefined when one is missing or malformed (readerProblem says which).
+ */
+export function readerOf(text: string, api: string = SCALEWAY_API): VaultReader | undefined {
+  if (readerProblem(text) !== undefined || !ORIGIN.test(api)) return undefined
+  const values = valuesOf(text)
+  return { token: values.get('SCW_SECRET_KEY') ?? '', secretId: values.get('MNDT_VAULT_SECRET_ID') ?? '', region: values.get('MNDT_VAULT_REGION') ?? 'fr-par', api }
 }
 
 /**
@@ -86,6 +127,7 @@ interface KeysRead {
 /** The source of the vault's key. */
 export class VaultKeySource {
   readonly #readerFile: string | undefined
+  readonly #api: string
   readonly #fetch: typeof fetch
   readonly #warn: (line: string) => void
   readonly #retryMs: number
@@ -104,11 +146,14 @@ export class VaultKeySource {
    */
   constructor(options: {
     readonly readerFile?: string | undefined
+    /** The API's origin (vaultApiOf); Scaleway's by default. */
+    readonly api?: string
     readonly fetch?: typeof fetch
     readonly warn: (line: string) => void
     readonly retryMs?: number
   }) {
     this.#readerFile = options.readerFile === '' ? undefined : options.readerFile
+    this.#api = options.api ?? SCALEWAY_API
     this.#fetch = options.fetch ?? fetch
     this.#warn = options.warn
     this.#retryMs = options.retryMs ?? VAULT_KEY_RETRY_MS
@@ -164,6 +209,14 @@ export class VaultKeySource {
       this.#cause = outcome.cause
       this.#say('mndt: no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off')
       return false
+    } else if (outcome.cause === 'absent' || outcome.cause === 'unreadable' || outcome.cause === 'exposed' || (outcome.cause === 'malformed' && 'detail' in outcome)) {
+      // The reader's file itself: said with what is wrong, never a value.
+      this.#key = undefined
+      this.#older = []
+      this.#cause = outcome.cause
+      const detail = 'detail' in outcome && outcome.detail !== undefined ? ` (${outcome.detail})` : ''
+      this.#say(`mndt: vault reader file ${READER_FILE_SAID[outcome.cause]}${detail}: no personal connection is usable, `
+        + `and a member holding one cannot post (503 vault-unavailable); ${every}`)
     } else if (outcome.cause === 'unreachable' && this.#key !== undefined) {
       this.#say(`mndt: vault key kept (version ${this.#key.version}): Secret Manager unreachable; ${every}`)
     } else {
@@ -196,17 +249,21 @@ export class VaultKeySource {
   }
 
   /** @returns the keys read (the latest, then the other enabled versions), or why not. */
-  async #read(): Promise<KeysRead | { readonly cause: VaultKeyCause }> {
+  async #read(): Promise<KeysRead | { readonly cause: VaultKeyCause; readonly detail?: string }> {
     if (this.#readerFile === undefined) return { cause: 'unconfigured' }
-    let reader: VaultReader | undefined
+    let text: string
     try {
       // Its owner's alone (mode 600 or stricter): a reader file others may read is refused, never used.
       if (((await stat(this.#readerFile)).mode & 0o077) !== 0) return { cause: 'exposed' }
-      reader = readerOf(await readFile(this.#readerFile, 'utf8'))
-    } catch {
-      return { cause: 'unconfigured' }
+      text = await readFile(this.#readerFile, 'utf8')
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      return code === 'ENOENT' ? { cause: 'absent' } : { cause: 'unreadable', detail: typeof code === 'string' ? code : 'error' }
     }
-    if (reader === undefined) return { cause: 'malformed' }
+    const problem = readerProblem(text)
+    if (problem !== undefined) return { cause: 'malformed', detail: problem }
+    const reader = readerOf(text, this.#api)
+    if (reader === undefined) return { cause: 'malformed', detail: 'the API origin is not https' }
     const latest = await this.#access(reader, 'latest')
     if ('cause' in latest) return latest
     // After a rotation, what the earlier versions sealed must still open: the secret's enabled
@@ -252,10 +309,16 @@ export class VaultKeySource {
     const url = `${reader.api}/secret-manager/v1beta1/regions/${reader.region}/secrets/${reader.secretId}/versions${suffix}`
     let response: Response
     try {
-      response = await this.#fetch(url, { headers: { 'x-auth-token': reader.token }, signal: AbortSignal.timeout(15_000) })
-    } catch {
+      // Never followed: a redirect would carry the token elsewhere.
+      response = await this.#fetch(url, { headers: { 'x-auth-token': reader.token }, redirect: 'error', signal: AbortSignal.timeout(15_000) })
+    } catch (error) {
+      // Its cause by name and code (DNS, TLS, timeout, a redirect refused), never the token.
+      const cause = (error as { cause?: { code?: unknown; name?: unknown } } | null)?.cause
+      const named = [error instanceof Error ? error.name : 'error', typeof cause?.code === 'string' ? cause.code : typeof cause?.name === 'string' ? cause.name : '']
+      this.#say(`mndt: Secret Manager not reached (${named.filter(part => part !== '').join(' ')})`)
       return { cause: 'unreachable' }
     }
+    if (response.status >= 300 && response.status < 400) return { cause: 'unreachable' }
     if (response.status === 401 || response.status === 403) return { cause: 'unauthorized' }
     if (response.status === 404) return { cause: 'not-found' }
     if (!response.ok) return { cause: 'unreachable' }

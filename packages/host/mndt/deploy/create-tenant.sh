@@ -127,7 +127,17 @@ if [ -e "$vault_reader" ] || [ -L "$vault_reader" ]; then
   if [ $(( 0$(stat -c %a "$vault_reader") & 077 )) != 0 ]; then
     echo "refused: $conf/vault-reader.env is readable beyond its owner (chmod 600 it); nothing was written" >&2; exit 1
   fi
+  # Owned by who renders the tenant (root, in production): a file another account wrote could be changed behind it.
+  if [ "$(stat -c %u "$vault_reader")" != "$(id -u)" ]; then
+    echo "refused: $conf/vault-reader.env is not owned by $(id -un) (chown it); nothing was written" >&2; exit 1
+  fi
   vault=1
+fi
+# The vault was mounted and its reader's file is gone: said before anything is written,
+# since a member holding a connection then cannot post (503 vault-unavailable).
+vault_lost=0
+if [ "$vault" = 0 ] && [ -f "$root$app/docker-compose.yml" ] && grep -q 'mndt-vault-reader' "$root$app/docker-compose.yml"; then
+  vault_lost=1
 fi
 if [ "$enforce_personal" = 1 ] && [ "$vault" = 0 ]; then
   echo "refused: --enforce-personal-connections needs $conf/vault-reader.env; nothing was written" >&2; exit 1
@@ -424,6 +434,10 @@ echo "  the members' computers: $machines_image starts $pc_image under gVisor (b
 echo "  register the redirect URI https://$domain/oauth2/callback on the Entra application"
 if [ "$vault" = 1 ]; then
   echo "  personal connections on: $conf/vault-reader.env mounted read-only in the workbench (a turn $( [ "$enforce_personal" = 1 ] && echo 'leaves out a connector its actor has not connected' || echo "keeps the space's own account" ))"
+elif [ "$vault_lost" = 1 ]; then
+  echo "  WARNING personal connections now OFF: $conf/vault-reader.env is gone, the vault is no longer mounted."
+  echo "    Every member who holds a connection cannot post until it is back (503 vault-unavailable): put the file back"
+  echo "    (root, mode 600) and run this again, or remove their connections (DEPLOYMENT.md, « Coffre »)."
 else
   echo "  personal connections off: no $conf/vault-reader.env (root, mode 600) to mount"
 fi

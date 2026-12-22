@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
@@ -90,10 +90,25 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     const exposed = run()
     expect([exposed.status, exposed.stderr]).toEqual([1, expect.stringContaining('readable beyond its owner')])
     expect(readFileSync(composeFile, 'utf8')).toBe(bare)
-    // Mode 600: mounted read-only in the workbench alone, outside /state and /etc, with its variables.
-    chmodSync(reader, 0o600)
+    // A link, or anything but a plain file, is refused, nothing written.
+    rmSync(reader)
+    const target = join(root, 'elsewhere.env')
+    writeFileSync(target, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
+    symlinkSync(target, reader)
+    expect([run().status, run().stderr]).toEqual([1, expect.stringContaining('is not a plain file')])
+    rmSync(reader)
+    mkdirSync(reader)
+    expect([run().status, run().stderr]).toEqual([1, expect.stringContaining('is not a plain file')])
+    rmSync(reader, { recursive: true })
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // Mode 600, owned by who renders: mounted read-only in the workbench alone, outside /state and /etc, with its variables.
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
     const on = run()
     expect(on.status).toBe(0)
+    // Rendered twice, the same compose, byte for byte.
+    const once = readFileSync(composeFile, 'utf8')
+    expect(run().status).toBe(0)
+    expect(readFileSync(composeFile, 'utf8')).toBe(once)
     expect(on.stdout).toContain('personal connections on')
     const rendered = services()
     expect(rendered.workbench?.environment).toMatchObject({ MNDT_VAULT_READER_FILE: '/run/secrets/mndt-vault-reader', MNDT_PERSONAL_CONNECTIONS: '0' })
@@ -108,10 +123,18 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     // Enforced on request only.
     expect(run('--enforce-personal-connections').status).toBe(0)
     expect(services().workbench?.environment?.MNDT_PERSONAL_CONNECTIONS).toBe('1')
-    // The file removed: back to the eleventh's compose, byte for byte.
+    // The file removed: back to the eleventh's compose, byte for byte, and the loss said loudly
+    // (a member holding a connection cannot post until it is back).
     rmSync(reader)
-    expect(run().status).toBe(0)
+    const lost = run()
+    expect(lost.status).toBe(0)
+    expect(lost.stdout).toContain('WARNING personal connections now OFF')
+    expect(lost.stdout).toContain('503 vault-unavailable')
     expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // Off and still off: said plainly, without the warning.
+    const still = run()
+    expect(still.stdout).toContain('personal connections off')
+    expect(still.stdout).not.toContain('WARNING')
   })
 
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {

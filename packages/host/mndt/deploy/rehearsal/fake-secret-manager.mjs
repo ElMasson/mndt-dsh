@@ -1,12 +1,15 @@
 // A stand-in for Scaleway's Secret Manager, for the rehearsal only: the two routes the
-// workbench's vault reader calls (src/connections/vault-key.ts), on plain HTTP:
+// workbench's vault reader calls (src/connections/vault-key.ts), over HTTPS (the reader
+// refuses any other scheme; its certificate is the rehearsal's own, trusted by the workbench
+// through NODE_EXTRA_CA_CERTS):
 //   GET /secret-manager/v1beta1/regions/<region>/secrets/<id>/versions?status=enabled&page=N&page_size=M
 //   GET /secret-manager/v1beta1/regions/<region>/secrets/<id>/versions/<latest|revision>/access
 // It holds one enabled version (revision 1) whose data is FAKE_SM_KEY_B64 (32 bytes),
 // answers 401 without the right X-Auth-Token (FAKE_SM_TOKEN) and 404 for another secret
 // (FAKE_SM_SECRET_ID) or region. Its log names each call's path, never a header nor a value.
-//   node fake-secret-manager.mjs   (port FAKE_SM_PORT, default 8000)
-import { createServer } from 'node:http'
+//   node fake-secret-manager.mjs   (port FAKE_SM_PORT, default 8443; FAKE_SM_CERT and FAKE_SM_KEY: PEM files)
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:https'
 
 const token = process.env.FAKE_SM_TOKEN ?? ''
 const secretId = process.env.FAKE_SM_SECRET_ID ?? ''
@@ -24,7 +27,7 @@ const send = (response, status, body) => {
   response.end(JSON.stringify(body))
 }
 
-createServer((request, response) => {
+createServer({ cert: readFileSync(process.env.FAKE_SM_CERT ?? ''), key: readFileSync(process.env.FAKE_SM_KEY ?? '') }, (request, response) => {
   const url = new URL(request.url ?? '/', 'http://fake-sm')
   const answer = (status, body) => {
     console.log(`fake-sm ${request.method} ${url.pathname} ${status}`)
@@ -39,4 +42,4 @@ createServer((request, response) => {
     return answer(200, { secret_id: secretId, revision: 1, data })
   }
   return answer(404, { message: 'resource is not found', type: 'not_found' })
-}).listen(Number(process.env.FAKE_SM_PORT ?? 8000), () => { console.log('fake-sm listening') })
+}).listen(Number(process.env.FAKE_SM_PORT ?? 8443), () => { console.log('fake-sm listening') })

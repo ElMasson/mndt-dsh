@@ -29,6 +29,16 @@ vault_token=$(cat /proc/sys/kernel/random/uuid)
 vault_secret_id=$(cat /proc/sys/kernel/random/uuid)
 vault_key_b64=$(head -c 32 /dev/urandom | base64 -w0)
 vault_typed="qonto-rehearsal-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+# The stand-in's certificate, the rehearsal's own: the reader speaks HTTPS only (C on #209), and
+# the workbench trusts this one certificate alone, through NODE_EXTRA_CA_CERTS.
+# Made once the rehearsal's root exists (signed_override calls it).
+vault_tls_make() {
+  vault_tls=$root/vault-tls
+  mkdir -p "$vault_tls"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fakesm -addext subjectAltName=DNS:fakesm \
+    -keyout "$vault_tls/key.pem" -out "$vault_tls/cert.pem" >/dev/null 2>&1 || return 1
+  chmod 644 "$vault_tls/key.pem" "$vault_tls/cert.pem"
+}
 
 # The stand-in's service, for the override (2-space indent, under `services:`).
 vault_override_service() {
@@ -40,7 +50,9 @@ vault_override_service() {
       FAKE_SM_TOKEN: "$vault_token"
       FAKE_SM_SECRET_ID: "$vault_secret_id"
       FAKE_SM_KEY_B64: "$vault_key_b64"
-    volumes: ["$here:/opt/rehearsal:ro"]
+      FAKE_SM_CERT: /opt/tls/cert.pem
+      FAKE_SM_KEY: /opt/tls/key.pem
+    volumes: ["$here:/opt/rehearsal:ro", "$vault_tls:/opt/tls:ro"]
 YML
 }
 
@@ -118,7 +130,7 @@ vault_checks() {
   fi
 
   # 2. The reader's file put by hand (mode 600), the tenant rendered again: mounted in the workbench alone.
-  ( umask 077 && printf 'SCW_SECRET_KEY=%s\nMNDT_VAULT_SECRET_ID=%s\nMNDT_VAULT_REGION=fr-par\nMNDT_VAULT_API=http://fakesm:8000\n' \
+  ( umask 077 && printf 'SCW_SECRET_KEY=%s\nMNDT_VAULT_SECRET_ID=%s\nMNDT_VAULT_REGION=fr-par\n' \
       "$vault_token" "$vault_secret_id" > "$root/etc/mndt/datanalysis/vault-reader.env" )
   tenant_render > "$root/vault-tenant.log" 2>&1 || { echo "KO  vault-mounted  create-tenant.sh refused the reader: $(tail -2 "$root/vault-tenant.log" | tr '\n' ' ')"; return 1; }
   # Readable by the containers as at step 1, but never the reader (600), home/ nor the vault.
