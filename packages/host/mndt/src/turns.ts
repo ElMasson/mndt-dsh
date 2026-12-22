@@ -47,6 +47,7 @@ import {
   helpPeerPrompt,
   helpReadingPrompt,
   parseHelpReading,
+  MAX_VERDICT_CHARS,
   parseVerdict,
   saidNegative,
   verdictRetryPrompt,
@@ -1337,15 +1338,21 @@ export class TurnScheduler {
             if (verdict.kind === 'unreadable') {
               // Its shape alone: the operator can tell a cut answer from a prose one, never reading it.
               this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable (${verdictShape(checked.output.text)}): asked once more`)
-              said(checked, verdict, ['verdict illisible, redemandé une fois'])
+              said(checked, verdict, [checked.output.text.length > MAX_VERDICT_CHARS ? 'verdict trop long, non relu' : 'verdict illisible, redemandé une fois'])
               // Its own ceiling again, with what this turn already paid it (C on #214).
               const ceiling = ceilingRefusal(verifier, prices,
                 spentThisMonth((await service.snapshot()).messages ?? [], verifier.id, new Date().toISOString()) + (checked.eur ?? 0))
               if (ceiling !== undefined) {
                 notice = 'unverified-ceiling'
                 this.#log(`mndt: turn ${turn.id}: its verifier was not asked again: ${ceiling}`)
+              } else if (checked.output.text.length > MAX_VERDICT_CHARS) {
+                // Too long to give back whole: the verifier would rewrite a part of it. Unreadable at once.
+                notice = 'unverified-unreadable'
+                this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} is over ${MAX_VERDICT_CHARS} chars: not asked again, the draft published unverified`)
               } else {
-                // Its first answer given back to be rewritten, never judged again; a negative one stays negative.
+                // Its first answer given back to be rewritten, with the rule that any reserve is a false.
+                // saidNegative is a net, not a proof: a first answer that wrote « false » or a remark
+                // cannot come back as ok; a reserve said in prose only is the verifier's to carry over.
                 const negative = saidNegative(checked.output.text)
                 const again = await call(verifier, 'v2', verdictRetryPrompt(checking, checked.output.text, randomUUID().slice(0, 8)), 'none')
                   .catch((error: unknown) => {
@@ -1358,6 +1365,8 @@ export class TurnScheduler {
                   const reread = parseVerdict(again.output.text)
                   verdict = negative && reread.kind === 'ok' ? { kind: 'unreadable' } : reread
                   said(again, verdict, negative && reread.kind === 'ok' ? ['réécrit en ok alors que la première réponse était négative : non retenu'] : undefined)
+                  // Measured in the twelfth: how often an ok comes from a rewriting (never its text).
+                  if (verdict.kind === 'ok') this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} is ok from its rewriting`)
                   if (verdict.kind === 'unreadable') {
                     notice = 'unverified-unreadable'
                     this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable twice (${verdictShape(again.output.text)}): the draft published unverified`)

@@ -607,8 +607,12 @@ function topKeys(text: string): readonly string[] | undefined {
       if (escaped) escaped = false
       else if (char === '\\') escaped = true
       else if (char === '"') {
-        // A string at the top level followed by `:` is a key.
-        if (depth === 1 && /^\s*:/.test(text.slice(at + 1, at + 32))) keys.push(text.slice(from + 1, at))
+        // A string at the top level followed (after any blank, however long) by `:` is a key.
+        if (depth === 1) {
+          let next = at + 1
+          while (next < text.length && /\s/.test(text[next] ?? '')) next += 1
+          if (text[next] === ':') keys.push(text.slice(from + 1, at))
+        }
         from = -1
       }
       continue
@@ -688,7 +692,7 @@ export function verdictRetryPrompt(checking: string, first: string, mark: string
 }
 
 /** What the verifier is told when its first answer could not be read: once. */
-export const VERDICT_RETRY = 'Elle n’a pas pu être lue. Réécris-la, sans changer ton jugement, en un seul objet JSON et rien d’autre : {"ok": true} ou {"ok": false, "issues": ["…"]}.'
+export const VERDICT_RETRY = 'Elle n’a pas pu être lue. Réécris-la, sans changer ton jugement, en un seul objet JSON et rien d’autre : {"ok": true} ou {"ok": false, "issues": ["…"]}. Si ta réponse exprime la moindre réserve, ok vaut false et la réserve va dans issues.'
 
 /**
  * What an unreadable verdict looked like, for the operator: its shape, never its words.

@@ -309,6 +309,18 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
     expect(twice.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
   })
 
+  it('a first answer over the bound is not given back: unreadable at once, no second call (C on #214)', async () => {
+    const b = bench()
+    const { author, verifier, channel } = await team(b)
+    await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'author-verifier', author, verifier })
+    b.engine.verdict = `{"ok": true}${' '.repeat(MAX_VERDICT_CHARS)}`
+    const asked = await ask(b, channel, '@auteur fais le point')
+    const verdicts = (asked.asked?.turns?.[0]?.steps ?? []).filter(step => step.role === 'verifier')
+    expect(verdicts.map(step => [step.verdict, step.notes])).toEqual([['unreadable', ['verdict trop long, non relu']]])
+    expect(b.engine.seen.some(input => input.turnId.endsWith('-v2'))).toBe(false)
+    expect(asked.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
+  })
+
   it('a negative first answer rewritten as ok is never taken: non vérifiée (C on #214)', async () => {
     const b = bench()
     const { author, verifier, channel } = await team(b)
@@ -509,6 +521,14 @@ describe('reading a verdict: structure only', () => {
 
   it.each(cases)('%s', (_name, text, expected) => {
     expect(parseVerdict(text)).toEqual(expected)
+  })
+
+  it('a key is a key after any blank, however long: a second ok is seen (C on #214)', () => {
+    for (const blank of [31, 40, 5_000]) {
+      const pad = ' '.repeat(blank)
+      expect([blank, parseVerdict(`{"ok": false, "issues": ["Montant faux"], "ok"${pad}: true, "issues"${pad}: []}`)]).toEqual([blank, U])
+    }
+    expect(parseVerdict(`{"ok"${' '.repeat(40)}: true}`)).toEqual(OK)
   })
 
   it('over the bound is unreadable', () => {
