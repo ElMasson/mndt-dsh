@@ -545,7 +545,13 @@ describe('reading a verdict: structure only', () => {
       "{'ok': true, 'issues': ['x']}", '{"ok": true, "issues": 3}', '{"ok": true, issues: "x"}', '{"ok": False}']) {
       expect([text, saidNegative(text)]).toEqual([text, true])
     }
-    for (const text of ['{"ok": true}', '{"ok": true, "issues": []}', '{"ok": true, "issues": null}', 'Tout est correct.']) {
+    // Every quoting of the key, a blank inside, bare after { or ,; an escaped key (C on the integration).
+    for (const text of ['{`issues`: "x", "ok": true}', '{“issues”: "x"}', '{‘issues’: "x"}', '{" issues ": "x"}', '{ok: true, issues: "x"}',
+      '{"ok": true, "\\u0069ssues": "x"}']) {
+      expect([text, saidNegative(text)]).toEqual([text, true])
+    }
+    for (const text of ['{"ok": true}', '{"ok": true, "issues": []}', '{"ok": true, "issues": null}', '{"ok": true, "issues": ""}',
+      'Tout est correct.', "Points d'issues : aucun. {\"ok\": true}"]) {
       expect([text, saidNegative(text)]).toEqual([text, false])
     }
   })
