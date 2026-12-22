@@ -36,9 +36,9 @@ function depositRefusal(error: unknown, t: ChatTranslate): string {
     if (error.status === 413) return t('docTooLarge')
     if (error.status === 415) return t('docFormat')
     if (error.status === 403) return t('docForbidden')
-    return t('docRefused', { reason: error.message })
   }
-  return t('docRefused', { reason: error instanceof Error ? error.message : String(error) })
+  // Never the core's sentence nor an exception's message: a fixed one.
+  return t('docRefused')
 }
 
 /** The section's props. */
@@ -58,8 +58,8 @@ export function TeamDocuments(props: TeamDocumentsProps): ReactNode {
     try {
       setPage(await face.list(channelId))
       setError(undefined)
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+    } catch {
+      setError('unreadable')
     }
   }, [face, channelId])
   useEffect(() => {
@@ -67,7 +67,7 @@ export function TeamDocuments(props: TeamDocumentsProps): ReactNode {
     void load()
   }, [load])
 
-  if (error !== undefined) return <p className="mw-ctx-muted" role="alert">{t('docUnreadable', { reason: error })}</p>
+  if (error !== undefined) return <p className="mw-ctx-muted" role="alert">{t('docUnreadable')}</p>
   if (page === undefined) return <p className="mw-ctx-muted">{t('docLoading')}</p>
   if (page === 'absent') return <p className="mw-ctx-muted" data-testid="documents-soon">{t('ctxDocumentsSoon')}</p>
   return (
@@ -121,8 +121,8 @@ function DocumentRow(props: {
       await props.face.retire(props.channelId, d.id, reason.trim())
       setError(undefined)
       await props.onChanged()
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+    } catch {
+      setError(t('docRetireRefused'))
     }
     setBusy(false)
   }

@@ -137,3 +137,39 @@ describe('the DOCUMENTS section', () => {
     await waitFor(() => { expect(screen.getByText('Aucun document dans ce canal.')).toBeTruthy() })
   })
 })
+
+describe('a refusal of the documents route, in fixed words (beta)', () => {
+  const RAW = 'ENOENT: /srv/mndt/documents/chn_1/doc_1.pdf'
+  const face = (over: Partial<DocumentsFace>): DocumentsFace => ({
+    list: async () => ({ documents: [doc], canDeposit: true }),
+    deposit: async () => { throw new Error('non utilise') },
+    retire: async () => { throw new Error('non utilise') },
+    ...over,
+  })
+
+  it('a list that cannot be read: « Les documents n\'ont pas pu être lus. », never the reason', async () => {
+    render(<TeamDocuments face={face({ list: async () => { throw new DocumentsRefusal(RAW, 500) } })} channelId="chn_1" t={chatFrench} />)
+    expect((await screen.findByRole('alert')).textContent).toBe('Les documents n\'ont pas pu être lus.')
+    expect(document.body.textContent).not.toContain('ENOENT')
+  })
+
+  it.each([
+    ['a refusal of another kind', new DocumentsRefusal(RAW, 500)],
+    ['an exception', new Error(RAW)],
+  ])('a deposit refused by %s: « Le dépôt a été refusé. »', async (_, thrown) => {
+    render(<TeamDocuments face={face({ deposit: async () => { throw thrown } })} channelId="chn_1" t={chatFrench} />)
+    fireEvent.change(await screen.findByLabelText('Déposer un document'), { target: { files: [new File(['x'], 'a.pdf')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Déposer' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Le dépôt a été refusé.')
+    expect(document.body.textContent).not.toContain('ENOENT')
+  })
+
+  it('a retirement refused: « Le document n\'a pas pu être retiré. »', async () => {
+    render(<TeamDocuments face={face({ retire: async () => { throw new DocumentsRefusal(RAW, 409) } })} channelId="chn_1" t={chatFrench} />)
+    fireEvent.click(await screen.findByTestId('document-retire'))
+    fireEvent.change(screen.getByLabelText('Motif (obligatoire)'), { target: { value: 'doublon' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Retirer ce document' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Le document n\'a pas pu être retiré.')
+    expect(document.body.textContent).not.toContain('ENOENT')
+  })
+})

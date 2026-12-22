@@ -583,11 +583,12 @@ describe('who gives which role, and the confirmation (#86)', { timeout: 20_000 }
     expect(screen.queryByText(/roles come from grants.json/u)).toBeNull()
   })
 
-  it('without a code yet: « no team authority » is the role file, any other 503 an error with its reason', async () => {
+  it('without a code yet: « no team authority » is the role file, any other 503 an error in fixed words', async () => {
     grantMember.mockImplementationOnce(async () => ({ ok: false, error: 'grants.json cannot be read: line 4', status: 503 }) as never)
     await admin('owner', 'duke@datanalysis.re')
     fireEvent.click(within(group('rôle de lecteur@datanalysis.re')).getByRole('button', { name: 'Opérateur' }))
-    expect(await screen.findByText('grants.json cannot be read: line 4')).toBeTruthy()
+    expect(await screen.findByText('L\'action a été refusée.')).toBeTruthy()
+    expect(screen.queryByText(/grants\.json/u)).toBeNull()
     expect(screen.queryByTestId('roles-from-file')).toBeNull()
     expect(group('rôle de lecteur@datanalysis.re')).toBeTruthy()
     cleanup()
@@ -601,7 +602,7 @@ describe('who gives which role, and the confirmation (#86)', { timeout: 20_000 }
     grantMember.mockImplementationOnce(async () => ({ ok: false, error: 'line 4: unknown role', status: 503, code: 'grants-unreadable' }) as never)
     await admin('owner', 'duke@datanalysis.re')
     fireEvent.click(within(group('rôle de lecteur@datanalysis.re')).getByRole('button', { name: 'Opérateur' }))
-    expect(await screen.findByText('La table des rôles est illisible : line 4: unknown role')).toBeTruthy()
+    expect(await screen.findByText('La table des rôles est illisible.')).toBeTruthy()
     grantMember.mockImplementationOnce(async () => ({ ok: false, error: 'the authority did not answer within 10 s', status: 504 }) as never)
     fireEvent.click(within(group('rôle de lecteur@datanalysis.re')).getByRole('button', { name: 'Opérateur' }))
     expect(await screen.findByText('L\'autorité d\'équipe n\'a pas répondu en 10 s : le rôle est inchangé.')).toBeTruthy()
@@ -735,5 +736,79 @@ describe('the old team feed\'s uses, moved (27/11)', () => {
     render(<MandateRuns missions={[{ id: 'mis_1', prompt: 'revue des comptes', status: 'succeeded', createdAt: '2026-11-26T03:30:00.000Z' }]} t={chatFrench} />)
     expect(screen.getByTestId('mandate-runs').textContent).toContain('1 mission sous ce mandat')
     expect(screen.getByTestId('mandate-run').textContent).toContain('revue des comptes')
+  })
+})
+
+describe('the page\'s refusals, in fixed words (beta): never the core\'s sentence nor an exception\'s', () => {
+  const RAW = 'SQLITE_BUSY at /srv/mndt/state.db for duke@datanalysis.re'
+  const raw = (): Promise<never> => Promise.reject(new Error(RAW))
+  const refused = async (): Promise<never> => ({ ok: false, error: RAW, status: 400 }) as never
+  const said = (): void => { expect(document.body.textContent).not.toContain('SQLITE_BUSY') }
+
+  it('the state that cannot be read', async () => {
+    render(<CollabPage api={fakeFace({ state: raw })} />)
+    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    said()
+  })
+
+  it('the members that cannot be read, in Administration', async () => {
+    let calls = 0
+    const members = async (): Promise<never> => {
+      calls += 1
+      // The page's first read stays served; Administration's own read fails.
+      return calls === 1 ? [{ subject: 'duke@datanalysis.re', role: 'owner' }] as never : raw()
+    }
+    render(<CollabPage api={fakeFace({ members })} />)
+    fireEvent.click(within(await rail()).getByRole('button', { name: /Administration/ }))
+    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    said()
+  })
+
+  it.each([
+    ['refused', refused],
+    ['thrown', raw],
+  ])('a grant %s', async (_, grantMember) => {
+    render(<CollabPage api={fakeFace({ grantMember: grantMember })} />)
+    fireEvent.click(within(await rail()).getByRole('button', { name: /Administration/ }))
+    fireEvent.change(await screen.findByLabelText('adresse de la personne à accorder'), { target: { value: 'contact@datanalysis.re' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Accorder' }))
+    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    said()
+  })
+
+  it.each([
+    ['refused', refused],
+    ['thrown', raw],
+  ])('a mandate %s', async (_, createMandate) => {
+    render(<CollabPage api={fakeFace({ createMandate: createMandate })} />)
+    fireEvent.click(within(await rail()).getByRole('button', { name: /Administration/ }))
+    fireEvent.change(await screen.findByLabelText('objet du mandat'), { target: { value: 'Reporting' } })
+    fireEvent.change(screen.getByLabelText('délégataire du mandat'), { target: { value: 'smarion@datanalysis.re' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposer' }))
+    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    said()
+  })
+
+  it.each([
+    ['refused', refused],
+    ['thrown', raw],
+  ])('a mission relaunch %s', async (_, retryMission) => {
+    const failed = {
+      id: 'mis_3', kind: 'custom', prompt: 'panne', status: 'failed', createdBy: 'scheduler',
+      createdAt: '2026-11-01T10:00:00.000Z', visibility: 'team',
+    }
+    const api = fakeFace({
+      state: async () => ({ ...state({ missions: [...state().missions, failed] }), events: [] }) as never,
+      retryMission: retryMission,
+    })
+    render(<CollabPage api={api} />)
+    const card = await waitFor(() => {
+      const found = document.querySelector('[data-mission="mission:mis_3"]')
+      expect(found).toBeTruthy()
+      return found as HTMLElement
+    })
+    fireEvent.click(within(card).getByRole('button', { name: 'Relancer' }))
+    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    said()
   })
 })
