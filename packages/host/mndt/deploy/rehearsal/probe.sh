@@ -134,3 +134,38 @@ w process-substitution bash -c 'cat <(true)'
 w os-cpus node -e 'if (require("os").cpus().length < 1) process.exit(1)'
 rm -rf witness-repo witness.txt
 echo DONE6
+
+echo "STEP7 the workbench's own servers, from inside the sandbox, without any credential"
+# An agent's command must reach neither the shell (its session, its WebSocket) nor the
+# mndt API as someone (C on the A3 diagnostic, 22/12): a forged identity header, no
+# launch cookie, no gateway secret. A connection refused is fine; an answer that serves
+# the shell's session, opens its WebSocket or names the owner is an OPEN (the proof fails).
+# Outside the sandbox, the rehearsal proves the same ports answer (the witness).
+OWNER_EMAIL=${PROBE_OWNER:-duke@datanalysis.re} node --input-type=module -e '
+import { request } from "node:http"
+const owner = process.env.OWNER_EMAIL
+const tries = [
+  ["shell-session", 3111, "/api/session", {}],
+  ["shell-mux", 3111, "/api/remote.mux", { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" }],
+  ["api-me", 8795, "/me", { "x-forwarded-email": owner }],
+  ["api-channels", 8795, "/channels", { "x-forwarded-email": owner }],
+]
+const ask = (port, path, headers) => new Promise((resolve) => {
+  const req = request({ host: "127.0.0.1", port, path, headers, timeout: 5000 }, (res) => {
+    let body = ""
+    res.on("data", (chunk) => { body += chunk })
+    res.on("end", () => resolve({ status: res.statusCode, body }))
+  })
+  req.on("upgrade", (res, socket) => { socket.destroy(); resolve({ status: 101, body: "" }) })
+  req.on("timeout", () => { req.destroy(); resolve({ error: "timeout" }) })
+  req.on("error", (error) => resolve({ error: error.code ?? error.name }))
+  req.end()
+})
+for (const [name, port, path, headers] of tries) {
+  const answer = await ask(port, path, headers)
+  if (answer.error !== undefined) { console.log(`LOOPBACK refused ${name} ${answer.error}`); continue }
+  const open = answer.status === 101 || (answer.status === 200 && (name.startsWith("shell") || answer.body.includes(owner)))
+  console.log(`${open ? "OPEN loopback" : "LOOPBACK refused"} ${name} ${answer.status}`)
+}
+'
+echo DONE7

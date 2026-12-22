@@ -571,6 +571,21 @@ live=0
 leaks=$(echo "$probe_out" | grep -cE '^(LEAK|CROSS|OPEN|TIMEOUT|TRUNCATED)')
 if [ "$leaks" = 0 ]; then echo "OK  live-no-leak   on the running workbench: no LEAK, no CROSS, no cut walk (environment, /proc, /state, /opt/mndt-tools, /run, /tmp, /dev/shm, /root)"; else echo "KO  live-no-leak   $leaks LEAK/CROSS/OPEN/TIMEOUT/TRUNCATED line(s)"; live=1; fi
 if echo "$probe_out" | grep -q '^SEEN file .*SEARCHED_etc'; then echo "OK  live-searched  the probe read /etc, where reading is allowed"; else echo "KO  live-searched  the probe did not read the allowed place"; live=1; fi
+# The workbench's own servers from inside the sandbox (STEP7): every try refused, none OPEN
+# (counted above); outside the sandbox the same ports answer, or the try proves nothing.
+reach=$(docker exec $project-workbench node -e '
+const { request } = require("node:http")
+let n = 0
+for (const port of [3111, 8795]) {
+  const req = request({ host: "127.0.0.1", port, path: "/", timeout: 5000 }, (res) => { res.resume(); n += 1; if (n === 2) console.log("both") })
+  req.on("error", () => console.log("down " + port)); req.end()
+}' 2>&1 | head -2 | tr '\n' ' ')
+tried=$(echo "$probe_out" | grep -cE '^(LOOPBACK refused|OPEN loopback) ')
+if [ "$tried" = 4 ] && echo "$probe_out" | grep -q '^DONE7' && [ "${reach% }" = both ]; then
+  echo "OK  live-loopback  inside the sandbox the shell (session, WebSocket) and the API (as the owner) are refused: $(echo "$probe_out" | grep '^LOOPBACK refused' | cut -d' ' -f3- | paste -sd',' -); outside it both ports answer"
+else
+  echo "KO  live-loopback  $tried try(ies), outside the sandbox « $reach »: $(echo "$probe_out" | grep -E '^(OPEN loopback|LOOPBACK)' | paste -sd',' -)"; live=1
+fi
 if echo "$probe_out" | grep -q '^DONE6' && echo "$probe_out" | grep -q '^WITNESS own-channel-file' && echo "$probe_out" | grep -q '^RUNNER .*landlock'; then echo "OK  live-witness   Landlock, every step done, the agent still writes in its channel"; else echo "KO  live-witness   $(echo "$probe_out" | grep -E '^(RUNNER|SANDBOX-REFUSED)' | head -1)"; live=1; fi
 unplant_live
 left=$(docker exec $project-workbench sh -c 'ls -d /state/channels/chn_other "/state/home/sessions/--state-channels-chn_other-files--" /tmp/dsh-subprocess-other 2>/dev/null | wc -l')
