@@ -162,6 +162,25 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     expect(/\.mw-ctx-actions \{[^}]*gap:/u.test(TEAM_CSS)).toBe(true)
   })
 
+  it('its gestures are the decision card\'s buttons, apart, in a panel of one width', async () => {
+    show([note('n1', 'person', you, 'Je préfère le matin')])
+    fireEvent.click(await more())
+    // The menu: outlined buttons, as « Refuser », never underlined links.
+    const menu = screen.getByRole('button', { name: 'Partager avec un canal' }).parentElement
+    expect(menu?.className).toBe('mw-note-panel mw-decide-buttons')
+    expect([...(menu?.querySelectorAll('button') ?? [])].map(b => b.className)).toEqual(['mw-secondary', 'mw-secondary'])
+    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    // « Partager » filled as « Valider », « Annuler » outlined as « Refuser ».
+    const box = screen.getByTestId('memory-share')
+    expect(box.className).toBe('mw-note-panel')
+    expect(within(box).getByRole('button', { name: 'Partager' }).className).toBe('mw-primary')
+    expect(within(box).getByRole('button', { name: 'Annuler' }).className).toBe('mw-secondary')
+    // One width whatever the sentence: the list does not move from # Compta to Sophie; a long sentence wraps.
+    const { TEAM_CSS } = await import('../src/client/teamStyles.ts')
+    expect(/\.mw-note-panel \{ width: 360px;/u.test(TEAM_CSS)).toBe(true)
+    expect(/\.mw-note-panel \.mw-ctx-small \{ overflow-wrap: anywhere;/u.test(TEAM_CSS)).toBe(true)
+  })
+
   it('my personal note: shared with a channel or a direct I am in, never my lane nor a channel I am not in; who reads it said first', async () => {
     const chat = show([note('n1', 'person', you, 'Je préfère le matin')])
     const share = vi.spyOn(chat, 'shareNote' as never)
