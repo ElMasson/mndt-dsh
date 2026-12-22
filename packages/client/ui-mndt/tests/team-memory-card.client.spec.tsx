@@ -170,7 +170,7 @@ describe('a memory card being written (`writing`, #195)', () => {
     expect(card.getAttribute('data-state')).toBe('writing')
     expect(card.textContent).toContain('En cours d\'écriture')
     expect(screen.getByTestId('card-writing').textContent).toBe('Validée : la note s\'écrit dans la mémoire.')
-    expect(card.textContent).not.toContain('Rejetée')
+    expect(card.textContent).not.toContain('Refusée')
     expect(within(card).queryAllByRole('button')).toHaveLength(0)
   })
 
@@ -181,7 +181,7 @@ describe('a memory card being written (`writing`, #195)', () => {
       expect(card.getAttribute('data-state')).toBe('unknown')
       expect(within(card).getByTestId('card-state-unknown').textContent).toBe('Cette carte est dans un état que cette page ne connaît pas : rien à faire ici.')
       expect(card.textContent).toContain('État inconnu')
-      expect(card.textContent).not.toContain('Rejetée')
+      expect(card.textContent).not.toContain('Refusée')
       expect(within(card).queryAllByRole('button')).toHaveLength(0)
     }
   })
@@ -203,10 +203,11 @@ describe('a personal note\'s card born in a team channel', () => {
   it('shows once, in the person\'s lane; never in the team channel', async () => {
     await thread(lane)
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(1) })
-    expect(within(screen.getByTestId('loose-cards')).getByTestId('chat-card')).toBeTruthy()
+    // At its date in the thread (α), never pinned in a block at the bottom.
+    expect(within(screen.getByTestId('loose-card')).getByTestId('chat-card')).toBeTruthy()
     await thread(channel)
     expect(screen.queryByTestId('chat-card')).toBeNull()
-    expect(screen.queryByTestId('loose-cards')).toBeNull()
+    expect(screen.queryByTestId('loose-card')).toBeNull()
   })
 })
 
@@ -246,5 +247,79 @@ describe('a memory card in the advanced page\'s thread (C on #196): the same car
     expect(validate()?.disabled).toBe(true)
     expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
     expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
+  })
+})
+
+describe('a note to move shows its text, read as the reader may read it (beta, ticket 2)', () => {
+  const move = {
+    id: 'apr_9', kind: 'propose_memory_scope', title: 'Déplacer une note', requestedBy: you, requestedAt: at, state: 'pending',
+    memoryScopeProposal: { noteId: 'mem_7', scope: { kind: 'company', id: 'space' }, audience: { minRole: 'viewer', domains: [] } },
+  } as unknown as ThreadCard
+  const note = {
+    id: 'mem_7', scope: { kind: 'person', id: you }, kind: 'fact', text: 'Sodiac paie à 60 jours.', createdBy: you, createdAt: at,
+  }
+  const show = (readNotes: () => Promise<unknown>): void => {
+    cleanup()
+    render((
+      <WebCard
+        you={undefined} card={move} canDecide onDecide={vi.fn(async () => undefined)} channel={channel}
+        agents={new Map([[agent.id, agent]])} readNotes={readNotes} t={chatFrench}
+      />
+    ))
+  }
+
+  it('the note readable: its text, asked once, every scope at once', async () => {
+    const readNotes = vi.fn(async () => ({ notes: [note] }))
+    show(readNotes)
+    expect((await screen.findByTestId('memory-scope-text')).textContent).toBe('Sodiac paie à 60 jours.')
+    expect(readNotes).toHaveBeenCalledTimes(1)
+  })
+
+  it('not among the notes the reader may read: neither text nor error', async () => {
+    const readNotes = vi.fn(async () => ({ notes: [{ ...note, id: 'mem_8' }] }))
+    show(readNotes)
+    await waitFor(() => { expect(readNotes).toHaveBeenCalledTimes(1) })
+    await Promise.resolve()
+    expect(screen.queryByTestId('memory-scope-text')).toBeNull()
+    expect(screen.queryByTestId('memory-scope-unread')).toBeNull()
+  })
+
+  it.each([
+    ['an answer that is no list', async () => ({ notes: 'illisible' })],
+    ['a refusal', async () => { throw new Error('SQLITE_BUSY /srv/memory.db') }],
+  ])('%s: a fixed line, never a raw reason', async (_, readNotes) => {
+    show(readNotes)
+    expect((await screen.findByTestId('memory-scope-unread')).textContent).toBe('Le texte de la note n\'a pas pu être lu.')
+    expect(document.body.textContent).not.toContain('SQLITE')
+  })
+
+  it('in a channel, under the message that asked it: read through the face too (the WebMessage path)', async () => {
+    const asked = { id: 'msg_1', channelId: channel.id, author: { kind: 'human', email: you }, text: 'Déplace-la', mentions: [], createdAt: at, updatedAt: at }
+    const chat = createMockChat({ you, agents: [agent], channels: [channel], memory: [note], messages: [asked] }, () => Date.parse(at))
+    const memory = vi.spyOn(chat, 'memory' as never)
+    cleanup()
+    const cards = [{ ...move, channelId: channel.id, messageId: 'msg_1' }]
+    render(
+      <ChannelThread
+        chat={chat} channel={channel} agents={[agent]} cards={cards} canDecide onDecide={vi.fn()} t={chatFrench} pollMs={10_000}
+      />,
+    )
+    expect((await screen.findByTestId('memory-scope-text')).textContent).toBe('Sodiac paie à 60 jours.')
+    expect(screen.queryByTestId('loose-card')).toBeNull()
+    expect(memory).toHaveBeenCalledWith({})
+  })
+
+  it('in a channel, a free card (the looseCard path): read through the face without a scope', async () => {
+    const chat = createMockChat({ you, agents: [agent], channels: [channel], memory: [note] }, () => Date.parse(at))
+    const memory = vi.spyOn(chat, 'memory' as never)
+    cleanup()
+    const cards = [{ ...move, channelId: channel.id }]
+    render(
+      <ChannelThread
+        chat={chat} channel={channel} agents={[agent]} cards={cards} canDecide onDecide={vi.fn()} t={chatFrench} pollMs={10_000}
+      />,
+    )
+    expect((await screen.findByTestId('memory-scope-text')).textContent).toBe('Sodiac paie à 60 jours.')
+    expect(memory).toHaveBeenCalledWith({})
   })
 })

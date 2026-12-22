@@ -615,7 +615,8 @@ function parallelTurn(turn: ChatTurn, steps: readonly TurnStep[], agents: Readon
         <p className="mw-turn-unchecked" role="note" data-testid="turn-no-part">{t('coordNoPart')}</p>
       ) : synthesised ? undefined : (
         <p className="mw-turn-unchecked" role="note" data-testid="turn-not-synthesised">
-          {t('coordNotSynthesised', { reason: synthesis.notes?.[0] ?? t('coordVerdictSkipped') })}
+          {/* A fixed line: why it was not synthesised is in the synthesis step below, in the host's sentence. */}
+          {t('coordNotSynthesised')}
         </p>
       )}
       {stepsList(steps, agents, t, !synthesised)}

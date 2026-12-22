@@ -274,7 +274,7 @@ describe('a parallel turn in the feed (#85)', () => {
     ]), byId, chatFrench)}</>)
     expect(screen.getByTestId('chat-turn-cost').textContent).toContain('1 part sur 2')
     expect(screen.getByTestId('chat-turn-cost').textContent).not.toContain('synthèse par')
-    expect(screen.getByTestId('turn-not-synthesised').textContent).toBe('Non synthétisé : le coût du tour atteindrait sa borne (1 €). Les parts sont dans le détail ci-dessous.')
+    expect(screen.getByTestId('turn-not-synthesised').textContent).toBe('Non synthétisé. Les parts sont dans le détail ci-dessous.')
     const steps = screen.getByTestId('turn-steps')
     expect(steps instanceof HTMLDetailsElement && steps.open).toBe(true)
     expect(steps.textContent).toContain('Part manquante @relecteur')

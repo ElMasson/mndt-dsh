@@ -144,6 +144,9 @@ export function createHttpChat(
     createSkill: async markdown => writtenOf(await post<Record<string, unknown>>('/skills', { markdown })),
     updateSkill: async (slug, change) => writtenOf(await post<Record<string, unknown>>(`/skills/${id(slug)}`, change)),
     eraseMemory: async (noteId) => { await remove<unknown>(`/memory/${id(noteId)}`) },
+    shareNote: async (noteId, channelId) => {
+      await post<unknown>(`/memory/${id(noteId)}/scope`, { scope: { kind: 'group', id: channelId } })
+    },
     connections: async () => get<unknown>('/me/connections'),
     connectKey: async (connector, key) => { await post<unknown>(`/me/connections/${id(connector)}/key`, { key }) },
     disconnect: async (connector) => { await remove<unknown>(`/me/connections/${id(connector)}`) },

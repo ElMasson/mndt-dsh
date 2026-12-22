@@ -9,6 +9,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
+import { isHostDown } from './hostDown.ts'
 import type { ChatFace, ChatTurn } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { dayLong } from './format.ts'
@@ -92,6 +93,10 @@ export function refusalOf(failure: unknown, label: string, t: ChatTranslate, ges
   const code = failure instanceof ChatRefusal ? failure.code : undefined
   if (code === 'key-rejected') return t('myConnKeyRejected', { label })
   if (code === 'connector-busy') return t('myConnBusy')
+  // Momentary, never a refusal for good (C on the 12th): the vault or the list could not be read now.
+  if (code === 'vault-unavailable') return t('vaultUnavailable')
+  if (code === 'connections-unreadable') return t('myConnMomentary')
+  if (isHostDown(failure)) return t('myConnMomentary')
   return t(gesture === 'connect' ? 'myConnRefused' : 'myConnDisconnectRefused')
 }
 

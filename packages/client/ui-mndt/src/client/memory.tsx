@@ -13,6 +13,7 @@ import { when } from './format.ts'
 import { Icon } from './Icons.tsx'
 import type { IconName } from './Icons.tsx'
 import { shownName } from './TeamFeed.tsx'
+import { reasonOf } from './ChannelView.tsx'
 
 export const ROLES = ['viewer', 'operator', 'admin', 'owner'] as const
 /** Who reads a company's note. */
@@ -214,6 +215,7 @@ export function memoryProposalOf(card: { readonly kind: string }): MemoryProposa
 
 /** The core's stable reasons (`refusedBecause`), each said in a fixed sentence; any other, the generic one. */
 const REFUSALS: Readonly<Record<string, ChatKey>> = {
+  'not-personal': 'memoryRefused_notPersonal',
   'person-only': 'memoryRefused_personOnly',
   'member-only': 'memoryRefused_memberOnly',
   'owner-or-admin': 'memoryRefused_ownerOrAdmin',
@@ -262,17 +264,33 @@ export function memoryScopeProposalOf(card: object): MemoryScopeProposal | undef
   return { noteId, scope, ...(audience === undefined ? {} : { audience }) }
 }
 
-/** The whole move, read-only: where the note goes, and who reads it there. */
+/**
+ * @param raw - `GET /memory` as served. @param noteId - the note a move is about.
+ * @returns whether the answer is a readable list, and the note's text when it is among it.
+ */
+export function noteTextIn(raw: unknown, noteId: string): { readonly listed: boolean; readonly text?: string } {
+  const rows = recordOf(raw)?.notes
+  if (!Array.isArray(rows)) return { listed: false }
+  const text = rows.map(noteOf).find(n => n?.id === noteId)?.text
+  return text === undefined ? { listed: true } : { listed: true, text }
+}
+
+/** The whole move, read-only: the note's text, where it goes, and who reads it there. */
 export function MemoryScopeSheet(props: {
   readonly proposal: MemoryScopeProposal
   readonly where: string
   /** The audience's domain names hidden (`domainsMasked`). */
   readonly masked?: boolean
+  /** The note as the reader may read it: its text, or none (not shown, and said); undefined while read. */
+  readonly note?: { readonly text: string | undefined } | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { proposal, t } = props
   return (
     <div className="mw-context" data-testid="memory-scope-proposal">
+      {props.note === undefined ? undefined : props.note.text === undefined
+        ? <p className="mw-ctx-muted" data-testid="memory-scope-unread">{t('proposeMemoryScopeUnread')}</p>
+        : <p className="mw-memory-text" data-testid="memory-scope-text">{props.note.text}</p>}
       <p className="mw-memory-meta">
         <span>{t('memoryMoveTo', { where: props.where })}</span>
         {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t, props.masked) })}</span>}
@@ -304,54 +322,145 @@ export function MemoryProposalSheet(props: {
   )
 }
 
-/** Erase a note for good: folded, then confirmed in place. No undo, and none promised. */
-function EraseNote(props: {
-  readonly erase: () => Promise<void>
+/** What the core's refusal of a share says, by its code (integ a44ab5ec2b, api.ts POST /memory/:id/scope). */
+const SHARE_REFUSALS: Readonly<Record<string, ChatKey>> = {
+  'not-personal': 'memoryShareNotPersonal',
+  'not-author': 'memoryShareNotAuthor',
+  'unknown-channel': 'memoryShareUnknownChannel',
+  'not-a-member': 'memoryShareNotMember',
+  'not-found': 'memoryShareGone',
+}
+
+/** A channel a note may be shared with, as the reader names it, and who will read it there. */
+export interface ShareTarget {
+  readonly id: string
+  readonly label: string
+  /** Its people, as the page names them. */
+  readonly readers: readonly string[]
+}
+
+/**
+ * A note's « … »: always visible (no hover), at its top right. It offers what the reader may do
+ * with it: « Partager avec un canal » on their own personal note, « Effacer » to an owner.
+ * Nothing to offer, no « … ».
+ */
+function NoteMenu(props: {
+  readonly erase?: (() => Promise<void>) | undefined
+  readonly share?: ((channelId: string) => Promise<void>) | undefined
+  readonly targets: readonly ShareTarget[]
   readonly days: number | undefined
   readonly onErased: () => void
+  readonly onShared: (target: ShareTarget) => void
   readonly t: ChatTranslate
 }): ReactNode {
   const { t } = props
-  const [step, setStep] = useState<'closed' | 'open' | 'confirm'>('closed')
+  const [step, setStep] = useState<'closed' | 'open' | 'share' | 'confirm'>('closed')
   const [busy, setBusy] = useState(false)
-  const [refused, setRefused] = useState(false)
+  const [refused, setRefused] = useState<string | undefined>(undefined)
+  const [chosen, setChosen] = useState<string | undefined>(undefined)
   const inFlight = useRef(false)
-  const erase = async (): Promise<void> => {
+  const sharable = props.share !== undefined && props.targets.length > 0
+  if (!sharable && props.erase === undefined) return undefined
+  const run = async (act: () => Promise<void>, done: () => void, words: (failure: unknown) => string): Promise<void> => {
     if (inFlight.current) return
     inFlight.current = true
     setBusy(true)
-    setRefused(false)
+    setRefused(undefined)
     try {
-      await props.erase()
-      props.onErased()
-    } catch {
-      setRefused(true)
+      await act()
+      done()
+    } catch (failure) {
+      setRefused(words(failure))
     }
     inFlight.current = false
     setBusy(false)
   }
-  if (step === 'closed') {
-    return <button type="button" className="mw-text-button" aria-label={t('memoryMore')} onClick={() => { setStep('open') }}>…</button>
-  }
-  if (step === 'open') {
-    return (
-      <div className="mw-ctx-actions">
-        <button type="button" className="mw-text-button" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
-        <button type="button" className="mw-text-button" onClick={() => { setStep('closed') }}>{t('cancel')}</button>
-      </div>
-    )
-  }
+  const close = (): void => { setStep('closed'); setRefused(undefined); setChosen(undefined) }
+  const target = props.targets.find(c => c.id === chosen)
   return (
-    <div data-testid="memory-erase-confirm">
-      <p className="mw-ctx-small">
-        {t('memoryEraseAsk')}
-        {' '}{props.days === undefined ? t('memoryEraseBackups') : t(props.days === 1 ? 'memoryEraseDay' : 'memoryEraseDays', { n: props.days })}
-      </p>
-      {refused ? <p className="mw-ctx-error" role="alert">{t('memoryEraseRefused')}</p> : undefined}
-      <div className="mw-ctx-actions">
-        <button type="button" className="mw-text-button" data-tone="danger" disabled={busy} onClick={() => { void erase() }}>{t('memoryErase')}</button>
-        <button type="button" className="mw-text-button" disabled={busy} onClick={() => { setStep('closed') }}>{t('cancel')}</button>
-      </div>
+    <div className="mw-note-menu">
+      <button
+        type="button"
+        className="mw-note-more"
+        data-testid="memory-more"
+        aria-label={t('memoryMore')}
+        aria-expanded={step !== 'closed'}
+        onClick={() => { if (step === 'closed') setStep('open'); else close() }}
+      >
+        …
+      </button>
+      {step !== 'open' ? undefined : (
+        <div className="mw-ctx-actions">
+          {!sharable ? undefined : (
+            <button type="button" className="mw-text-button" onClick={() => { setStep('share') }}>{t('memoryShare')}</button>
+          )}
+          {props.erase === undefined ? undefined : (
+            <button type="button" className="mw-text-button" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
+          )}
+          <button type="button" className="mw-text-button" onClick={close}>{t('cancel')}</button>
+        </div>
+      )}
+      {step !== 'share' || props.share === undefined ? undefined : (
+        <div data-testid="memory-share">
+          <label className="mw-field">
+            {t('memoryShareWith')}
+            <select className="mw-input" value={chosen ?? ''} onChange={(event) => { setChosen(event.target.value || undefined); setRefused(undefined) }}>
+              <option value="">{t('memoryShareChoose')}</option>
+              {props.targets.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          </label>
+          {/* Who will read it, said before the click: the channel's people, by name. */}
+          {target === undefined ? undefined : (
+            <p className="mw-ctx-small" data-testid="memory-share-readers">
+              {t('memoryShareReaders', { where: target.label, who: target.readers.join(', ') })}
+            </p>
+          )}
+          {refused === undefined ? undefined : <p className="mw-ctx-error" role="alert">{refused}</p>}
+          <div className="mw-ctx-actions">
+            <button
+              type="button"
+              className="mw-text-button"
+              disabled={busy || target === undefined}
+              onClick={() => {
+                const share = props.share
+                if (target === undefined || share === undefined) return
+                void run(() => share(target.id), () => { close(); props.onShared(target) }, (failure) => {
+                  const code = failure instanceof ChatRefusal ? failure.code : undefined
+                  const key = code !== undefined && Object.hasOwn(SHARE_REFUSALS, code) ? SHARE_REFUSALS[code] : undefined
+                  return key === undefined ? reasonOf(failure, t) : t(key)
+                })
+              }}
+            >
+              {t('memoryShareConfirm')}
+            </button>
+            <button type="button" className="mw-text-button" disabled={busy} onClick={close}>{t('cancel')}</button>
+          </div>
+        </div>
+      )}
+      {step !== 'confirm' || props.erase === undefined ? undefined : (
+        <div data-testid="memory-erase-confirm">
+          <p className="mw-ctx-small">
+            {t('memoryEraseAsk')}
+            {' '}{props.days === undefined ? t('memoryEraseBackups') : t(props.days === 1 ? 'memoryEraseDay' : 'memoryEraseDays', { n: props.days })}
+          </p>
+          {refused === undefined ? undefined : <p className="mw-ctx-error" role="alert">{refused}</p>}
+          <div className="mw-ctx-actions">
+            <button
+              type="button"
+              className="mw-text-button"
+              data-tone="danger"
+              disabled={busy}
+              onClick={() => {
+                const erase = props.erase
+                if (erase !== undefined) void run(erase, props.onErased, () => t('memoryEraseRefused'))
+              }}
+            >
+              {t('memoryErase')}
+            </button>
+            <button type="button" className="mw-text-button" disabled={busy} onClick={close}>{t('cancel')}</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -362,8 +471,10 @@ const TABS: readonly { readonly scope: MemoryScope; readonly icon: IconName }[] 
 
 /** The memory place: four tabs, a search; `fallback` where the core serves no memory yet. */
 export function MemoryScreen(props: {
-  readonly face: Pick<ChatFace, 'memory' | 'eraseMemory'>
+  readonly face: Pick<ChatFace, 'memory' | 'eraseMemory' | 'shareNote'>
   readonly channels: readonly ChatChannel[]
+  /** The reader: their own personal notes may be shared with a channel. */
+  readonly you?: string | undefined
   readonly agents: readonly ChatAgent[]
   readonly names?: Readonly<Record<string, string>> | undefined
   readonly title: string
@@ -378,11 +489,12 @@ export function MemoryScreen(props: {
   const [state, setState] = useState<'ok' | 'failed' | 'absent'>('ok')
   const [days, setDays] = useState<number | undefined>(undefined)
   const [erased, setErased] = useState(false)
+  const [shared, setShared] = useState<string | undefined>(undefined)
   useEffect(() => {
-    if (!erased) return
-    const timer = setTimeout(() => { setErased(false) }, 5000)
+    if (!erased && shared === undefined) return
+    const timer = setTimeout(() => { setErased(false); setShared(undefined) }, 5000)
     return () => { clearTimeout(timer) }
-  }, [erased])
+  }, [erased, shared])
   const asked = useRef(0)
   const load = useCallback(async (): Promise<void> => {
     if (face.memory === undefined) return
@@ -424,6 +536,22 @@ export function MemoryScreen(props: {
     const agent = props.agents.find(a => a.id === note.scope.id)
     return agent === undefined ? t('memoryPlaceUnknown') : `@${agent.handle}`
   }
+  // Where a note may go: a channel or a direct the reader is in (the core refuses a lane), its people named.
+  const you = props.you?.trim().toLowerCase()
+  const targets: readonly ShareTarget[] = you === undefined ? [] : props.channels
+    .filter(c => c.kind !== 'solo' && c.members.some(m => m.trim().toLowerCase() === you))
+    .map((c) => {
+      const others = c.members.filter(m => m.trim().toLowerCase() !== you).map(m => shownName(m, props.names))
+      return {
+        id: c.id,
+        label: c.kind === 'team' ? `# ${c.title || c.name}` : others.join(', '),
+        readers: c.members.map(m => shownName(m, props.names)),
+      }
+    })
+  const eraseMemory = face.eraseMemory?.bind(face)
+  const shareNote = face.shareNote?.bind(face)
+  const mineToShare = (note: MemoryNote): boolean =>
+    note.scope.kind === 'person' && you !== undefined && note.createdBy.trim().toLowerCase() === you
   const places = new Map<string | undefined, MemoryNote[]>()
   for (const note of notes ?? []) places.set(placeOf(note), [...places.get(placeOf(note)) ?? [], note])
   return (
@@ -456,6 +584,9 @@ export function MemoryScreen(props: {
       />
       <div role="tabpanel" aria-label={t(`memoryTab_${scope}`)} className="mw-memory-column">
         {erased ? <p className="mw-ctx-small" role="status" data-testid="memory-erased">{t('memoryErased')}</p> : undefined}
+        {shared === undefined ? undefined : (
+          <p className="mw-ctx-small" role="status" data-testid="memory-shared">{t('memoryShared', { where: shared })}</p>
+        )}
         {state === 'failed' ? <p className="mw-empty" role="alert">{t('memoryUnreadable')}</p> : undefined}
         {state === 'ok' && notes === undefined ? <p className="mw-empty">{t('memoryLoading')}</p> : undefined}
         {notes?.length === 0 ? <p className="mw-memory-none">{t(q === '' ? 'memoryNone' : 'memoryNoneFound')}</p> : undefined}
@@ -464,19 +595,25 @@ export function MemoryScreen(props: {
             {place === undefined ? undefined : <h2 className="mw-memory-title">{place}</h2>}
             {rows.map(note => (
               <MemoryCard key={note.id} note={note} names={props.names} t={t}>
-                {!note.canErase || face.eraseMemory === undefined ? undefined : (
-                  <EraseNote
-                    erase={() => face.eraseMemory?.(note.id) ?? Promise.resolve()}
-                    days={days}
-                    onErased={() => {
-                      setErased(true)
-                      // Gone at once here too; the list read again confirms it.
-                      setNotes(held => held?.filter(n => n.id !== note.id))
-                      void load()
-                    }}
-                    t={t}
-                  />
-                )}
+                <NoteMenu
+                  erase={!note.canErase || eraseMemory === undefined ? undefined : () => eraseMemory(note.id)}
+                  share={!mineToShare(note) || shareNote === undefined ? undefined : channelId => shareNote(note.id, channelId)}
+                  targets={targets}
+                  days={days}
+                  onErased={() => {
+                    setErased(true)
+                    // Gone at once here too; the list read again confirms it.
+                    setNotes(held => held?.filter(n => n.id !== note.id))
+                    void load()
+                  }}
+                  onShared={(target) => {
+                    setShared(target.label)
+                    // It is the channel's now: gone from « Personnel », found under « Canaux ».
+                    setNotes(held => held?.filter(n => n.id !== note.id))
+                    void load()
+                  }}
+                  t={t}
+                />
               </MemoryCard>
             ))}
           </section>

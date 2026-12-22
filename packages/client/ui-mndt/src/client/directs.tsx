@@ -78,6 +78,7 @@ export function directRefusal(failure: unknown, t: ChatTranslate): string {
   if (code === 'too-many-members') return t('directTooMany')
   if (code === 'not-a-member') return t('directNotMember')
   if (code === 'no-one-else') return t('directNoOneElse')
+  if (code === 'invalid-members') return t('directInvalidMembers')
   return t('directRefused')
 }
 
