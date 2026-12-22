@@ -1712,7 +1712,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // channel who may decide, or by any decider when no member of its channel
         // may (visibility.ts). Unreadable reads as absent, never as forbidden.
         const card = (await service.snapshot()).approvals.find(candidate => candidate.id === id)
-        if (card === undefined || !canReadApproval(await readerOf(identity), card)) return respond(404, { error: `no approval ${id}` })
+        // A card that moves a note is its author's alone (visibility.ts); left pending, a decider
+        // (rights.write) may still reject it, never read the note it names (C on #213).
+        const decides = async (): Promise<boolean> => {
+          const table = await grants.grants()
+          return table.ok && can(table.grants, identity, 'rights.write').allowed
+        }
+        const abandoned = card?.kind === 'propose_memory_scope' && parseBody(request.body).decision === 'rejected' && await decides()
+        if (card === undefined || (!abandoned && !canReadApproval(await readerOf(identity), card))) return respond(404, { error: `no approval ${id}` })
         // A connection card (contract of 04/12, §4): never approved by a decision (it is when the host sees the
         // connection made or removed); « Pas maintenant » by its requester alone, with no reason needed.
         if (card.kind === 'propose_connection') {
@@ -1756,7 +1763,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             }
           }
           const readable = (state: WorkbenchState, approval: Approval): boolean =>
-            canReadApproval(readerIn(state, table, identity), approval)
+            abandoned || canReadApproval(readerIn(state, table, identity), approval)
           // The card's transition first, inside the state's own write (a card no longer pending is refused):
           // two approvals at once make one decision, then one note (C on #195). Approved, it is first
           // `writing`: decided, its note to write; replayed until it is written or the card pending again.
