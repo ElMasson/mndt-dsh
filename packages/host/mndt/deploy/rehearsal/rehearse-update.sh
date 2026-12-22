@@ -538,6 +538,9 @@ esac
 if [ "$roles_ok" = 1 ]; then echo "OK  roles-installed  before the update: ${roles_before%% *}; the workbench reads its policy: $roles_read"
 else echo "KO  roles-installed  before the update: ${roles_before%% *}, kept $roles_kept; the workbench reads « $roles_read »"; fi
 
+# The objects as the update left them, before the checks below write their own (B7 compares).
+measure_snapshot
+
 step "B3 bis. the memory: its secrets, memory-migrate, the old notes copied once and where they belong, a dump that carries them"
 # The base's four secrets: written by this version's create-tenant.sh, 400, the base's uid (999). Their values are never read here.
 modes=""; secrets_ok=1

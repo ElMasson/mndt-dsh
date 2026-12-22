@@ -3,8 +3,13 @@
 #   A4  before the update: a propose_memory_scope card of the eleventh toward a lane (some are left
 #       on the real instance), then the inventory (channels, pending cards, tasks, roles, notes);
 #       a member's poll of the page starts, every second;
-#   B7  after it: the poll stopped, its longest cut said (update-outage); the same inventory, every
-#       count kept (update-data-kept); the eleventh's card refused cleanly (update-old-scope-card);
+#   A4  then the preparation checks itself (update-setup): the three cards read by the eleventh's
+#       API, the agent and both channels with an id, the task active; else the rehearsal stops there,
+#       before the update: a check on an empty preparation can neither pass nor accuse the product;
+#   B7  after it: the poll stopped, its longest cut said (update-outage); right after the update,
+#       before any check writes, every object of before (channel and its members, message, card, task,
+#       agent, note, the grants and roles files) still there, unchanged field by field; a field the twelfth adds is
+#       named (update-data-kept); the eleventh's card refused cleanly (update-old-scope-card);
 #   A4/B7 tasks: two channels made on the eleventh, its general team channel's agent in both, then
 #       taken out of the second; a propose_schedule card of the eleventh in each, the first approved
 #       there (a task, active). After the update: the second's card is not approved, with a readable
@@ -37,6 +42,29 @@ measure_inventory() {
   echo "channels=$channels pending=$pending schedules=$schedules roles=$roles notes-owner=$notes_owner notes-admin=$notes_admin"
 }
 
+# Every object an update must keep, keyed « kind:id », as the instance holds or serves them: the
+# channels (their members in them), messages, cards, tasks and agents of state.json, the notes the
+# owner and the admin read, the grants file.
+measure_objects() { # <file>
+  local state notes_owner notes_admin
+  state=$(docker exec $project-workbench cat /state/state.json 2>/dev/null)
+  notes_owner=$(measure_api GET /memory | cut -d' ' -f2-)
+  notes_admin=$(measure_api GET /memory '' "$admin" | cut -d' ' -f2-)
+  local roles=null; [ -f "$data/roles.json" ] && roles=$(cat "$data/roles.json")
+  jq -n --argjson s "${state:-null}" --argjson no "${notes_owner:-null}" --argjson na "${notes_admin:-null}" --argjson r "$roles" --slurpfile g "$data/grants.json" '
+    def keyed($kind; $list): [($list // [])[] | {key: "\($kind):\(.id)", value: .}];
+    (keyed("channel"; $s.channels) + keyed("message"; $s.messages) + keyed("card"; $s.approvals)
+      + keyed("task"; $s.schedules) + keyed("agent"; $s.agents)
+      + keyed("note-owner"; $no.notes) + keyed("note-admin"; $na.notes)
+      + [{key: "grants:file", value: $g[0]}] + (if $r == null then [] else [{key: "roles:file", value: $r}] end)) | from_entries' > "$1"
+}
+# Right after the update (B3), before the checks that write: the objects as the update left them.
+measure_snapshot() {
+  measure_objects "$root/objects-after.json"
+  measure_inventory_after=$(measure_inventory)
+  echo "    right after the update: $measure_inventory_after"
+}
+
 # A4: the eleventh's scope card, written in its state as the eleventh wrote them (no turn needed).
 measure_before() {
   local lane
@@ -44,7 +72,7 @@ measure_before() {
   [ -z "$lane" ] && lane=$(measure_api GET /channels | cut -d' ' -f2- | jq -r '[.channels[]? | select(.kind == "solo")][0].id // empty')
   # The tasks' channels, made by the eleventh's own API: its general team channel's agent in both,
   # then taken out of the second (as a member would, between the ask and the approval).
-  measure_agent=$(docker exec $project-workbench cat /state/state.json | jq -r '[.channels[]? | select(.kind == "team") | .agents[]?][0] // empty')
+  measure_agent=$(docker exec $project-workbench cat /state/state.json | jq -r '[.agents[]? | select(.retiredAt == null)][0].id // empty')
   measure_kept=$(measure_api POST /channels "{\"name\":\"onzieme-taches\",\"members\":[\"$owner\",\"$viewer\"],\"agents\":[\"$measure_agent\"]}" | cut -d' ' -f2- | jq -r '.channel.id // empty')
   measure_left=$(measure_api POST /channels "{\"name\":\"onzieme-sans-agent\",\"members\":[\"$owner\",\"$viewer\"],\"agents\":[\"$measure_agent\"]}" | cut -d' ' -f2- | jq -r '.channel.id // empty')
   echo "    the tasks' channels: kept $measure_kept, left $measure_left, agent $measure_agent; agent taken out: $(measure_api POST "/channels/$measure_left/agents" "{\"remove\":[\"$measure_agent\"]}" | cut -d' ' -f1)"
@@ -62,15 +90,37 @@ measure_before() {
       requestedBy: $o, channelId: $lane, requestedByAgent: {id: "agt_eleventh", handle: "assistant"},
       memoryScopeProposal: {noteId: "mem_eleventh", scope: {kind: "group", id: $lane}}, createdAt: "2026-12-20T09:00:00.000Z"},
       task("apr_eleventh_task_kept"; $kept), task("apr_eleventh_task_left"; $left)]' \
-    "$data/state.json" > "$root/state.next" && cat "$root/state.next" > "$data/state.json" && rm -f "$root/state.next"
+    "$data/state.json" > "$root/state.next" || die update-setup "the eleventh's cards could not be composed into its state"
+  # state.json is the container user's: written in place (same inode) by a throwaway container under
+  # its owner; its owner and mode checked before and after.
+  local owned_before owned_after
+  owned_before=$(stat -c '%u:%g %a' "$data/state.json")
+  docker run --rm -i --user "${owned_before%% *}" -v "$data:/live" --entrypoint sh "$old_image" -c 'cat > /live/state.json' < "$root/state.next" \
+    || die update-setup "the eleventh's cards could not be written into its state"
+  owned_after=$(stat -c '%u:%g %a' "$data/state.json")
+  [ "$owned_before" = "$owned_after" ] || die update-setup "state.json was $owned_before, is $owned_after after the cards were written"
+  rm -f "$root/state.next"
   docker start $project-workbench >/dev/null
   health 80 || echo "the eleventh did not answer again after its cards were written"
   # The first card approved by the eleventh: a task, active, that the twelfth must keep running.
   measure_task=$(curl -s -m 20 -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' -H 'x-mndt-shows-proposal: 1' \
     --data-binary '{"decision":"approved"}' http://127.0.0.1:18080/mndt-api/approvals/apr_eleventh_task_kept/decide | jq -r '.schedule.id // empty')
   echo "    the eleventh's task: ${measure_task:-NOT approved}"
+  # The preparation checks itself, through the eleventh's own API: else nothing after it means anything.
+  local cards schedules setup=""
+  cards=$(measure_api GET '/approvals?state=all' | cut -d' ' -f2- | jq -r '[.approvals[]? | "\(.id)=\(.state)"] | join(" ")' 2>/dev/null)
+  schedules=$(measure_api GET /schedules | cut -d' ' -f2- | jq -r --arg t "$measure_task" '[.schedules[]? | select(.id == $t) | .state][0] // empty' 2>/dev/null)
+  for want in apr_eleventh_scope=pending apr_eleventh_task_left=pending apr_eleventh_task_kept=approved; do
+    case " $cards " in *" $want "*) ;; *) setup="$setup card $want not read;" ;; esac
+  done
+  [ -n "$measure_agent" ] || setup="$setup no agent;"
+  [ -n "$measure_kept" ] && [ -n "$measure_left" ] || setup="$setup a channel without id (kept « $measure_kept », left « $measure_left »);"
+  [ "$schedules" = active ] || setup="$setup task « $measure_task » is « $schedules », not active;"
+  [ -z "$setup" ] || die update-setup "the preparation is not there, the update is not run:$setup"
+  echo "OK  update-setup  the eleventh's API reads its scope card and both task cards (one approved), agent $measure_agent, channels $measure_kept and $measure_left, task $measure_task active"
   measure_lane=$lane
   measure_inventory_before=$(measure_inventory)
+  measure_objects "$root/objects-before.json"
   echo "    before the update: $measure_inventory_before (the eleventh's scope card toward the lane $lane included)"
   # A member's poll of the page: one line per second, « epoch status ».
   ( while :; do printf '%s %s\n' "$(date +%s.%N | cut -c1-14)" "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "x-forwarded-email: $viewer" http://127.0.0.1:18080/mndt-api/me)"; sleep 1; done ) \
@@ -84,14 +134,21 @@ measure_after() {
   kill "$measure_poll" 2>/dev/null
   cut=$(awk '$2 != 200 { if (from == "") from = $1; last = $1 } $2 == 200 && from != "" { gap = $1 - from; if (gap > max) max = gap; from = "" } END { printf "%.0f", max }' "$root/outage.log")
   echo "OK  update-outage  the longest cut a member saw (/me every second, from the update to the page back): ${cut:-0} s"
-  after=$(measure_inventory)
+  after=${measure_inventory_after:-$(measure_inventory)}
   echo "    after the update: $after"
-  local b a
-  b=$(printf '%s' "$measure_inventory_before" | sed 's/pending=[0-9]* //'); a=$(printf '%s' "$after" | sed 's/pending=[0-9]* //')
-  if [ "$b" = "$a" ] && [ "$(printf '%s' "$after" | sed -n 's/.*pending=\([0-9]*\).*/\1/p')" -ge "$(printf '%s' "$measure_inventory_before" | sed -n 's/.*pending=\([0-9]*\).*/\1/p')" ]; then
-    echo "OK  update-data-kept  channels, tasks, roles and notes as before, no pending card lost: $after"
+  # Every object of before, right after the update: there, each of its fields unchanged; what the
+  # twelfth adds to it is named, not ignored.
+  local lost changed added objects
+  [ -f "$root/objects-after.json" ] || measure_objects "$root/objects-after.json"
+  objects=$(jq 'length' "$root/objects-before.json" 2>/dev/null)
+  lost=$(jq -r --slurpfile a "$root/objects-after.json" '[keys[] | select($a[0][.] == null)] | join(" ")' "$root/objects-before.json")
+  changed=$(jq -r --slurpfile a "$root/objects-after.json" '. as $b | [keys[] as $k | select($a[0][$k] != null) | ($b[$k] | if type == "object" then keys[] else empty end) as $f | select($a[0][$k][$f] != $b[$k][$f]) | "\($k).\($f)"] | join(" ")' "$root/objects-before.json")
+  added=$(jq -r --slurpfile a "$root/objects-after.json" '. as $b | [keys[] as $k | select($a[0][$k] != null and ($b[$k] | type) == "object") | ($a[0][$k] | keys[]) as $f | select($b[$k] | has($f) | not) | "\($k | split(":")[0]).\($f)"] | unique | join(" ")' "$root/objects-before.json")
+  echo "    fields the twelfth adds to the objects of before: ${added:-none}"
+  if [ "${objects:-0}" -gt 0 ] && [ -z "$lost" ] && [ -z "$changed" ]; then
+    echo "OK  update-data-kept  the $objects objects of before (channels and members, messages, cards, tasks, agents, notes, grants, roles) all there right after the update, each unchanged; added fields: ${added:-none}"
   else
-    echo "KO  update-data-kept  before « $measure_inventory_before », after « $after »"; ko=1
+    echo "KO  update-data-kept  of ${objects:-0} objects: lost « ${lost:-none} », changed « ${changed:-none} »"; ko=1
   fi
   rejected=$(measure_api POST /approvals/apr_eleventh_scope/decide '{"decision":"rejected","reason":"carte de la onzième"}')
   if [ "${rejected%% *}" = 200 ] && [ "$(printf '%s' "${rejected#* }" | jq -r '.approval.state')" = rejected ]; then
