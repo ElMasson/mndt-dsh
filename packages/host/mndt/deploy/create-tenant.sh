@@ -129,7 +129,10 @@ if [ -e "$vault_reader" ] || [ -L "$vault_reader" ]; then
   fi
   # Owned by who renders the tenant (root, in production): a file another account wrote could be changed behind it.
   if [ "$(stat -c %u "$vault_reader")" != "$(id -u)" ]; then
-    echo "refused: $conf/vault-reader.env is not owned by $(id -un) (chown it); nothing was written" >&2; exit 1
+    if [ "$(id -u)" = 0 ]; then
+      echo "refused: $conf/vault-reader.env is not owned by root (chown root:root it); nothing was written" >&2; exit 1
+    fi
+    echo "refused: $conf/vault-reader.env is not owned by $(id -un), who runs this (chown it); nothing was written" >&2; exit 1
   fi
   vault=1
 fi

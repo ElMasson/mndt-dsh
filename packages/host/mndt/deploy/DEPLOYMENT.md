@@ -814,4 +814,4 @@ Si Secret Manager ne répond pas, les connexions restent enregistrées mais inut
 **Modifier le fichier du lecteur : redémarrer le workbench ensuite.**
 - Le fichier est monté seul. Une rotation par renommage (éditeur, `mv`) n'est donc pas vue par le conteneur, qui garde l'ancien fichier.
 - Après toute modification (nouvelle clé IAM, autre secret), lancer `docker restart mndt-datanalysis-workbench`.
-- Le fichier doit appartenir à root (`create-tenant.sh` le vérifie) et ne contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser : l'adresse de Secret Manager est figée, https://api.scaleway.com.
+- Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser : l'adresse de Secret Manager est figée, https://api.scaleway.com.
