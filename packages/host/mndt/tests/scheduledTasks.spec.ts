@@ -120,7 +120,7 @@ async function bench() {
     return { status: answer.status, body: answer.body as Record<string, unknown> }
   }
   const agent = ((await call('POST', '/agents', 'owner', { handle: 'compta', name: 'Compta', provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash', eurPerMonth: 5 })).body.agent as { id: string })
-  const channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer] })).body.channel as Channel
+  const channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer], agents: [agent.id] })).body.channel as Channel
   const run = (channelId: string): void => { running = { turnId: 'run_1', channelId, messageId: 'msg_1', agent: { id: agent.id, handle: 'compta' } } }
   const propose = (schedule: unknown, who = 'operator') => call('POST', '/approvals', who, { kind: 'propose_schedule', payload: {}, schedule }, { 'x-mndt-run': 'run_1' })
   return { service, call, agent, channel, run, propose }
@@ -174,6 +174,22 @@ describe('a propose_schedule card', () => {
       title: 'Relance des impayés', state: 'active', agentId: b.agent.id, requestedBy: operator, approvedBy: owner,
       destination: { kind: 'channel', channelId: b.channel.id }, timeZone: ZONE, missed: 0, eurThisMonth: 0,
     })
+  })
+
+  it('whose agent left its channel since it was asked: not approved, still pending, still refusable', async () => {
+    const b = await bench()
+    b.run(b.channel.id)
+    const id = ((await b.propose(WEEKLY)).body.approval as { id: string }).id
+    await b.service.updateChannel(b.channel.id, { removeAgents: [b.agent.id] }, owner)
+    const approved = await b.call('POST', `/approvals/${id}/decide`, 'owner', { decision: 'approved' }, { 'x-mndt-shows-proposal': '1' })
+    expect(approved.status).toBe(400)
+    expect(approved.body.schedule).toBeUndefined()
+    const cards = (await b.call('GET', '/approvals', 'owner')).body.approvals as { id: string; state: string }[]
+    expect(cards.find(card => card.id === id)?.state).toBe('pending')
+    expect(((await b.call('GET', '/schedules', 'owner')).body.schedules as unknown[] | undefined) ?? []).toEqual([])
+    const rejected = await b.call('POST', `/approvals/${id}/decide`, 'owner', { decision: 'rejected', reason: "l'agent a quitté le canal" })
+    expect(rejected.status).toBe(200)
+    expect((rejected.body.approval as { state: string }).state).toBe('rejected')
   })
 })
 
