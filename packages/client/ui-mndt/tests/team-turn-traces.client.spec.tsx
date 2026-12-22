@@ -164,7 +164,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
       'Réflexion · 12 s',
       'Qonto : list_transactions · < 1 s',
       'Vérification · Contexte résumé · 5 s',
-      'Sous-agent · 11 s',
+      'Sous-agent · 5 s',
       'Étape masquée (accès restreint)',
       'Étape masquée (vérification impossible)',
       'Nouvelle étape · 5 s',

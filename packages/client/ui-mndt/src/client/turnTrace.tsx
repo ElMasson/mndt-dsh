@@ -25,6 +25,8 @@ export type TraceStep =
     readonly masked: true
     readonly code: 'step-restricted' | 'step-unchecked'
     readonly parent?: string
+    /** When it began: never shown, only where the step before it ends, so no time is lent to a visible step. */
+    readonly at?: string
   }
   | {
     readonly id: string
@@ -95,11 +97,13 @@ function stepOf(raw: unknown): TraceStep | undefined {
   const parent = text(s.parent)
   const code = text(s.code)
   if (s.masked === true || (code !== undefined && MASKED.has(code))) {
+    const began = text(s.at)
     return {
       id,
       masked: true,
       code: code === 'step-unchecked' ? 'step-unchecked' : 'step-restricted',
       ...(parent === undefined ? {} : { parent }),
+      ...(began === undefined ? {} : { at: began }),
     }
   }
   const tool = record(s.tool)
@@ -268,12 +272,8 @@ function durations(
       return
     }
     if (step.at === undefined) return
-    const next = steps
-      .slice(index + 1)
-      .find(
-        (s): s is Extract<TraceStep, { masked: false }> =>
-          !s.masked && s.at !== undefined,
-      )
+    // The next step that says when it began, masked or not: a visible step ends where the next begins.
+    const next = steps.slice(index + 1).find(s => s.at !== undefined)
     const until = next?.at ?? end
     if (until === undefined) return
     const ms = Date.parse(until) - Date.parse(step.at)
