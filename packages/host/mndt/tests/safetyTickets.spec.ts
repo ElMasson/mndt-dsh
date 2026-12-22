@@ -147,3 +147,41 @@ describe('the memory\'s refusals, said to the operator by code', () => {
     for (const said of [noMemory.warned, starting.warned, ready.warned]) expect(said.join('\n')).not.toMatch(/salaire/)
   })
 })
+
+describe('a turn\'s engine session is served to who has the shell alone (A3 diagnostic, 22/12)', () => {
+  const SECRET = 'gateway-secret'
+  /** @returns a team instance (the gateway's identity), a channel and a message with an answered turn. */
+  async function team() {
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const api = createMndtApi({
+      service, runner: noMissions,
+      identity: { proxyUserHeader: 'x-forwarded-email', gatewaySecret: SECRET },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }] }) },
+    } as never)
+    const read = async (path: string, email: string, shell: boolean) => {
+      const headers: Record<string, string> = {
+        'x-forwarded-email': email, 'x-mndt-gateway': SECRET, ...(shell ? { 'x-mndt-shell': '1' } : {}),
+      }
+      return (await api({ method: 'GET', path, headers })).body as Record<string, unknown>
+    }
+    const draft = { handle: 'qwen', name: 'Qwen', provider: 'deepseek', model: 'deepseek-v4.1-flash' }
+    const agent = await service.createAgent(draft as never, owner, 'owner')
+    const channel = await service.createChannel({ name: 'general', members: [owner, viewer], agents: [agent.id] }, owner)
+    const asked = await service.postMessage(channel.id, viewer, '@qwen bonjour')
+    const turnId = asked.turns?.[0]?.id ?? ''
+    await service.updateTurn(asked.id, turnId, { status: 'done', sessionId: 'ses_secret_trace' })
+    return { read, channel, service }
+  }
+
+  it('a member without the shell reads the turn, never its sessionId; the owner with the shell does', async () => {
+    const { read, channel, service } = await team()
+    const kept = JSON.stringify((await service.snapshot()).messages)
+    // The stored turn holds its session (else the test proves nothing).
+    expect(kept).toContain('ses_secret_trace')
+    const plain = JSON.stringify(await read(`/channels/${channel.id}/messages`, viewer, false))
+    expect(plain).toContain('bonjour')
+    expect(plain).not.toContain('ses_secret_trace')
+    expect(plain).not.toContain('sessionId')
+    expect(JSON.stringify(await read(`/channels/${channel.id}/messages`, owner, true))).toContain('ses_secret_trace')
+  })
+})

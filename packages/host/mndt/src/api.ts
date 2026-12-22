@@ -954,7 +954,19 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     return undefined
   }
 
-  return async function handle(request: MndtApiRequest): Promise<MndtApiResponse> {
+  /**
+   * Every answer, as its reader may get it: a turn's or a mission's engine session
+   * (`sessionId`) opens its raw trace in the DSH shell, so it is served only to who
+   * has that shell (the gateway's x-mndt-shell, the tenant's owner; solo: the person
+   * at the workstation). Anyone else gets every field but that one.
+   */
+  return async function served(request: MndtApiRequest): Promise<MndtApiResponse> {
+    const answer = await handle(request)
+    const shell = !teamInstance || request.headers?.['x-mndt-shell'] === '1'
+    return shell || answer.file !== undefined ? answer : { ...answer, body: withoutSessions(answer.body) }
+  }
+
+  async function handle(request: MndtApiRequest): Promise<MndtApiResponse> {
     const path = request.path.replace(/\/+$/, '') || '/'
 
     if (request.method === 'GET' && path === '/health') return respond(200, { ok: true })
@@ -2662,6 +2674,17 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       return respond(client ? 409 : 400, { error: reason })
     }
   }
+}
+
+/**
+ * @param body - an answer's body. @returns it without any `sessionId` field, at any depth
+ * (turns, missions, lists of them): plumbing of who may open the shell, not a judgement.
+ */
+function withoutSessions(body: unknown): unknown {
+  if (Array.isArray(body)) return body.map(withoutSessions)
+  if (typeof body !== 'object' || body === null) return body
+  const kept = Object.entries(body).filter(([key]) => key !== 'sessionId')
+  return Object.fromEntries(kept.map(([key, value]) => [key, withoutSessions(value)]))
 }
 
 /** A route's served fields: each a scalar kept when of its type, or a list of rows kept field by field. */
