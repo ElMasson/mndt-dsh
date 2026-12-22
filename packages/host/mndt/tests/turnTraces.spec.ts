@@ -8,15 +8,17 @@ import { lstat, mkdtemp, mkdir, readdir, readFile, rm, symlink, utimes, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
+import { MemoryStore, servedMessage, WorkbenchService } from '../src/core/index.ts'
 import type { Message, PriceGrid, TurnMemory } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnInput, TurnOutput } from '../src/turns.ts'
 import { MASKED } from '../src/connections/mask.ts'
 import {
-  purgeTraces, readTrace, REASONING_CHARS, servedTrace, TRACE_MAX_BYTES, TRACE_MAX_STEPS, tracesFolder, TurnTrace, writeTrace,
+  connectorOrigin, hiddenCounts, purgeTraces, readTrace, REFLECTION_CHARS, servedTrace,
+  TRACE_MAX_BYTES, TRACE_MAX_STEPS, tracesFolder, TurnTrace, writeTrace,
 } from '../src/traces.ts'
+import { knownSecrets } from '../src/gateway.ts'
 import type { StoredStep, StoredTrace, TraceAccess, TraceOrigin } from '../src/traces.ts'
 
 const actor = 'duke@datanalysis.re'
@@ -55,6 +57,12 @@ function accessOf(reader: string, options: Partial<Omit<TraceAccess, 'reader'>> 
 }
 
 const turn = { id: 'trn_1', status: 'done', startedAt: at, finishedAt: at }
+
+/** The space's own accounts in these tests: Dolibarr alone, mounted for the space. */
+const spaceServer = (server: string): boolean => server === 'dolibarr'
+/** @returns a turn's trace in channel A, for the actor, Dolibarr being the space's. */
+const traceFor = (known: readonly string[] | undefined, now: () => Date = () => new Date()): TurnTrace =>
+  new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, known, now, spaceServer)
 
 /**
  * @param api - the API under test. @returns a caller as a person: the path's query split off, the body as JSON.
@@ -138,10 +146,10 @@ describe('the reading rules, each with the rights of the moment', () => {
     expect(seen(trace, accessOf(member, { notes, channels: [] }))).toEqual([false])
   })
 
-  it('a masked step keeps no label, no tool, no text: only its place', () => {
+  it('a masked step keeps its id, « masked » and its code only: no part, type, time, duration, label, tool nor text', () => {
     const trace: StoredTrace = { ...traceOf(), steps: [{ id: 's1', part: 'answer', type: 'tool-call', at, durationMs: 12, origins: [{ kind: 'actor' }], server: 'qonto', tool: 'list_transactions', arguments: '{"a":1}', result: 'secret' }] }
     const step = servedTrace(trace, turn, accessOf(member)).steps[0]
-    expect(step).toEqual({ id: 's1', part: 'answer', type: 'tool-call', at, durationMs: 12, masked: true, code: 'step-restricted' })
+    expect(step).toEqual({ id: 's1', masked: true, code: 'step-restricted' })
   })
 
   it('a step whose masking failed: masked for every reader, its actor too', () => {
@@ -178,7 +186,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   const result = (id: string, text: string) => event('tool/result', { message: { toolCallId: id, content: [{ type: 'text', text }] } })
 
   it('a reasoning after a personal connection\'s result carries it: the other members do not read it', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     trace.read([{ kind: 'channel', channelId: CHANNEL }])
     const listen = trace.listener('answer', ['qonto', 'dolibarr'])
     listen(think('je commence'), main)
@@ -191,7 +199,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('a tool call after a restricted read is masked for its arguments too, its own connector being the space\'s', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     const listen = trace.listener('answer', ['qonto', 'dolibarr'])
     listen(callTool('c1', 'mcp__qonto__list_transactions'), main)
     listen(result('c1', 'solde 1 200'), main)
@@ -201,7 +209,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('a note read by the prompt: its text never kept, and every later step masked once it is erased or moved', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     trace.notes(['mem_1'], 'answer')
     const listen = trace.listener('answer', ['dolibarr'])
     listen(think('la note dit que le client paie à 60 jours'), main)
@@ -216,7 +224,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('a message of the history deleted: the steps after it no longer show it', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     trace.read([{ kind: 'message', channelId: CHANNEL, messageId: 'msg_old' }])
     trace.listener('answer', [])(think('le message d’avant disait…'), main)
     const kept = trace.finish(at)
@@ -225,7 +233,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('a tool of a server the call was not given: its actor alone', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     const listen = trace.listener('answer', ['dolibarr'])
     listen(callTool('c1', 'mcp__swing__search'), main)
     expect(seen(trace.finish(at), accessOf(member))).toEqual([false])
@@ -233,7 +241,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
 
   it('the actor\'s own key masked in the reasoning, the arguments and the result, before anything is kept', () => {
     const key = 'qk_Zz9yXw8VuT7sR6qP5oN4mL3kJ2iH1gF0'
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [key])
+    const trace = traceFor([key])
     const listen = trace.listener('answer', ['qonto'])
     listen(think(`la clé ${key}`), main)
     listen(callTool('c1', 'mcp__qonto__list_transactions', JSON.stringify({ key })), main)
@@ -244,7 +252,7 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('the keys unread: no content kept at all, every step masked for every reader', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, undefined)
+    const trace = traceFor(undefined)
     const listen = trace.listener('answer', ['qonto'])
     listen(think('un secret peut-être'), main)
     listen(callTool('c1', 'mcp__qonto__list_transactions', '{"x":1}'), main)
@@ -255,19 +263,19 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('bounded: 200 steps then « steps », a long reasoning cut and said', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     const listen = trace.listener('answer', [])
-    listen(think('x'.repeat(REASONING_CHARS + 50)), main)
+    listen(think('x'.repeat(REFLECTION_CHARS + 50)), main)
     for (let index = 0; index < TRACE_MAX_STEPS + 10; index += 1) listen(think(`pensée ${index}`), main)
     const kept = trace.finish(at)
     expect(kept.steps).toHaveLength(TRACE_MAX_STEPS)
     expect(kept.truncated).toBe('steps')
     expect(kept.steps[0]).toMatchObject({ textTruncated: true })
-    expect(kept.steps[0]?.text).toHaveLength(REASONING_CHARS)
+    expect(kept.steps[0]?.text).toHaveLength(REFLECTION_CHARS)
   })
 
   it('bounded: 256 KiB a turn, then « bytes »', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     const listen = trace.listener('answer', [])
     for (let index = 0; index < 60; index += 1) listen(think(`${index} ${'y'.repeat(7000)}`), main)
     const kept = trace.finish(at)
@@ -276,22 +284,23 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
   })
 
   it('a sub-agent\'s steps run under its step, which carries everything seen before it', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [])
+    const trace = traceFor([])
     trace.read([{ kind: 'actor' }])
     const listen = trace.listener('answer', [])
     listen(think('fils'), { id: 'child', child: true })
     const kept = trace.finish(at)
-    expect(kept.steps.map(step => [step.type, step.parent])).toEqual([['subagent', undefined], ['reasoning', 's1']])
+    expect(kept.steps.map(step => [step.type, step.parent])).toEqual([['subagent', undefined], ['reasoning', kept.steps[0]?.id]])
     expect(seen(kept, accessOf(member))).toEqual([false, false])
   })
 
-  it('a running tool call is the current step; served masked when restricted', () => {
-    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [], () => new Date(at))
+  it('a running tool call is the current step, with its tool; served masked when restricted, without tool nor label', () => {
+    const trace = traceFor([], () => new Date(at))
     trace.listener('answer', ['qonto'])(callTool('c1', 'mcp__qonto__list_transactions'), main)
     const live = trace.snapshot()
     const later = new Date(Date.parse(at) + 3000)
-    expect(servedTrace(live, { ...turn, status: 'running' }, accessOf(actor), later).current).toMatchObject({ type: 'tool-call', sinceMs: 3000, code: 'tool' })
-    expect(servedTrace(live, { ...turn, status: 'running' }, accessOf(member), later).current).toEqual({ type: 'tool-call', sinceMs: 3000, masked: true, code: 'step-restricted' })
+    expect(servedTrace(live, { ...turn, status: 'running' }, accessOf(actor), later).current)
+      .toEqual({ type: 'tool-call', sinceMs: 3000, code: 'tool', label: 'qonto : list_transactions', tool: { connector: 'qonto', name: 'list_transactions' } })
+    expect(servedTrace(live, { ...turn, status: 'running' }, accessOf(member), later).current).toEqual({ masked: true, code: 'step-restricted' })
   })
 })
 
@@ -328,8 +337,8 @@ describe('the store: one file per turn, under /state/traces only', () => {
     const root = await scratch()
     const folder = join(root, 'traces')
     await writeTrace(folder, traceOf([]))
-    await writeTrace(folder, { ...traceOf([]), turnId: 'trn_old' })
     const old = new Date('2026-10-01T00:00:00.000Z')
+    await writeTrace(folder, { ...traceOf([]), turnId: 'trn_old', finishedAt: old.toISOString() })
     await utimes(join(folder, CHANNEL, 'trn_old.json'), old, old)
     // Outside, old too, and reached through a link: never dropped.
     await mkdir(join(root, 'other'))
@@ -360,9 +369,11 @@ describe('through the API and the scheduler', () => {
   async function bench(options: { dataDir?: string; memory?: TurnMemory; noteText?: () => string | undefined } = {}) {
     const dataDir = options.dataDir ?? await scratch()
     const warned: string[] = []
+    const rights = { reads: 0 }
     const service = new WorkbenchService({ store: new MemoryStore() })
     const turns = new TurnScheduler({
       service, engine: { run: tracing }, prices, dataDir, warn: (line) => { warned.push(line) },
+      spaceServer: server => server === 'dolibarr',
       ...(options.memory === undefined ? {} : { memory: async () => options.memory as TurnMemory }),
     })
     const memory = options.noteText === undefined ? undefined : {
@@ -376,13 +387,16 @@ describe('through the API and the scheduler', () => {
     const api = createMndtApi({
       service, runner: noMissions, turns, tracesDir: tracesFolder(dataDir),
       identity: { tokens: { actor: { user: actor }, member: { user: member }, other: { user: other } } },
-      grants: { grants: async () => ({ ok: true, grants: [{ subject: actor, role: 'admin' }, { subject: member, role: 'viewer' }, { subject: other, role: 'owner' }] }) },
+      grants: { grants: async () => {
+        rights.reads += 1
+        return { ok: true, grants: [{ subject: actor, role: 'admin' }, { subject: member, role: 'viewer' }, { subject: other, role: 'owner' }] }
+      } },
       ...(memory === undefined ? {} : { memory: memory as never }),
     })
     const call = callerOf(api)
     const agent = ((await call('actor', 'POST', '/agents', { handle: 'alpha', name: 'alpha', provider: 'route-a', model: 'm', eurPerMonth: 5, connectors: ['qonto', 'dolibarr'] })).body.agent as { id: string }).id
     const channel = ((await call('actor', 'POST', '/channels', { name: 'compta', agents: [agent], members: [member], connectors: ['qonto', 'dolibarr'] })).body.channel as { id: string }).id
-    return { service, turns, call, channel, dataDir, warned }
+    return { service, turns, call, channel, dataDir, warned, rights }
   }
 
   it('the trace is a file of its own; the state learns its count only; each reader gets what they may read now', async () => {
@@ -454,6 +468,52 @@ describe('through the API and the scheduler', () => {
     await call('actor', 'POST', `/channels/${channel}/messages/${posted.id}/delete`)
     expect(await readdir(join(dataDir, 'traces', channel))).toHaveLength(0)
   })
+
+  it('a message deleted after the turn\'s last check, before its trace is written: no trace left (C, 23/12)', async () => {
+    const { service, turns, call, channel, dataDir } = await bench()
+    // The deletion lands inside the window: after the engine, while the answer is posted.
+    let target = ''
+    const reply = service.reply.bind(service)
+    service.reply = async (...args: Parameters<typeof service.reply>) => {
+      if (target !== '') {
+        await call('actor', 'POST', `/channels/${channel}/messages/${target}/delete`)
+        target = ''
+      }
+      return await reply(...args)
+    }
+    const posted = (await call('actor', 'POST', `/channels/${channel}/messages`, { text: '@alpha la banque ?' })).body.message as Message
+    target = posted.id
+    await turns.settled()
+    const left = await readdir(join(dataDir, 'traces', channel)).catch(() => [])
+    expect(left).toEqual([])
+  })
+
+  it('a turn older than the last 200 messages keeps its trace, and its history is not read as deleted', async () => {
+    const { turns, call, channel } = await bench()
+    const posted = (await call('actor', 'POST', `/channels/${channel}/messages`, { text: '@alpha la banque ?' })).body.message as Message
+    await turns.settled()
+    const turnId = (((await call('actor', 'GET', `/channels/${channel}/messages`)).body.messages as Message[]).find(message => message.id === posted.id)?.turns?.[0]?.id) ?? ''
+    for (let index = 0; index < 205; index += 1) await call('actor', 'POST', `/channels/${channel}/messages`, { text: `m${index}` })
+    const answer = await call('actor', 'GET', `/channels/${channel}/messages/${posted.id}/turns/${turnId}/trace`)
+    expect(answer.status).toBe(200)
+    expect((answer.body.steps as Record<string, unknown>[]).map(step => 'masked' in step)).toEqual([false, false, false, false])
+  })
+
+  it('a read builds its access once: the state read once (the channel routes\' own read), the rights once (C, 23/12)', async () => {
+    const { service, turns, call, channel, rights } = await bench()
+    const posted = (await call('actor', 'POST', `/channels/${channel}/messages`, { text: '@alpha la banque ?' })).body.message as Message
+    await turns.settled()
+    const turnId = (((await call('actor', 'GET', `/channels/${channel}/messages`)).body.messages as Message[]).find(message => message.id === posted.id)?.turns?.[0]?.id) ?? ''
+    rights.reads = 0
+    let snapshots = 0
+    const snapshot = service.snapshot.bind(service)
+    service.snapshot = async () => { snapshots += 1; return await snapshot() }
+    const answer = await call('member', 'GET', `/channels/${channel}/messages/${posted.id}/turns/${turnId}/trace`)
+    expect(answer.status).toBe(200)
+    // snapshot() is the state already in memory, not a copy: the channel routes read it once.
+    expect(snapshots).toBeLessThanOrEqual(1)
+    expect(rights.reads).toBeLessThanOrEqual(1)
+  })
 })
 
 describe('GET messages?before: the history past the last 200', () => {
@@ -479,5 +539,169 @@ describe('GET messages?before: the history past the last 200', () => {
     expect((await call('actor', 'GET', `/channels/${channel}/messages?before=${ids[5]}&since=${at}`)).body).toMatchObject({ code: 'bad-cursor' })
     expect((await call('actor', 'GET', `/channels/${channel}/messages?before=msg_none`)).status).toBe(404)
     expect((await call('out', 'GET', `/channels/${channel}/messages?before=${ids[5]}`)).status).toBe(404)
+    // The first load says whether older messages remain, never guessed from a count (C, 23/12).
+    const load = (await call('actor', 'GET', `/channels/${channel}/messages`)).body as { messages: Message[]; more: boolean }
+    expect(load.messages).toHaveLength(200)
+    expect(load.more).toBe(true)
+    const small = ((await call('actor', 'POST', '/channels', { name: 'court', agents: [], members: [] })).body.channel as { id: string }).id
+    expect(((await call('actor', 'GET', `/channels/${small}/messages`)).body as { more: boolean }).more).toBe(false)
+    await call('actor', 'POST', `/channels/${small}/messages`, { text: 'seul' })
+    expect(((await call('actor', 'GET', `/channels/${small}/messages`)).body as { more: boolean }).more).toBe(false)
+  })
+})
+
+describe('the review of 23/12 (C): each point, failing first', () => {
+  const event = (type: string, data: unknown) => ({ type, data })
+  const main = { id: 'sess', child: false }
+  const think = (text: string) => event('assistant/message', { message: { content: [{ type: 'reasoning', text }] } })
+  const callTool = (id: string, name: string, args = '{}') => event('assistant/message', { message: { content: [{ type: 'tool-call', id, name, arguments: args }] } })
+  const result = (id: string, text: string) => event('tool/result', { message: { toolCallId: id, content: [{ type: 'text', text }] } })
+  const texts = (served: ReturnType<typeof servedTrace>): unknown[] => served.steps.map(step => ('masked' in step ? 'masqué' : step.text ?? step.type))
+
+  it('peers not revealed: their steps and what read them are ABSENT (not masked), for every reader, the actor too', () => {
+    const trace = traceFor([])
+    trace.listener('answer', [])(think('avant'), main)
+    trace.listener('peer', [])(think('avis du pair'), { id: 'peer', child: false })
+    trace.listener('answer', [])(think('après l’avis'), main)
+    const kept = trace.finish(at)
+    expect(texts(servedTrace(kept, turn, accessOf(actor)))).toEqual(['avant'])
+    expect(texts(servedTrace(kept, { ...turn, help: { reading: {}, escalation: { at } } as never }, accessOf(actor)))).toEqual(['avant'])
+    expect(texts(servedTrace(kept, { ...turn, help: { reading: {} } as never }, accessOf(actor)))).toEqual(['avant', 'avis du pair', 'après l’avis'])
+    // Cancelled before its reading: still not revealed.
+    expect(texts(servedTrace(kept, { ...turn, status: 'cancelled', help: {} as never }, accessOf(actor)))).toEqual(['avant'])
+  })
+
+  it('a council not revealed: its steps absent, its running call too (no « current »); decided, all served', () => {
+    const trace = traceFor([], () => new Date(at))
+    trace.listener('answer', [])(think('réponse'), main)
+    trace.listener('council', ['dolibarr'])(callTool('c1', 'mcp__dolibarr__search'), { id: 'council', child: false })
+    const live = trace.snapshot()
+    const running = { ...turn, status: 'running' }
+    const hidden = servedTrace(live, running, accessOf(actor))
+    expect(texts(hidden)).toEqual(['réponse'])
+    expect(hidden.current).toBeUndefined()
+    const decided = servedTrace(live, { ...running, council: { decision: { kind: 'synthesis' } } as never }, accessOf(actor))
+    expect(decided.steps).toHaveLength(2)
+    expect(decided.current).toMatchObject({ code: 'tool' })
+  })
+
+  it('a capture that throws: « capture » said, what came before served, nothing after kept', () => {
+    const trace = traceFor([])
+    const listen = trace.listener('answer', [])
+    listen(think('avant'), main)
+    const broken = { type: 'assistant/message', get data(): unknown { throw new Error('boom') } }
+    expect(() => { listen(broken, main) }).toThrow()
+    listen(think('après'), main)
+    const served = servedTrace(trace.finish(at), turn, accessOf(actor))
+    expect(served.truncated).toBe('capture')
+    expect(texts(served)).toEqual(['avant'])
+  })
+
+  it('the origin closed by default: only a server known as the space\'s is « space »', () => {
+    expect(connectorOrigin('swing', ['swing'], actor, () => false)).toEqual({ kind: 'actor' })
+    expect(connectorOrigin('swing', ['swing'], actor)).toEqual({ kind: 'actor' })
+    expect(connectorOrigin('qonto', ['qonto'], actor, () => true)).toEqual({ kind: 'connector', server: 'qonto', account: { person: actor } })
+    expect(connectorOrigin('dolibarr', ['dolibarr'], actor, spaceServer)).toEqual({ kind: 'connector', server: 'dolibarr', account: 'space' })
+    expect(connectorOrigin('approvals', ['approvals'], actor, () => false)).toEqual({ kind: 'actor' })
+  })
+
+  it('the ids say nothing: random, distinct, stable from the file to the reader, not their rank', () => {
+    const trace = traceFor([])
+    const listen = trace.listener('answer', [])
+    for (const text of ['a', 'b', 'c']) listen(think(text), main)
+    const kept = trace.finish(at)
+    const ids = kept.steps.map(step => step.id)
+    expect(ids.every(id => /^[0-9a-f]{8}$/.test(id))).toBe(true)
+    expect(new Set(ids).size).toBe(3)
+    expect(servedTrace(kept, turn, accessOf(actor)).steps.map(step => step.id)).toEqual(ids)
+  })
+
+  it('durations measured at the capture: a reasoning from its stream, and the masked step after it adds none', () => {
+    let clock = Date.parse(at)
+    const trace = traceFor([], () => new Date(clock))
+    const listen = trace.listener('answer', ['qonto'])
+    listen(event('assistant/message', {
+      message: { content: [{ type: 'reasoning', text: 'je pèse' }] },
+      stream: [{ type: 'reasoning-chunks', time0: 1_000, index: 0, dt: [200, 300], texts: ['je ', 'pè', 'se'] }],
+    }), main)
+    listen(callTool('c1', 'mcp__qonto__list_transactions'), main)
+    clock += 700
+    listen(result('c1', 'privé'), main)
+    listen(event('compaction/start', { compactionId: 'k1' }), main)
+    clock += 40
+    listen(event('compaction/end', { compactionId: 'k1' }), main)
+    listen(think('sans flux'), main)
+    const kept = trace.finish(at)
+    expect(kept.steps.map(step => step.durationMs)).toEqual([500, 700, 40, undefined])
+    const theirs = servedTrace(kept, turn, accessOf(member)).steps
+    expect(theirs[0]).toMatchObject({ type: 'reasoning', durationMs: 500 })
+    expect(theirs[1]).toEqual({ id: kept.steps[1]?.id, masked: true, code: 'step-restricted' })
+  })
+
+  it('a sub-agent lasts from its first event to its last', () => {
+    let clock = Date.parse(at)
+    const trace = traceFor([], () => new Date(clock))
+    const listen = trace.listener('answer', [])
+    listen(think('un'), { id: 'child', child: true })
+    clock += 900
+    listen(think('deux'), { id: 'child', child: true })
+    expect(trace.finish(at).steps[0]).toMatchObject({ type: 'subagent', durationMs: 900 })
+  })
+
+  it('the retention goes by the turn\'s end, else the file\'s time', async () => {
+    const folder = join(await scratch(), 'traces')
+    const now = new Date(at)
+    const old = new Date('2026-10-01T00:00:00.000Z')
+    // Ended long ago, touched today: dropped.
+    await writeTrace(folder, { ...traceOf([]), turnId: 'trn_ended', finishedAt: old.toISOString() })
+    // Ended today, touched long ago: kept.
+    await writeTrace(folder, { ...traceOf([]), turnId: 'trn_today', finishedAt: at })
+    await utimes(join(folder, CHANNEL, 'trn_today.json'), old, old)
+    // No end and old: dropped by its time.
+    const { finishedAt: _f, ...open } = traceOf([])
+    await writeTrace(folder, { ...open, turnId: 'trn_open' })
+    await utimes(join(folder, CHANNEL, 'trn_open.json'), old, old)
+    expect(await purgeTraces(folder, now)).toEqual({ before: 3, after: 1, dropped: 2 })
+    expect(await readdir(join(folder, CHANNEL))).toEqual(['trn_today.json'])
+  })
+
+  it('the secrets the process already holds are masked too: the gateway\'s, the authority\'s, the provisioned tokens', () => {
+    const known = knownSecrets({
+      gatewaySecret: 'gw_9f8e7d6c5b4a3210', authorityToken: 'auth_0a1b2c3d4e5f6789', machinesToken: undefined,
+      tokens: { tok_abcdef0123456789: { user: actor }, short: { user: member } },
+    })
+    expect([...known].sort()).toEqual(['auth_0a1b2c3d4e5f6789', 'gw_9f8e7d6c5b4a3210', 'tok_abcdef0123456789'])
+    const trace = traceFor(known)
+    trace.listener('answer', [])(think('le jeton tok_abcdef0123456789 et gw_9f8e7d6c5b4a3210'), main)
+    const kept = JSON.stringify(trace.finish(at))
+    expect(kept).not.toMatch(/tok_abcdef0123456789|gw_9f8e7d6c5b4a3210/)
+  })
+})
+
+describe('the count of a turn\'s steps, as a message serves it (C, 23/12)', () => {
+  const event = (type: string, data: unknown) => ({ type, data })
+  const think = (text: string) => event('assistant/message', { message: { content: [{ type: 'reasoning', text }] } })
+
+  it('the steps of the help and the council are counted apart, those that saw them too', () => {
+    const trace = traceFor([])
+    trace.listener('answer', [])(think('avant'), { id: 'a', child: false })
+    trace.listener('peer', [])(think('avis'), { id: 'p', child: false })
+    trace.listener('answer', [])(think('après l’avis'), { id: 'a', child: false })
+    trace.listener('council', [])(think('vote'), { id: 'c', child: false })
+    expect(hiddenCounts(trace.finish(at))).toEqual({ help: 2, council: 0, both: 1 })
+  })
+
+  it('until revealed, the count served leaves them out, and the breakdown is never served', () => {
+    const help = { peerIds: ['agt_p'], advices: [], skipped: [] }
+    const message = (turnHelp: unknown) => ({
+      id: 'msg_1', channelId: CHANNEL, author: { kind: 'person', email: actor }, text: 't', createdAt: at,
+      turns: [{ id: 'trn_1', agentId: 'agt_a', status: 'done', traceSteps: 8, traceHidden: { help: 3, council: 0, both: 0 }, help: turnHelp }],
+    }) as never
+    const hidden = servedMessage(message(help), member, undefined).turns?.[0] as Record<string, unknown>
+    expect(hidden.traceSteps).toBe(5)
+    expect(hidden).not.toHaveProperty('traceHidden')
+    const shown = servedMessage(message({ ...help, reading: { at } }), member, undefined).turns?.[0] as Record<string, unknown>
+    expect(shown.traceSteps).toBe(8)
+    expect(shown).not.toHaveProperty('traceHidden')
   })
 })

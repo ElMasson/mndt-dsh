@@ -610,8 +610,14 @@ export interface Turn {
   /**
    * How many steps its trace holds (traces.ts): the trace itself is a file of its own,
    * served by its route to each reader with their rights of the moment, never here.
+   * Served without the steps of a help or a council not revealed yet (servedMessage).
    */
   readonly traceSteps?: number
+  /**
+   * Of those steps, the ones that came of the peers' help only, of the council only, of
+   * both: kept for the count served, never served itself.
+   */
+  readonly traceHidden?: { readonly help: number; readonly council: number; readonly both: number }
   readonly startedAt?: string
   readonly finishedAt?: string
 }

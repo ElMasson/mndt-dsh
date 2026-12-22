@@ -6,7 +6,7 @@
  * service, so the page and the HTTP face never disagree about the state, and it
  * starts the HTTP face only when the deployment gives it a port.
  */
-import { ConnectionVault, keysOf, missingConnections, unsafeVaultEnv, vaultApiOf, VaultKeySource } from './connections/index.ts'
+import { ConnectionVault, keyShape, keysOf, missingConnections, unsafeVaultEnv, vaultApiOf, VaultKeySource } from './connections/index.ts'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -81,6 +81,23 @@ function readGatewaySecret(path: string | undefined): string | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * The secrets this process already holds, for the masking of the turns' traces
+ * (traces.ts): no file is opened for them. The connectors' own credentials, which the
+ * MCP servers read and this process never does, stay out of reach (only key shapes).
+ * @param held - the gateway's secret, the authority's token, the machine service's token,
+ * and the provisioned tokens (their keys). @returns each that has a key's shape, once.
+ */
+export function knownSecrets(held: {
+  readonly gatewaySecret?: string | undefined
+  readonly authorityToken?: string | undefined
+  readonly machinesToken?: string | undefined
+  readonly tokens?: Readonly<Record<string, unknown>>
+}): readonly string[] {
+  const all = [held.gatewaySecret, held.authorityToken, held.machinesToken, ...Object.keys(held.tokens ?? {})]
+  return [...new Set(all.map(keyShape).filter((key): key is string => key !== undefined))]
 }
 
 /**
@@ -236,6 +253,9 @@ export class WorkbenchGateway extends TypertRemoteService {
   /** When this process started: what a previous one left is older. */
   readonly #startedAt = new Date().toISOString()
 
+  /** The team authority's token, when one is configured: masked in the turns' traces. */
+  readonly #authorityToken: string | undefined
+
   /**
    * When the automations' scheduler last made a pass (every 30 s), served on
    * GET /automations: a scheduler that stopped is read there, where nothing
@@ -260,6 +280,7 @@ export class WorkbenchGateway extends TypertRemoteService {
     this.identity = (config.identity ?? process.env.DSH_MNDT_IDENTITY ?? config.localOwner ?? process.env.DSH_MNDT_LOCAL_OWNER ?? 'local').toLowerCase()
     const baseUrl = process.env.DSH_MNDT_AUTHORITY ?? config.authority?.baseUrl
     const token = process.env.DSH_MNDT_AUTHORITY_TOKEN ?? config.authority?.token
+    this.#authorityToken = token
     // Who holds which role: the team authority when one is configured, else the
     // tenant's own role file, else the local owner alone (solo mode).
     const grantsFile = process.env.DSH_MNDT_GRANTS_FILE
@@ -343,6 +364,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     // Enforced only when the space says so (MNDT_PERSONAL_CONNECTIONS=1): until each connector's
     // launcher takes its actor's secret, a turn keeps the space's own account.
     const enforced = process.env.MNDT_PERSONAL_CONNECTIONS === '1'
+    // The secrets this process holds, for the traces' masking: completed as they are read below.
+    const held: { secrets: readonly string[] } = { secrets: knownSecrets({ authorityToken: this.#authorityToken }) }
     const turns = new TurnScheduler({
       service: this.service,
       engine,
@@ -356,8 +379,11 @@ export class WorkbenchGateway extends TypertRemoteService {
       ...(enforced
         ? { connections: { missing: (actor: string, servers: readonly string[]) => missingConnections(vault, actor, servers) } }
         : {}),
-      // A turn's trace is masked with its actor's keys before it is written (traces.ts).
-      traceKeys: (actor: string) => keysOf(vault, actor),
+      // A turn's trace is masked before it is written (traces.ts): the secrets this process
+      // already holds, and its actor's keys.
+      traceKeys: async (actor: string) => [...held.secrets, ...(actor === '' ? [] : await keysOf(vault, actor))],
+      // The space's own accounts: a connector mounted for the space (its descriptor).
+      spaceServer: configuredInSpace(dirname(this.statePath)),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
@@ -388,14 +414,18 @@ export class WorkbenchGateway extends TypertRemoteService {
     // /state, under /run, which no connector reads: render-connectors.py), never
     // from the environment, which every child process inherits.
     const machinesToken = readGatewaySecret(process.env.MACHINES_TOKEN_FILE)
+    held.secrets = knownSecrets({ gatewaySecret, authorityToken: this.#authorityToken, machinesToken })
     if (process.env.MNDT_MACHINES_URL !== undefined && machinesToken === undefined) {
       warnOperator(ctx, 'mndt: MNDT_MACHINES_URL is set but MACHINES_TOKEN_FILE gives no token: the members\' computers are off')
     }
     if (this.proxyUserHeader !== undefined && gatewaySecret === undefined) {
       warnOperator(ctx, 'mndt: no gateway secret (DSH_MNDT_GATEWAY_SECRET_FILE): the proxy identity header is refused, every person reads 401')
     }
-    const ready = reconciled.then(() => (this.tokensFile === undefined ? Promise.resolve({}) : loadTokens(this.tokensFile))).then(tokens =>
-      startMndtApi({
+    const tokensRead = (): Promise<Awaited<ReturnType<typeof loadTokens>>> =>
+      (this.tokensFile === undefined ? Promise.resolve({}) : loadTokens(this.tokensFile))
+    const ready = reconciled.then(tokensRead).then((tokens) => {
+      held.secrets = knownSecrets({ gatewaySecret, authorityToken: this.#authorityToken, machinesToken, tokens })
+      return startMndtApi({
         service: this.service,
         runner,
         ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
@@ -439,8 +469,8 @@ export class WorkbenchGateway extends TypertRemoteService {
           }),
         port,
         ...(host === undefined || host === '' ? {} : { host }),
-      }),
-    )
+      })
+    })
     ctx.effect(() => serveUntilUnloaded(ready, (message) => { warnOperator(ctx, message) }), 'mndt: product API')
   }
 

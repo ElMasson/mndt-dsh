@@ -70,7 +70,7 @@ import {
 import type { MessageNotice, TurnFailureKind, TurnMemory } from './core/index.ts'
 import { MEMORY_NOTES, promptHistory } from './core/index.ts'
 import { ALWAYS_SERVERS } from './tool-policy.ts'
-import { liveTraceEnd, liveTraceStart, partOf, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
+import { dropTraces, hiddenCounts, liveTraceEnd, liveTraceStart, partOf, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
 import type { TraceListener, TraceOrigin, TracePart } from './traces.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
 
@@ -256,11 +256,17 @@ export interface TurnSchedulerOptions {
    */
   readonly connections?: { readonly missing: (actor: string, servers: readonly string[]) => Promise<readonly string[]> }
   /**
-   * The actor's own keys, for the masking of a turn's trace before it is written
-   * (traces.ts). Absent: the space keeps no keys, the key shapes alone are masked.
-   * Throwing: the trace keeps no content (each step masked for every reader).
+   * The secrets to mask in a turn's trace before it is written (traces.ts): the actor's own
+   * keys, and those the process already holds. Called for every turn, an actor or none ('').
+   * Absent: the key shapes alone are masked. Throwing: the trace keeps no content (each step
+   * masked for every reader).
    */
   readonly traceKeys?: (actor: string) => Promise<readonly string[]>
+  /**
+   * Whether a server is known as the space's own account (a descriptor mounted for the space):
+   * what it brings is the channel's to read. Absent, or false: the actor's alone (closed by default).
+   */
+  readonly spaceServer?: (server: string) => boolean
   /** Whether the turns' traces are kept (default: yes, under <dataDir>/traces). */
   readonly traces?: boolean
 }
@@ -1057,7 +1063,7 @@ export class TurnScheduler {
      * content and never fails the turn.
      * @param finishedAt - its end. @returns how many steps the state learns.
      */
-    const keepTrace = async (finishedAt: string): Promise<Partial<Pick<Turn, 'traceSteps'>>> => {
+    const keepTrace = async (finishedAt: string): Promise<Partial<Pick<Turn, 'traceSteps' | 'traceHidden'>>> => {
       const held = trace
       trace = undefined
       if (held === undefined) return {}
@@ -1066,11 +1072,26 @@ export class TurnScheduler {
       if (kept.steps.length === 0) return {}
       try {
         await writeTrace(tracesFolder(dataDir), kept)
+        // Its message deleted (or its channel gone) while it ran: a deletion drops the traces
+        // after marking the message, so checking AFTER the write leaves no window between the
+        // two: whichever comes last removes the file.
+        const still = await service.message(messageId)
+        const channelKept = await service.channel(channel.id)
+        if (still === undefined || still.deletedAt !== undefined || channelKept === undefined) {
+          await dropTraces(tracesFolder(dataDir), channel.id, [turn.id])
+          return {}
+        }
       } catch (error) {
         this.#log(`mndt: trace of turn ${turn.id} not kept (${error instanceof Error ? error.name : 'error'})`)
         return {}
       }
-      return { traceSteps: kept.steps.length }
+      // The steps of the help and of the council are counted apart: until revealed, the count
+      // served leaves them out (servedMessage), as the trace's route does.
+      const hidden = hiddenCounts(kept)
+      return {
+        traceSteps: kept.steps.length,
+        ...(hidden.help + hidden.council + hidden.both === 0 ? {} : { traceHidden: hidden }),
+      }
     }
     /** @returns the tools refused during the turn (taken once: the turn settles once). */
     const refusedSoFar = (): Partial<Pick<Turn, 'toolRefusals'>> => {
@@ -1090,7 +1111,7 @@ export class TurnScheduler {
     const cancel = async (reason: string, kind: TurnFailureKind = 'cancelled'): Promise<void> => {
       // Its message deleted, or its agent gone: nothing of it is kept.
       const finishedAt = new Date().toISOString()
-      let traced: Partial<Pick<Turn, 'traceSteps'>> = {}
+      let traced: Partial<Pick<Turn, 'traceSteps' | 'traceHidden'>> = {}
       if (kind === 'stale') {
         takeMachineActivity(turn.id)
         trace = undefined
@@ -1177,13 +1198,15 @@ export class TurnScheduler {
     if (this.#options.traces !== false) {
       // The actor's keys for the masking: unread, the trace keeps no content (fails closed).
       let known: readonly string[] | undefined = []
-      if (this.#options.traceKeys !== undefined && actor !== '') {
+      if (this.#options.traceKeys !== undefined) {
         known = await this.#options.traceKeys(actor).catch((error: unknown) => {
           this.#log(`mndt: trace of turn ${turn.id} kept without content: its actor's keys were not read (${error instanceof Error ? error.name : 'error'})`)
           return undefined
         })
       }
-      trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known)
+      const spaceServer = this.#options.spaceServer
+      trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known, undefined,
+        server => ALWAYS_SERVERS.includes(server) || spaceServer?.(server) === true)
       liveTraceStart(turn.id, trace)
     }
     // Its estimate is reserved for as long as it runs (spend-reservations.ts).

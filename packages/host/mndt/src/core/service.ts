@@ -3014,13 +3014,6 @@ export class WorkbenchService {
   // ---------------------------------------------------------------- messages
 
   /**
-   * The messages of a channel, oldest first.
-   * @param channelId - the channel.
-   * @param after - only those after this message id.
-   * @param limit - at most this many, the latest ones.
-   * @returns the messages.
-   */
-  /**
    * The history past a page: the messages of a channel strictly before one, in order.
    * @param channelId - the channel. @param before - a message of it. @param limit - at most this many.
    * @returns them and whether older ones remain, or undefined when the message is not in the channel.
@@ -3035,6 +3028,13 @@ export class WorkbenchService {
     return { messages: all.slice(from, at), more: from > 0 }
   }
 
+  /**
+   * The messages of a channel, oldest first.
+   * @param channelId - the channel.
+   * @param after - only those after this message id.
+   * @param limit - at most this many, the latest ones.
+   * @returns the messages.
+   */
   async messages(channelId: string, after?: string, limit = 200): Promise<readonly Message[]> {
     const all = ((await this.#ready()).messages ?? []).filter(message => message.channelId === channelId)
     const from = after === undefined ? 0 : all.findIndex(message => message.id === after) + 1

@@ -13,14 +13,21 @@
  * origins now, else it is masked, without its label nor content.
  *
  * Secrets are masked before anything is written (maskPastedKeys: the actor's own
- * keys, and key shapes); a step whose masking fails keeps no content. A capture or a
- * write that fails never fails the turn: said in the operator's log, without content.
+ * keys, the secrets the process already holds, and key shapes); a step whose masking
+ * fails keeps no content. A capture or a write that fails never fails the turn: said
+ * in the operator's log, without content, and a capture cut is said (`capture`).
+ *
+ * The help of the peers and the council stay hidden until the turn reveals them
+ * (helpRevealed, councilRevealed, read at each read): their steps, and every step that
+ * saw their answers, are left out of what is served, for every reader.
  */
 import { constants } from 'node:fs'
 import { chmod, lstat, mkdir, open, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { compareRoles } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
+import { councilRevealed, helpRevealed } from './core/index.ts'
+import type { TurnCouncil, TurnHelp } from './core/index.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import { connectionEntry } from './connections/catalog.ts'
 import { maskPastedKeys, MAX_MASKED_LENGTH } from './connections/mask.ts'
@@ -32,8 +39,8 @@ export const TRACE_MAX_STEPS = 200
 export const TRACE_MAX_BYTES = 256 * 1024
 /** How long a trace is kept, in days. */
 export const TRACE_DAYS = 30
-/** The longest reasoning kept, in characters. */
-export const REASONING_CHARS = 8000
+/** The longest reflection kept, in characters. */
+export const REFLECTION_CHARS = 8000
 /** The longest tool argument or result kept, in characters. */
 export const TOOL_CHARS = 4000
 
@@ -54,6 +61,10 @@ export type TraceOrigin =
   | { readonly kind: 'machine'; readonly person: string; readonly minRole?: Role }
   /** Unknown: the turn's actor alone. */
   | { readonly kind: 'actor'; readonly minRole?: Role }
+  /** What the peers' help brought: left out until the turn reveals it. */
+  | { readonly kind: 'help'; readonly minRole?: Role }
+  /** What the council brought: left out until the turn reveals it. */
+  | { readonly kind: 'council'; readonly minRole?: Role }
 
 /** Which call of a turn a step belongs to: a code, never an agent nor a model. */
 export type TracePart = 'answer' | 'worker' | 'synthesis' | 'peer' | 'reading' | 'council' | 'verifier' | 'revision'
@@ -94,7 +105,7 @@ export interface StoredTrace {
   readonly actor: string
   readonly startedAt: string
   finishedAt?: string
-  truncated?: 'steps' | 'bytes'
+  truncated?: 'steps' | 'bytes' | 'capture'
   readonly steps: StoredStep[]
 }
 
@@ -137,13 +148,39 @@ function distinct(origins: readonly TraceOrigin[]): TraceOrigin[] {
  * @param actor - who the turn acts for. @returns the origin of what its tools bring.
  * A server the call was not given, or a tool of no server: the actor's alone.
  */
-export function connectorOrigin(server: string | undefined, servers: readonly string[], actor: string): TraceOrigin {
+export function connectorOrigin(
+  server: string | undefined, servers: readonly string[], actor: string, spaceServer: (server: string) => boolean = () => false,
+): TraceOrigin {
   if (server === undefined || !servers.includes(server)) return { kind: 'actor' }
   if (server === 'machine') return { kind: 'machine', person: actor }
   // A catalog connection is the actor's own (the turn leaves it out when they lack it).
   if (connectionEntry(server) !== undefined) return { kind: 'connector', server, account: { person: actor } }
-  return { kind: 'connector', server, account: 'space' }
+  // Closed by default: the space's account only for a server known as the space's.
+  return spaceServer(server) ? { kind: 'connector', server, account: 'space' } : { kind: 'actor' }
 }
+
+/**
+ * @param stream - an assistant message's timed stream (its records).
+ * @returns how long its reflection ran, from its first chunk to its last, or undefined
+ * when the stream carries none.
+ */
+function reflectionMs(stream: unknown): number | undefined {
+  if (!Array.isArray(stream)) return undefined
+  let first: number | undefined
+  let last: number | undefined
+  for (const record of stream) {
+    const run = record as { type?: unknown; time0?: unknown; dt?: unknown }
+    if (run.type !== 'reasoning-chunks' || typeof run.time0 !== 'number' || !Array.isArray(run.dt)) continue
+    const gaps = run.dt.filter((gap): gap is number => typeof gap === 'number' && Number.isFinite(gap))
+    const end = run.time0 + gaps.reduce((total, gap) => total + gap, 0)
+    first = first === undefined ? run.time0 : Math.min(first, run.time0)
+    last = last === undefined ? end : Math.max(last, end)
+  }
+  return first === undefined || last === undefined ? undefined : Math.max(0, last - first)
+}
+
+/** @returns a step's id: random, it says neither its rank nor how many steps there are. */
+const stepId = (): string => randomBytes(4).toString('hex')
 
 /**
  * @param text - what to keep. @param known - the actor's keys. @param limit - the longest kept.
@@ -177,28 +214,32 @@ export class TurnTrace {
   readonly #trace: StoredTrace
   readonly #known: readonly string[] | undefined
   readonly #now: () => Date
+  readonly #spaceServer: (server: string) => boolean
   /** Everything seen so far in the turn: what the next reasoning, compaction, sub-agent or tool arguments may carry. */
   #seen: TraceOrigin[] = []
   #bytes = 0
-  #next = 1
   /** A tool call waiting for its result, by its call id. */
   readonly #open = new Map<string, StoredStep>()
   /** A sub-session's step, by the sub-session's id. */
-  readonly #children = new Map<string, string>()
-  /** The step ids, for their content. */
+  readonly #children = new Map<string, StoredStep>()
+  /** A compaction under way, by its id. */
+  readonly #compactions = new Map<string, StoredStep>()
   /**
    * @param meta - the turn, its channel, its actor, its start.
-   * @param known - the actor's keys, for the masking; undefined when they could not be read
-   * (every step then keeps no content). @param now - the clock.
+   * @param known - the secrets to mask (the actor's keys, the process's own); undefined when
+   * they could not be read (every step then keeps no content). @param now - the clock.
+   * @param spaceServer - whether a server is known as the space's own account (closed by default).
    */
   constructor(
     meta: { readonly turnId: string; readonly channelId: string; readonly actor: string; readonly startedAt: string },
     known: readonly string[] | undefined,
     now: () => Date = () => new Date(),
+    spaceServer: (server: string) => boolean = () => false,
   ) {
     this.#trace = { v: 1, ...meta, steps: [] }
     this.#known = known
     this.#now = now
+    this.#spaceServer = spaceServer
     this.#bytes = JSON.stringify(this.#trace).length
   }
 
@@ -232,16 +273,22 @@ export class TurnTrace {
       this.#trace.truncated = 'steps'
       return undefined
     }
-    const kept: StoredStep = { id: `s${this.#next}`, at: this.#now().toISOString(), ...step }
+    const kept: StoredStep = { id: stepId(), at: this.#now().toISOString(), ...step }
     const size = JSON.stringify(kept).length + 1
     if (this.#bytes + size > TRACE_MAX_BYTES) {
       this.#trace.truncated = 'bytes'
       return undefined
     }
-    this.#next += 1
     this.#bytes += size
     this.#trace.steps.push(kept)
     return kept
+  }
+
+  /** @param step - a kept step that ended now. @param since - when it began, in ms. */
+  #ended(step: StoredStep, since: number): void {
+    const before = JSON.stringify(step).length
+    step.durationMs = Math.max(0, this.#now().getTime() - since)
+    if (!this.#grew(step, before)) delete step.durationMs
   }
 
   /** @param step - a kept step that grew. @param before - its size before. @returns whether it still fits. */
@@ -265,83 +312,120 @@ export class TurnTrace {
    * @returns the listener its runner calls with each event of its sessions.
    */
   listener(part: TracePart, servers: readonly string[]): TraceListener {
+    // What the peers or the council bring stays hidden until revealed: their own steps, and
+    // everything seen after them, carry it.
+    const hiddenBy: TraceOrigin | undefined = part === 'peer' || part === 'reading'
+      ? { kind: 'help' }
+      : part === 'council' ? { kind: 'council' } : undefined
     return (event, session) => {
-      const parent = session.child ? this.#child(session.id, part) : undefined
-      if (session.child && parent === undefined && this.#trace.truncated !== undefined) return
-      const under = parent === undefined ? {} : { parent }
-      if (event.type === 'assistant/message') {
-        const content = (event.data as { message?: { content?: unknown } } | undefined)?.message?.content
-        const reasoning = textsOf(content, 'reasoning')
-        if (reasoning.trim() !== '') {
-          const cut = this.#mask(reasoning, REASONING_CHARS)
-          this.#add({
-            part, type: 'reasoning', ...under, origins: [...this.#seen],
-            ...(cut === undefined ? { secretCheck: 'failed' as const } : { text: cut.text, ...(cut.truncated ? { textTruncated: true as const } : {}) }),
-          })
-        }
-        for (const block of Array.isArray(content) ? content : []) {
-          const call = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }
-          if (call.type !== 'tool-call' || typeof call.name !== 'string') continue
-          const server = mcpServerOf(call.name)
-          const own = connectorOrigin(server, servers, this.#trace.actor)
-          const args = this.#mask(typeof call.arguments === 'string' ? call.arguments : '', TOOL_CHARS)
-          const tool = server === undefined ? call.name : call.name.slice(`mcp__${server}__`.length)
-          // Its arguments read everything seen before it; its result brings its own connector.
-          const step = this.#add({
-            part, type: 'tool-call', ...under, origins: distinct([...this.#seen, own]), pending: true,
-            ...(server === undefined ? {} : { server }), tool,
-            ...(args === undefined ? { secretCheck: 'failed' as const } : { arguments: args.text, ...(args.truncated ? { argumentsTruncated: true as const } : {}) }),
-          })
-          this.read([own])
-          if (step !== undefined && typeof call.id === 'string') this.#open.set(call.id, step)
-        }
-        return
-      }
-      if (event.type === 'tool/result') {
-        const data = event.data as { message?: { toolCallId?: unknown; content?: unknown; isError?: unknown } } | undefined
-        const id = data?.message?.toolCallId
-        const step = typeof id === 'string' ? this.#open.get(id) : undefined
-        if (step === undefined || typeof id !== 'string') return
-        this.#open.delete(id)
-        const before = JSON.stringify(step).length
-        delete step.pending
-        step.durationMs = Math.max(0, this.#now().getTime() - Date.parse(step.at))
-        step.isError = data?.message?.isError === true
-        if (step.secretCheck === undefined) {
-          const result = this.#mask(textsOf(data?.message?.content, 'text'), TOOL_CHARS)
-          if (result === undefined) {
-            delete step.arguments
-            delete step.argumentsTruncated
-            step.secretCheck = 'failed'
-          } else {
-            step.result = result.text
-            if (result.truncated) step.resultTruncated = true
-          }
-        }
-        if (!this.#grew(step, before)) {
-          // Over the bound: the result goes, said.
-          delete step.result
-          delete step.resultTruncated
-          step.resultTruncated = true
-          this.#grew(step, before)
-          this.#trace.truncated = 'bytes'
-        }
-        return
-      }
-      if (event.type === 'compaction/start') {
-        this.#add({ part, type: 'compaction', ...under, origins: [...this.#seen] })
+      // A capture cut: nothing more is kept, and the cut is said.
+      if (this.#trace.truncated === 'capture') return
+      try {
+        if (hiddenBy !== undefined) this.read([hiddenBy])
+        this.#capture(part, servers, event, session)
+      } catch (error) {
+        this.#trace.truncated = 'capture'
+        throw error
       }
     }
   }
 
+  /** @param part - the call. @param servers - its servers. @param event - an event of its sessions. @param session - which. */
+  #capture(
+    part: TracePart, servers: readonly string[], event: TraceEvent, session: { readonly id: string; readonly child: boolean },
+  ): void {
+    const child = session.child ? this.#child(session.id, part) : undefined
+    if (session.child && child === undefined) return
+    const under = child === undefined ? {} : { parent: child.id }
+    if (event.type === 'assistant/message') {
+      const data = event.data as { message?: { content?: unknown }; stream?: unknown } | undefined
+      const content = data?.message?.content
+      const thought = textsOf(content, 'reasoning')
+      if (thought.trim() !== '') {
+        const cut = this.#mask(thought, REFLECTION_CHARS)
+        const lasted = reflectionMs(data?.stream)
+        this.#add({
+          part, type: 'reasoning', ...under, origins: [...this.#seen],
+          ...(lasted === undefined ? {} : { durationMs: lasted }),
+          ...(cut === undefined ? { secretCheck: 'failed' as const } : { text: cut.text, ...(cut.truncated ? { textTruncated: true as const } : {}) }),
+        })
+      }
+      for (const block of Array.isArray(content) ? content : []) {
+        const call = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }
+        if (call.type !== 'tool-call' || typeof call.name !== 'string') continue
+        const server = mcpServerOf(call.name)
+        const own = connectorOrigin(server, servers, this.#trace.actor, this.#spaceServer)
+        const args = this.#mask(typeof call.arguments === 'string' ? call.arguments : '', TOOL_CHARS)
+        const tool = server === undefined ? call.name : call.name.slice(`mcp__${server}__`.length)
+        // Its arguments read everything seen before it; its result brings its own connector.
+        const step = this.#add({
+          part, type: 'tool-call', ...under, origins: distinct([...this.#seen, own]), pending: true,
+          ...(server === undefined ? {} : { server }), tool,
+          ...(args === undefined ? { secretCheck: 'failed' as const } : { arguments: args.text, ...(args.truncated ? { argumentsTruncated: true as const } : {}) }),
+        })
+        this.read([own])
+        if (step !== undefined && typeof call.id === 'string') this.#open.set(call.id, step)
+      }
+      this.#lasted(child)
+      return
+    }
+    if (event.type === 'tool/result') {
+      const data = event.data as { message?: { toolCallId?: unknown; content?: unknown; isError?: unknown } } | undefined
+      const id = data?.message?.toolCallId
+      const step = typeof id === 'string' ? this.#open.get(id) : undefined
+      if (step === undefined || typeof id !== 'string') return
+      this.#open.delete(id)
+      const before = JSON.stringify(step).length
+      delete step.pending
+      step.durationMs = Math.max(0, this.#now().getTime() - Date.parse(step.at))
+      step.isError = data?.message?.isError === true
+      if (step.secretCheck === undefined) {
+        const result = this.#mask(textsOf(data?.message?.content, 'text'), TOOL_CHARS)
+        if (result === undefined) {
+          delete step.arguments
+          delete step.argumentsTruncated
+          step.secretCheck = 'failed'
+        } else {
+          step.result = result.text
+          if (result.truncated) step.resultTruncated = true
+        }
+      }
+      if (!this.#grew(step, before)) {
+        // Over the bound: the result goes, said.
+        delete step.result
+        delete step.resultTruncated
+        step.resultTruncated = true
+        this.#grew(step, before)
+        this.#trace.truncated = 'bytes'
+      }
+      this.#lasted(child)
+      return
+    }
+    const compactionId = (event.data as { compactionId?: unknown } | undefined)?.compactionId
+    if (event.type === 'compaction/start') {
+      const step = this.#add({ part, type: 'compaction', ...under, origins: [...this.#seen] })
+      if (step !== undefined && typeof compactionId === 'string') this.#compactions.set(compactionId, step)
+    } else if (event.type === 'compaction/end' && typeof compactionId === 'string') {
+      const step = this.#compactions.get(compactionId)
+      this.#compactions.delete(compactionId)
+      if (step !== undefined) this.#ended(step, Date.parse(step.at))
+    }
+    this.#lasted(child)
+  }
+
+  /** @param child - a sub-agent's step, when the event was its: it lasts until now. */
+  #lasted(child: StoredStep | undefined): void {
+    if (child !== undefined) this.#ended(child, Date.parse(child.at))
+  }
+
   /** @param session - a sub-session's id. @param part - its call. @returns the sub-agent step its steps run under. */
-  #child(session: string, part: TracePart): string | undefined {
+  #child(session: string, part: TracePart): StoredStep | undefined {
     const known = this.#children.get(session)
     if (known !== undefined) return known
     const step = this.#add({ part, type: 'subagent', origins: [...this.#seen] })
     if (step === undefined) return undefined
-    this.#children.set(session, step.id)
-    return step.id
+    this.#children.set(session, step)
+    return step
   }
 
   /** @returns the trace as it stands (a copy). */
@@ -455,7 +539,9 @@ export async function purgeTraces(
       const entry = await lstat(file).catch(() => undefined)
       if (entry === undefined || !entry.isFile()) continue
       before += 1
-      if (now.getTime() - entry.mtimeMs <= days * 24 * 3_600_000) continue
+      // By the turn's end, else the file's time (no end, or unreadable).
+      const ended = await endOf(file)
+      if (now.getTime() - (ended ?? entry.mtimeMs) <= days * 24 * 3_600_000) continue
       await rm(file, { force: true })
       dropped += 1
     }
@@ -463,6 +549,45 @@ export async function purgeTraces(
     if ((await list(dir)).length === 0) await rmdir(dir).catch(() => undefined)
   }
   return { before, after: before - dropped, dropped }
+}
+
+/**
+ * @param step - a kept step. @returns whether it came of the peers' help, of the council:
+ * their own steps, and every step that saw them.
+ */
+export function hiddenBy(step: Pick<StoredStep, 'part' | 'origins'>): { readonly help: boolean; readonly council: boolean } {
+  return {
+    help: step.part === 'peer' || step.part === 'reading' || step.origins.some(origin => origin.kind === 'help'),
+    council: step.part === 'council' || step.origins.some(origin => origin.kind === 'council'),
+  }
+}
+
+/** @param trace - a kept trace. @returns how many of its steps came of the help only, of the council only, of both. */
+export function hiddenCounts(trace: StoredTrace): { help: number; council: number; both: number } {
+  const counts = { help: 0, council: 0, both: 0 }
+  for (const step of trace.steps) {
+    const by = hiddenBy(step)
+    if (by.help && by.council) counts.both += 1
+    else if (by.help) counts.help += 1
+    else if (by.council) counts.council += 1
+  }
+  return counts
+}
+
+/** @param file - a trace's file. @returns its turn's end, in ms, when it holds one (never through a link). */
+async function endOf(file: string): Promise<number | undefined> {
+  try {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      const finishedAt = (JSON.parse(await handle.readFile('utf8')) as { finishedAt?: unknown }).finishedAt
+      const ended = typeof finishedAt === 'string' ? Date.parse(finishedAt) : Number.NaN
+      return Number.isFinite(ended) ? ended : undefined
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
 }
 
 /** @param file - a path. @returns whether it exists (for the tests). */
@@ -498,7 +623,7 @@ export type ServedStep =
     readonly code: string
     readonly label: string
   } & Record<string, unknown>)
-  | { readonly id: string; readonly part: TracePart; readonly type: TraceStepType; readonly at: string; readonly durationMs?: number; readonly masked: true; readonly code: 'step-restricted' | 'step-unchecked' }
+  | { readonly id: string; readonly masked: true; readonly code: 'step-restricted' | 'step-unchecked' }
 
 /** A trace as served. */
 export interface ServedTrace {
@@ -508,7 +633,7 @@ export interface ServedTrace {
   readonly finishedAt?: string
   readonly kept: boolean
   readonly code?: 'trace-none' | 'trace-expired'
-  readonly truncated?: 'steps' | 'bytes'
+  readonly truncated?: 'steps' | 'bytes' | 'capture'
   readonly steps: readonly ServedStep[]
   readonly current?: Record<string, unknown>
 }
@@ -534,6 +659,10 @@ export function readable(origin: TraceOrigin, trace: Pick<StoredTrace, 'channelI
       return same(origin.person, access.reader)
     case 'actor':
       return trace.actor !== '' && same(trace.actor, access.reader)
+    // Not a right: what the peers or the council brought is left out until revealed (servedTrace).
+    case 'help':
+    case 'council':
+      return true
     default:
       return false
   }
@@ -569,6 +698,8 @@ export function servedTrace(
     readonly startedAt?: string
     readonly finishedAt?: string
     readonly traceSteps?: number
+    readonly help?: TurnHelp
+    readonly council?: TurnCouncil
   },
   access: TraceAccess,
   now: Date = new Date(),
@@ -585,14 +716,24 @@ export function servedTrace(
     const expired = (turn.traceSteps ?? 0) > 0 && ended !== undefined && now.getTime() - ended > days * 24 * 3_600_000
     return { ...head, kept: false, code: expired ? 'trace-expired' : 'trace-none', steps: [] }
   }
+  // The peers' help and the council, read in the turn as it stands now: until revealed, their
+  // steps and every step that saw them are left out (not masked), for every reader.
+  const helpShown = turn.help !== undefined && helpRevealed(turn.help)
+  const councilShown = turn.council !== undefined && councilRevealed(turn.council)
+  const present = (step: StoredStep): boolean => {
+    const by = hiddenBy(step)
+    return (helpShown || !by.help) && (councilShown || !by.council)
+  }
+  const kept = trace.steps.filter(present)
   const shown = (step: StoredStep): boolean => step.origins.every(origin => readable(origin, trace, access))
-  const steps = trace.steps.map((step): ServedStep => {
+  const steps = kept.map((step): ServedStep => {
     const base = {
       id: step.id, part: step.part, type: step.type, at: step.at,
       ...(step.durationMs === undefined ? {} : { durationMs: step.durationMs }),
     }
-    if (step.secretCheck === 'failed') return { ...base, masked: true, code: 'step-unchecked' }
-    if (!shown(step)) return { ...base, masked: true, code: 'step-restricted' }
+    // Masked: its id, and why; nothing else of it.
+    if (step.secretCheck === 'failed') return { id: step.id, masked: true, code: 'step-unchecked' }
+    if (!shown(step)) return { id: step.id, masked: true, code: 'step-restricted' }
     const { code, label } = labelOf(step, access)
     const content: Record<string, unknown> = {}
     if (step.type === 'reasoning') {
@@ -614,13 +755,16 @@ export function servedTrace(
     }
     return { ...base, ...(step.parent === undefined ? {} : { parent: step.parent }), code, label, ...content }
   })
-  const open = turn.status === 'running' ? [...trace.steps].reverse().find(step => step.pending === true) : undefined
+  const open = turn.status === 'running' ? [...kept].reverse().find(step => step.pending === true) : undefined
   const served = open === undefined ? undefined : steps.find(step => step.id === open.id)
   const current = open === undefined || served === undefined
     ? undefined
     : 'masked' in served
-      ? { type: open.type, sinceMs: Math.max(0, now.getTime() - Date.parse(open.at)), masked: true, code: served.code }
-      : { type: open.type, sinceMs: Math.max(0, now.getTime() - Date.parse(open.at)), code: served.code, label: served.label }
+      ? { masked: true, code: served.code }
+      : {
+        type: open.type, sinceMs: Math.max(0, now.getTime() - Date.parse(open.at)), code: served.code, label: served.label,
+        ...(served.tool === undefined ? {} : { tool: served.tool }),
+      }
   return {
     ...head, kept: true,
     ...(trace.truncated === undefined ? {} : { truncated: trace.truncated }),

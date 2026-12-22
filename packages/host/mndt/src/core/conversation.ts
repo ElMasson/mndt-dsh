@@ -942,7 +942,8 @@ export function servedMessage(
     ...(served.turns === undefined
       ? {}
       : {
-        turns: served.turns.map((turn) => {
+        turns: served.turns.map((given) => {
+          const turn = withVisibleSteps(given)
           const did = of(turn.id)
           return did === undefined ? turn : { ...turn, machineActivity: servedMachineEntries(message, turn.id, did, reader) }
         }),
@@ -951,6 +952,21 @@ export function servedMessage(
       ? {}
       : { mission: { ...mission, actor: ran.actor, machineActivity: servedMachineEntries(message, mission.id, ran, reader) } }),
   } as ServedMessage
+}
+
+/**
+ * @param turn - a turn as stored. @returns it with the count of its trace's steps a reader may
+ * learn: without those of a help or a council not revealed yet (the same rule as the trace's
+ * route), and without the breakdown itself.
+ */
+function withVisibleSteps(turn: Turn): Turn {
+  const { traceHidden, ...rest } = turn
+  if (traceHidden === undefined || rest.traceSteps === undefined) return rest
+  const helpShown = rest.help !== undefined && helpRevealed(rest.help)
+  const councilShown = rest.council !== undefined && councilRevealed(rest.council)
+  const hidden = (helpShown ? 0 : traceHidden.help) + (councilShown ? 0 : traceHidden.council)
+    + (helpShown && councilShown ? 0 : traceHidden.both)
+  return { ...rest, traceSteps: Math.max(0, rest.traceSteps - hidden) }
 }
 
 /** @param message - a stored message. @returns it without the peers and members not revealed yet. */

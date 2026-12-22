@@ -684,6 +684,17 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
   /** What may be served of a failure (public-failure.ts): the host's refusal, or the caller's fixed sentence. */
   const failure = (error: unknown, fallback: string, where: string): string => publicFailure(error, fallback, warnInternal, where)
 
+  /** The role table, read once per request (the team check, then a route that needs it). */
+  const rightsRead = new WeakMap<MndtApiRequest, ReturnType<typeof grants.grants>>()
+  /** @param request - a request. @returns the role table as this request reads it, read once. */
+  const rightsOf = (request: MndtApiRequest): ReturnType<typeof grants.grants> => {
+    const known = rightsRead.get(request)
+    if (known !== undefined) return known
+    const read = grants.grants()
+    rightsRead.set(request, read)
+    return read
+  }
+
   const conversation = async (request: MndtApiRequest, path: string, identity: string): Promise<MndtApiResponse | undefined> => {
     const parts = path.split('/').slice(1)
     const input = request.method === 'POST' ? parseBody(request.body) : {}
@@ -836,10 +847,18 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         return respond(200, { ...changed, messages: changed.messages.map(served) })
       }
       const after = request.query?.after
+      const page = await service.messages(channel.id, after, Number.isFinite(limit) && limit > 0 ? limit : 200)
+      // The first load says whether older messages remain (every message of the channel is
+      // served to its members, a deleted one as such): the screen never guesses it from a count.
+      const first = page[0]
+      const more = after !== undefined
+        ? undefined
+        : first !== undefined && ((await service.messagesBefore(channel.id, first.id, 1))?.messages.length ?? 0) > 0
       // The cursor of the first poll: the channel's last change, whatever this page holds.
       return respond(200, {
-        messages: (await service.messages(channel.id, after, Number.isFinite(limit) && limit > 0 ? limit : 200)).map(served),
+        messages: page.map(served),
         cursor: await service.lastChange(channel.id),
+        ...(more === undefined ? {} : { more }),
       })
     }
 
@@ -903,7 +922,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     // The owner has no way round here.
     if (request.method === 'GET' && parts.length === 7 && parts[2] === 'messages' && parts[4] === 'turns' && parts[6] === 'trace') {
       const absent = respond(404, { error: 'aucune trace', code: 'trace-not-found' })
-      const all = await service.messages(channel.id)
+      // The whole channel, not the last 200: an older message keeps its trace, and its history.
+      const all = await service.messages(channel.id, undefined, Number.POSITIVE_INFINITY)
       const message = all.find(candidate => candidate.id === parts[3])
       const turn = message?.deletedAt === undefined ? message?.turns?.find(candidate => candidate.id === parts[5]) : undefined
       if (message === undefined || turn === undefined) return absent
@@ -914,9 +934,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           warnInternal(`mndt: a trace could not be read (${error instanceof Error ? error.name : 'unknown'})`)
           return undefined
         }))
-      const state = await service.snapshot()
       const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
-      const table = await grants.grants()
+      const table = await rightsOf(request)
+      // Built once for the whole read: the channel's members, its messages still there.
+      const memberHere = channel.members.some(person => same(person, identity))
+      const keptHere = new Set(all.filter(candidate => candidate.deletedAt === undefined).map(candidate => candidate.id))
       // The notes this reader reads now, through the base's own rule: valid, not moved, not erased.
       const notes = new Map<string, { kind: string; scope: string; text: string }>()
       const noteIds = [...new Set((stored?.steps ?? []).flatMap(step => step.origins).flatMap(origin => (origin.kind === 'memory' ? [origin.noteId] : [])))]
@@ -939,10 +961,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       const access: TraceAccess = {
         reader: identity,
         role: table.ok ? roleOf(table.grants, identity) : undefined,
-        member: id => (state.channels ?? []).some(candidate =>
-          candidate.id === id && candidate.members.some(member => same(member, identity))),
-        messageKept: (channelId, messageId) => (state.messages ?? []).some(candidate =>
-          candidate.id === messageId && candidate.channelId === channelId && candidate.deletedAt === undefined),
+        // A trace's origins name its own channel only: any other channel reads as not a member.
+        member: id => id === channel.id && memberHere,
+        messageKept: (channelId, messageId) => channelId === channel.id && keptHere.has(messageId),
         notes,
         label: server => connectionEntry(server)?.label,
       }
@@ -1090,7 +1111,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     // but who they are (/me, /org: the page says so): proven by the sign-on, not
     // part of the team. A role taken off grants.json applies on the next request.
     if (teamInstance && path !== '/me' && path !== '/org') {
-      const table = await grants.grants()
+      const table = await rightsOf(request)
       if (!table.ok) return unreadableGrants(table.reason)
       if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team: ask its owner' })
     }
