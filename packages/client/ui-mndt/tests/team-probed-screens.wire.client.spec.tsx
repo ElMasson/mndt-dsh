@@ -88,6 +88,11 @@ const core = (
   ) {
     return { status: 200, body: { messages: [], cursor: at } }
   }
+  // As the core of #212 (f903bc2250, api.ts:877) answers a context write: the channel, without `can`.
+  if (seen.method === 'POST' && seen.path === '/mndt-api/channels/chn_g/context') {
+    const { text } = seen.body as { text: string }
+    return { status: 200, body: { channel: { ...general, context: { text, version: 1, updatedBy: you, updatedAt: at } } } }
+  }
   if (!served) return undefined
   if (seen.method === 'GET' && seen.path.startsWith('/mndt-api/schedules'))
     return { status: 200, body: unreadableTasks ? { schedules: 'illisible' } : { schedules: [TASK] } }
@@ -333,4 +338,22 @@ describe('the writes said by GET /channels (A3, contrat-contexte-get)', { timeou
       expect(probes()).toBe(0)
     })
   }
+})
+
+describe('the contract of the core of #212 (fix/core-safety-tickets, f903bc2250)', { timeout: 20_000 }, () => {
+  // api.ts:773-774 and :799 serve `can: { context, coordination }` beside the Channel of core/types.ts;
+  // its writes (api.ts:877, 885, 898…) answer the channel alone: the reader's rights are kept from the read.
+  it('a context written: the answer has no `can`, the gestures stay', async () => {
+    can = { context: true, coordination: true }
+    await draw()
+    const context = await openContext()
+    fireEvent.click(await within(context).findByRole('button', { name: 'L\'écrire' }, { timeout: 5000 }))
+    fireEvent.change(within(context).getByRole('textbox'), { target: { value: 'Clients prioritaires : Sodiac.' } })
+    fireEvent.click(within(context).getByRole('button', { name: 'Enregistrer' }))
+    await waitFor(() => { expect(wire.sent('POST', '/mndt-api/channels/chn_g/context')).toHaveLength(1) }, { timeout: 5000 })
+    await waitFor(() => { expect(context.textContent).toContain('Clients prioritaires : Sodiac.') }, { timeout: 5000 })
+    expect(within(context).getByRole('button', { name: 'Modifier' })).toBeTruthy()
+    const coordination = await screen.findByTestId('coordination-read', {}, { timeout: 5000 })
+    expect(within(coordination.parentElement!).getByRole('button', { name: 'Modifier' })).toBeTruthy()
+  })
 })

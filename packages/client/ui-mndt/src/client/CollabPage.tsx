@@ -16,7 +16,7 @@ import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { AgentsSpaceScreen, agentsSpaceOf, isAgentsKind } from './agentsSpace.tsx'
-import { channelWritesOf } from './channelContext.tsx'
+import { channelWritesOf, withReadWrites } from './channelContext.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -474,7 +474,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat === undefined || chatId === undefined) return undefined
     try {
       const next = await chat.addAgents(chatId, [agentId])
-      setChatChannels(held => held?.map(c => (c.id === next.id ? next : c)))
+      setChatChannels(held => held?.map(c => (c.id === next.id ? withReadWrites(c, next) : c)))
       return undefined
     } catch (failure) {
       return reasonOf(failure, tc)
@@ -579,7 +579,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   /** @param next - the channel as the Host returned it. */
   const replaceChannel = (next: ChatChannel): void => {
     lastWrite.current = Date.now()
-    setChatChannels(held => held?.map(c => (c.id === next.id ? next : c)))
+    setChatChannels(held => held?.map(c => (c.id === next.id ? withReadWrites(c, next) : c)))
   }
 
   // The channel's coordination (#84): alone, or an author then a verifier.
