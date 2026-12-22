@@ -71,7 +71,7 @@ describe('the memory, by scope', () => {
   })
 
   it('the core searches: the words go to it, on the tab shown', async () => {
-    const memory = vi.fn(async (_query: { readonly scope: string; readonly q?: string }) => ({ notes: [] }))
+    const memory = vi.fn(async (_query: { readonly scope?: string; readonly q?: string }) => ({ notes: [] }))
     draw({ memory })
     fireEvent.change(await screen.findByRole('searchbox'), { target: { value: '  orange ' } })
     await waitFor(() => { expect(memory).toHaveBeenLastCalledWith({ scope: 'person', q: 'orange' }) })
@@ -158,6 +158,8 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     expect(TEAM_CSS).not.toMatch(/mw-note-more[^{]*\{[^}]*opacity: 0/u)
     // Never revealed by hovering its card: no « …:hover .mw-note-more » rule.
     expect(TEAM_CSS).not.toMatch(/:hover\s+\.mw-note-more/u)
+    // Its gestures stand apart: « Partager avec un canal » and « Annuler » are never one word.
+    expect(/\.mw-ctx-actions \{[^}]*gap:/u.test(TEAM_CSS)).toBe(true)
   })
 
   it('my personal note: shared with a channel or a direct I am in, never my lane nor a channel I am not in; who reads it said first', async () => {
@@ -168,7 +170,7 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     const box = screen.getByTestId('memory-share')
     const options = within(box).getAllByRole('option').map(o => o.textContent)
     expect(options).toEqual(['Choisis un canal', '# Compta', 'Sophie'])
-    expect((within(box).getByRole('button', { name: 'Partager' })).disabled).toBe(true)
+    expect(within(box).getByRole('button', { name: 'Partager' })).toHaveProperty('disabled', true)
     fireEvent.change(within(box).getByRole('combobox'), { target: { value: 'chn_1' } })
     expect(screen.getByTestId('memory-share-readers').textContent).toBe('Tout le monde dans # Compta lira cette note : Stéphane, Sophie.')
     fireEvent.click(within(box).getByRole('button', { name: 'Partager' }))

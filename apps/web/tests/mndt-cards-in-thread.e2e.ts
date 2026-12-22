@@ -2,7 +2,7 @@
 // un message. Trois cartes décidées puis deux messages : le navigateur les affiche dans cet ordre, de haut
 // en bas, chaque carte décidée sur une ligne, et rien n'est épinglé sous le dernier message.
 // The screen's own thread over its mock face, bundled from source and laid out by a real Chromium.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -114,6 +114,111 @@ describe('the lane: decided cards are items of the thread, at their date', () =>
     expect(await page.getByTestId('chat-card').count()).toBe(1)
     expect(await items.last().innerText()).toContain('Merci')
     expect(errors).toEqual([])
+    await page.close()
+  })
+})
+
+// Where the captures for Stéphane go, when asked (MNDT_CAPTURES); none otherwise.
+const CAPTURES = process.env.MNDT_CAPTURES
+/** @returns where a capture goes, or undefined when none is asked. @param name - its file name. */
+const captured = (name: string): { path: string } | undefined => {
+  if (CAPTURES === undefined || CAPTURES === '') return undefined
+  mkdirSync(CAPTURES, { recursive: true })
+  return { path: join(CAPTURES, name) }
+}
+
+describe('a channel thread, in the page\'s styles: a pending card, folded ones, one opened', () => {
+  it('the reader scrolled up keeps their place when a card opens and folds (C on α, point 5)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    const errors: string[] = []
+    page.on('pageerror', (error) => { errors.push(error.message) })
+    await page.goto(`${origin}/?view=mixed`, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Merci à toi.', { exact: true }).waitFor({ timeout: 30_000 })
+    // At the bottom: the pending card, whole, with its buttons.
+    const pending = page.getByTestId('chat-card')
+    await pending.scrollIntoViewIfNeeded()
+    expect(await pending.getByText('Valider', { exact: true }).count()).toBe(1)
+    await page.screenshot(captured('fil-carte-en-attente.png'))
+    // Scrolled up: the decided cards, each on its line.
+    const feed = page.getByTestId('chat-thread')
+    const line = page.getByTestId('card-decided-line').nth(1)
+    await line.evaluate((node) => { node.scrollIntoView({ block: 'center' }) })
+    expect(await page.getByTestId('card-decided-line').count()).toBe(3)
+    await page.screenshot(captured('fil-cartes-repliees.png'))
+    const before = page.getByText('On le note ?', { exact: true })
+    const topOf = async (): Promise<number> => (await before.boundingBox())?.y ?? Number.NaN
+    const bottomGap = async (): Promise<number> =>
+      feed.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)
+    const y0 = await topOf()
+    await line.click()
+    await page.getByTestId('chat-card').nth(0).waitFor()
+    // Opened at its place: what is above it does not move, and the thread does not jump to its end.
+    expect(Math.abs((await topOf()) - y0)).toBeLessThan(2)
+    expect(await bottomGap()).toBeGreaterThan(200)
+    await page.screenshot(captured('fil-carte-depliee.png'))
+    await page.getByTestId('card-decided-line').nth(1).click()
+    expect(Math.abs((await topOf()) - y0)).toBeLessThan(2)
+    expect(await bottomGap()).toBeGreaterThan(200)
+    expect(errors).toEqual([])
+    await page.close()
+  })
+})
+
+describe('Mémoire: the note\'s « … » and « Partager avec un canal »', () => {
+  const open = (): string => `${origin}/?view=memory`
+  const note = 'Je relis les factures le vendredi.'
+
+  it('the note\'s « … » is seen without hover', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    await page.goto(open(), { waitUntil: 'domcontentloaded' })
+    await page.getByText(note, { exact: true }).waitFor({ timeout: 30_000 })
+    const more = page.getByLabel('Plus sur cette note')
+    // On screen, a real size, opaque.
+    const box = await more.boundingBox()
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(24)
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(24)
+    expect(await more.evaluate(node => getComputedStyle(node).opacity)).toBe('1')
+    await page.screenshot(captured('memoire-note.png'))
+    await more.click()
+    await page.screenshot(captured('memoire-menu.png'))
+    await page.close()
+  })
+
+  it.each([
+    ['chn_c', 'Tout le monde dans # Compta lira cette note : Stéphane, duke, Sophie.', 'memoire-partage-canal.png'],
+    ['chn_d', 'Cette note sera lue par Stéphane, Sophie.', 'memoire-partage-direct.png'],
+  ])('shared with %s: who will read it, said before « Partager », then shared', async (target, words, name) => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    const errors: string[] = []
+    page.on('pageerror', (error) => { errors.push(error.message) })
+    await page.goto(open(), { waitUntil: 'domcontentloaded' })
+    await page.getByText(note, { exact: true }).waitFor({ timeout: 30_000 })
+    const more = page.getByLabel('Plus sur cette note')
+    const share = page.getByText('Partager avec un canal', { exact: true })
+    const box = page.getByTestId('memory-share')
+    const readers = page.getByTestId('memory-share-readers')
+    await more.click()
+    await share.click()
+    const picked: readonly string[] = await box.getByRole('combobox').selectOption(target)
+    expect(picked).toHaveLength(1)
+    expect(await readers.innerText()).toBe(words)
+    await page.screenshot(captured(name))
+    expect(errors).toEqual([])
+    await page.close()
+  })
+
+  it('« Partager » confirmed: the note is the channel\'s, said', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    await page.goto(open(), { waitUntil: 'domcontentloaded' })
+    await page.getByText(note, { exact: true }).waitFor({ timeout: 30_000 })
+    const box = page.getByTestId('memory-share')
+    await page.getByLabel('Plus sur cette note').click()
+    await page.getByText('Partager avec un canal', { exact: true }).click()
+    const picked: readonly string[] = await box.getByRole('combobox').selectOption('chn_c')
+    expect(picked).toHaveLength(1)
+    await box.locator('button', { hasText: /^Partager$/u }).click()
+    expect(await page.getByTestId('memory-shared').innerText()).toBe('Note partagée avec # Compta.')
+    await page.screenshot(captured('memoire-partagee.png'))
     await page.close()
   })
 })
