@@ -163,7 +163,7 @@ measure_after() {
   sentence=$(jq -r '.error // empty' "$root/task-left.json" 2>/dev/null)
   pending=$(docker exec $project-workbench cat /state/state.json | jq -r '[.approvals[]? | select(.id == "apr_eleventh_task_left")][0].state // empty')
   refused=$(measure_api POST /approvals/apr_eleventh_task_left/decide '{"decision":"rejected","reason":"l agent a quitté le canal"}')
-  if [ "$approved" = 400 ] && [ -n "$sentence" ] && ! printf '%s' "$sentence" | grep -qiE 'TypeError|undefined|internal|stack' \
+  if [ "$approved" = 400 ] && [ -n "$sentence" ] && ! grep -iE 'TypeError|undefined|internal|stack' <<<"$sentence" >/dev/null \
     && [ "$pending" = pending ] && [ "${refused%% *}" = 200 ] && [ "$(printf '%s' "${refused#* }" | jq -r '.approval.state')" = rejected ]; then
     echo "OK  update-old-task-card  the eleventh's task card whose agent left: approval 400 « $sentence », still pending, then refused: 200"
   else

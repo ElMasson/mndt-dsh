@@ -62,7 +62,8 @@ vault_said() {
 }
 # vault_wait_said <pattern> [tries]: wait for a line of the workbench's log.
 vault_wait_said() {
-  for _ in $(seq 1 "${2:-60}"); do vault_said | grep -aq -- "$1" && return 0; sleep 2; done
+  # grep reads all (never -q under pipefail: SIGPIPE fails the pipe although the line was found; grants-checks.sh).
+  for _ in $(seq 1 "${2:-60}"); do vault_said | grep -a -- "$1" >/dev/null && return 0; sleep 2; done
   return 1
 }
 # vault_api <method> <path> [body]: through the gateway, as the owner; prints « status body ».
@@ -123,7 +124,7 @@ vault_checks() {
   # 1. Without the reader's file: the eleventh's behaviour.
   rows=$(vault_api GET /me/connections | cut -d' ' -f2- | jq -r '[.connections[]?.usable] | unique | join(",")' 2>/dev/null)
   if ! grep -q 'vault-reader\|MNDT_VAULT_READER_FILE\|MNDT_PERSONAL_CONNECTIONS' "$app/docker-compose.yml" \
-     && vault_said | grep -aq 'no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off' && [ "$rows" = false ]; then
+     && vault_said | grep -a 'no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off' >/dev/null && [ "$rows" = false ]; then
     echo "OK  vault-off  no reader's file: nothing of the vault in the compose, « the personal connections are off » said, every row usable: false"
   else
     echo "KO  vault-off  compose mentions: $(grep -c 'vault-reader\|MNDT_VAULT_READER_FILE' "$app/docker-compose.yml"); said: $(vault_said | grep -ac 'personal connections are off'); rows usable: « $rows »"; ko=1
@@ -212,7 +213,7 @@ PY
   # 7 bis. The reader's file on the host, measured (C on #209, N3): the workbench mounts the
   # file alone, so what it sees after a `rm`, then after a replacement by `mv`, before and
   # after a restart, is said as measured. The stack is left as it was: the file back, the key read.
-  local reader_host="$root/etc/mndt/datanalysis/vault-reader.env" seen_rm seen_rm_restart started_rm seen_mv seen_mv_restart
+  local reader_host="$root/etc/mndt/datanalysis/vault-reader.env" seen_rm seen_rm_restart started_rm seen_mv seen_mv_restart seen_live seen_live_restart
   local in_box='if test -r /run/secrets/mndt-vault-reader; then grep -c "^# rotated" /run/secrets/mndt-vault-reader || true; else echo absent; fi'
   cp -p "$reader_host" "$root/vault-reader.keep"
   rm -f "$reader_host"
@@ -228,11 +229,19 @@ PY
   seen_mv=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
   vault_restart >/dev/null 2>&1
   seen_mv_restart=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
+  vault_row_is 'connected true' 45
+  # A rotation on a healthy stack: a new file put by `mv` while the workbench runs (one more
+  # « # rotated » line), read without a restart, then after `docker restart`.
+  ( umask 077 && { cat "$reader_host"; echo '# rotated'; } > "$root/vault-reader.next" ) && mv -f "$root/vault-reader.next" "$reader_host"
+  seen_live=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
+  vault_restart >/dev/null 2>&1
+  seen_live_restart=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
   vault_row_is 'connected true' 45; row=$(vault_row)
   rm -f "$root/vault-reader.keep"
-  echo "    measured: rm on the host -> the running workbench reads « $seen_rm » (0: the old file); restart -> running $started_rm, reads « $seen_rm_restart »; mv of a new file -> before a restart « $seen_mv », after « $seen_mv_restart » (1: the new file)"
+  echo "    measured: rm on the host -> the running workbench reads « $seen_rm » « # rotated » line(s) (0: still the old file); docker restart -> running « $started_rm », reads « $seen_rm_restart »; the file put back, the workbench started anew reads « $seen_mv », after a restart « $seen_mv_restart »"
+  echo "    measured on a healthy stack: mv of a new file (2 « # rotated » lines) -> the running workbench reads « $seen_live », after docker restart « $seen_live_restart »"
   if [ "$row" = "connected true" ]; then
-    echo "OK  vault-file-measured  rm: running « $seen_rm », restarted « $started_rm/$seen_rm_restart »; mv: « $seen_mv » then « $seen_mv_restart » after a restart; the stack back, the key read"
+    echo "OK  vault-file-measured  rm: the running one reads « $seen_rm », a restart: running « $started_rm »; mv while running: « $seen_live » (old 1, new 2), after a restart « $seen_live_restart »; the stack back, the key read"
   else
     echo "KO  vault-file-measured  the stack did not come back: row « $row »"; ko=1
   fi
