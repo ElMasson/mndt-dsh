@@ -129,7 +129,9 @@ if [ -e "$vault_reader" ] || [ -L "$vault_reader" ]; then
   fi
   # The API's origin is Scaleway's, fixed: a reader that names one (a rehearsal's, copied) is refused here,
   # before anything is written, as the workbench would refuse it (C on #209). Its name only is read.
-  if tr -d '\r' < "$vault_reader" | grep -qE '^[[:space:]]*(export[[:space:]]+)?MNDT_VAULT_API[[:space:]]*([=:#]|$)'; then
+  # grep reads the whole file (never -q in a pipe: under pipefail, an early exit makes tr fail with 141
+  # and the refusal is skipped; C on the integration).
+  if tr -d '\r' < "$vault_reader" | grep -E '^[[:space:]]*(export[[:space:]]+)?MNDT_VAULT_API[[:space:]]*([=:#]|$)' >/dev/null; then
     echo "refused: $conf/vault-reader.env names MNDT_VAULT_API, which is never read from it (the origin is Scaleway's); remove that line; nothing was written" >&2; exit 1
   fi
   # Owned by who renders the tenant (root, in production): a file another account wrote could be changed behind it.
@@ -158,7 +160,7 @@ if [ -f "$root$data/model.env" ]; then
     # Every form Compose's env_file reads: NAME=…, NAME: …, NAME alone (taken from the host), after
     # `export`, spaces or tabs, a trailing comment (NAME # …), CRLF line ends included; never a comment
     # line (#NAME=) nor NAME_X.
-    if tr -d '\r' < "$root$data/model.env" | grep -qE "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*([=:#]|\$)"; then
+    if tr -d '\r' < "$root$data/model.env" | grep -E "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*([=:#]|\$)" >/dev/null; then
       echo "refused: $data/model.env sets $name, which the workbench may not take from it (a rehearsal's or Node's own setting); remove that line; nothing was written" >&2; exit 1
     fi
   done

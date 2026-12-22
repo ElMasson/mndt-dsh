@@ -102,7 +102,7 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     rmSync(reader, { recursive: true })
     expect(readFileSync(composeFile, 'utf8')).toBe(bare)
     // A reader that names the API's origin is refused before anything is written (C on #209, V3).
-    writeFileSync(reader, 'SCW_SECRET_KEY=x\nMNDT_VAULT_API=http://fakesm:8000\n', { mode: 0o600 })
+    writeFileSync(reader, `SCW_SECRET_KEY=x\nMNDT_VAULT_API=http://fakesm:8000\n${'# padding\n'.repeat(16_000)}`, { mode: 0o600 })
     const named = run()
     expect([named.status, named.stderr]).toEqual([1, expect.stringContaining('names MNDT_VAULT_API, which is never read from it')])
     expect(named.stderr).not.toContain('fakesm')
@@ -170,6 +170,10 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
       writeFileSync(modelEnv, `${before}\n${line}\n`)
       expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 1])
     }
+    // A big model.env, the name early: still refused (grep never exits early in a pipe under pipefail).
+    writeFileSync(modelEnv, `${before}\nNODE_OPTIONS=--x\n${'# padding\n'.repeat(16_000)}`)
+    expect(readFileSync(modelEnv).length).toBeGreaterThan(64 * 1024)
+    for (let tries = 0; tries < 5; tries += 1) expect(run().status).toBe(1)
     for (const line of ['#NODE_OPTIONS=--x', 'NODE_OPTIONS_X=1', '# NODE_OPTIONS: x']) {
       writeFileSync(modelEnv, `${before}\n${line}\n`)
       expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 0])
