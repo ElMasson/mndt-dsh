@@ -775,6 +775,10 @@ export function WebMessage(props: {
   readonly offered?: readonly OfferedModel[] | undefined
   /** Where the page follows its turns: each turn's trace (the advanced page). */
   readonly trace?: TurnTrace | undefined
+  /** On an agent's answer: its turn's thinking and trajectory, folded under it (traces, 23/12). */
+  readonly answerTrace?: ReactNode
+  /** On a message that mentioned agents: a turn's trace when its answer is not in the thread (running, or not loaded). */
+  readonly turnTrace?: ((turn: ChatTurn) => ReactNode) | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { message: m, agents, t } = props
@@ -864,6 +868,7 @@ export function WebMessage(props: {
       ) : (
         <p className="mw-message-body">{m.text}</p>
       )}
+      {m.deletedAt === undefined ? props.answerTrace : undefined}
       {published === undefined || published.servers.length === 0 ? undefined : (
         <p className="mw-turn-unchecked" role="note" data-testid="mission-tools-unavailable">
           {t('missionToolsUnavailable', { servers: published.servers.join(', ') })}
@@ -899,6 +904,7 @@ export function WebMessage(props: {
         return (
           <Fragment key={turn.id}>
             <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} trace={props.trace} t={t} />
+            {props.turnTrace?.(turn)}
             <ToolsUnavailable turn={turn} t={t} />
             <MissingConnection turn={turn} you={props.you} names={props.names} t={t} />
             {fallbackWords(turn.fallbackFrom, t) === undefined ? undefined : (

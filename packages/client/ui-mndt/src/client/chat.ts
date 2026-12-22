@@ -150,6 +150,8 @@ export interface ChatTurn {
   readonly missingConnection?: unknown
   /** A council's deliberation on this turn, read through `councilOf`, never trusted as is. */
   readonly council?: unknown
+  /** How many steps of its trace were kept (traces, 23/12): absent or 0, no trace to show. Read by `traceStepsOf`. */
+  readonly traceSteps?: unknown
 }
 
 /** One message of a channel. */
@@ -218,6 +220,12 @@ export interface ChatCard {
   readonly requestedByAgent?: { readonly id: string; readonly handle: string; readonly name?: string }
 }
 
+/** A page of older messages: oldest first, and whether older ones remain. */
+export interface OlderMessages {
+  readonly messages: readonly ChatMessage[]
+  readonly more: boolean
+}
+
 /** A page of changes: every message created or changed since an instant, and the next instant. */
 export interface ChatChanges {
   readonly messages: readonly ChatMessage[]
@@ -264,6 +272,16 @@ export interface ChatFace {
   messages(channelId: string): Promise<ChatChanges>
   /** Every message created or changed since `since` (inclusive), and the next cursor. */
   changes(channelId: string, since: string): Promise<ChatChanges>
+  /**
+   * The messages strictly before `before`, oldest first, at most `limit` (`GET …/messages?before=`):
+   * the history beyond the first page. `more` says whether older ones remain. Optional: a face without it has no history.
+   */
+  older?(channelId: string, before: string, limit?: number): Promise<OlderMessages>
+  /**
+   * A turn's trace as this reader may read it now (`GET …/messages/:mid/turns/:tid/trace`), read
+   * through `traceOf`, never trusted as is. Optional: a face without it shows no trace.
+   */
+  turnTrace?(channelId: string, messageId: string, turnId: string): Promise<unknown>
   /** Answers at once; its turns start queued. */
   post(channelId: string, text: string, replyTo?: string): Promise<ChatMessage>
   remove(channelId: string, messageId: string): Promise<ChatMessage>

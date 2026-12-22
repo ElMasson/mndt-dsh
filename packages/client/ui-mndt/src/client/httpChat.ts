@@ -5,7 +5,7 @@
  */
 import { ChatRefusal } from './chat.ts'
 import { readWithin } from './deadline.ts'
-import type { ChannelCreate, ChatAgent, ChatCard, ChatChanges, ChatChannel, ChatFace, ChatMessage, ChatSkill, MountedConnector, OfferedModel, OpenEscalation, SkillWritten } from './chat.ts'
+import type { ChannelCreate, ChatAgent, ChatCard, ChatChanges, ChatChannel, ChatFace, ChatMessage, ChatSkill, MountedConnector, OfferedModel, OlderMessages, OpenEscalation, SkillWritten } from './chat.ts'
 
 /** Where the gateway mounts the API on the page origin. */
 const BASE = '/mndt-api'
@@ -71,6 +71,12 @@ export function createHttpChat(
       get<ChatChanges>(
         `/channels/${id(channelId)}/messages?since=${id(since)}`,
       ),
+    older: async (channelId, before, limit) =>
+      get<OlderMessages>(
+        `/channels/${id(channelId)}/messages?before=${id(before)}${limit === undefined ? '' : `&limit=${String(limit)}`}`,
+      ),
+    turnTrace: async (channelId, messageId, turnId) =>
+      get<unknown>(`/channels/${id(channelId)}/messages/${id(messageId)}/turns/${id(turnId)}/trace`),
     post: async (channelId, text, replyTo) =>
       (
         await post<{ message: ChatMessage }>(

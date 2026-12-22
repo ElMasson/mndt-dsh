@@ -14,10 +14,10 @@ import type { TurnHelp } from './help.tsx'
 import { endWordOf } from './turnReason.ts'
 import { helpOf } from './help.tsx'
 import { councilOf } from './council.tsx'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
-import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
+import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
@@ -29,6 +29,7 @@ import { mergeThread, settledTurns } from './thread.ts'
 import { euros } from './format.ts'
 import { DaySeparator, WebCard, WebMessage, placeOf } from './TeamFeed.tsx'
 import type { TurnTrace } from './TeamFeed.tsx'
+import { TurnTraceLine } from './turnTrace.tsx'
 
 export { euros } from './format.ts'
 
@@ -47,6 +48,9 @@ export const POLL_MS = 2000
 
 /** How close to the bottom, in pixels, the reader still follows the newest message. */
 const FOLLOW_PX = 80
+
+/** The most messages the core's first page holds (§D): a full page may have older ones before it. */
+export const FIRST_PAGE = 200
 
 /** A card a turn asked for: the approval, with where it was asked and, once decided, by whom. */
 export interface ThreadCard extends ApprovalRow {
@@ -248,6 +252,10 @@ export function ChannelThread(props: {
   readonly offered?: readonly OfferedModel[] | undefined
   /** The tenant's roles (B6), for the cards that propose or name one. */
   readonly roles?: readonly Role[] | undefined
+  /** For tests: how often an unfolded trace of a running turn is read again. */
+  readonly tracePollMs?: number
+  /** How many messages the first page holds at most (the core's 200): a full page may have older ones. */
+  readonly firstPage?: number
 }): ReactNode {
   const { chat, channel, t } = props
   const [thread, setThread] = useState<readonly ChatMessage[] | undefined>(undefined)
@@ -262,6 +270,12 @@ export function ChannelThread(props: {
   const shown = useRef<readonly ChatMessage[]>([])
   const onSettled = useRef(props.onSettled)
   onSettled.current = props.onSettled
+  // The history beyond the first page (§D): whether older messages remain, and what reading them gave.
+  const [more, setMore] = useState(false)
+  const [olderState, setOlderState] = useState<'idle' | 'reading' | 'unreadable'>('idle')
+  // Before older messages come in above: how far the reader stood from the thread's end, kept after.
+  const anchor = useRef<number | undefined>(undefined)
+  const firstPage = props.firstPage ?? FIRST_PAGE
   const byAgent = useMemo(() => new Map(props.agents.map(a => [a.id, a])), [props.agents])
   // Every note the reader may read, for a proposed move's text; absent on a face without the memory.
   const readNotes = useMemo(() => {
@@ -276,12 +290,17 @@ export function ChannelThread(props: {
     shown.current = []
     setThread(undefined)
     setError(undefined)
+    setMore(false)
+    setOlderState('idle')
     const read = async (): Promise<void> => {
       try {
-        const page = cursor.current === undefined
+        const first = cursor.current === undefined
+        const page = first
           ? await chat.messages(channel.id)
           : await chat.changes(channel.id, cursor.current)
         if (!live) return
+        // A full first page may have older messages before it; a shorter one is the whole thread.
+        if (first) setMore(chat.older !== undefined && page.messages.length >= firstPage)
         cursor.current = page.cursor
         const ended = settledTurns(shown.current, page.messages)
         shown.current = mergeThread(shown.current, page.messages)
@@ -298,7 +317,7 @@ export function ChannelThread(props: {
       live = false
       clearInterval(timer)
     }
-  }, [chat, channel.id, props.pollMs])
+  }, [chat, channel.id, props.pollMs, firstPage])
 
   const last = thread === undefined || thread.length === 0 ? undefined : thread[thread.length - 1]
   const lastSeen = last === undefined ? '' : `${last.id}:${last.updatedAt}:${String(props.cards.length)}`
@@ -306,6 +325,31 @@ export function ChannelThread(props: {
     const box = feed.current
     if (box !== null && atBottom.current) box.scrollTop = box.scrollHeight
   }, [lastSeen])
+
+  // Older messages came in above: the reader stays on what they were reading, nothing jumps.
+  useLayoutEffect(() => {
+    const box = feed.current
+    if (box === null || anchor.current === undefined) return
+    box.scrollTop = box.scrollHeight - anchor.current
+    anchor.current = undefined
+  }, [thread])
+
+  const readOlder = async (): Promise<void> => {
+    const head = thread?.[0]
+    if (chat.older === undefined || head === undefined || olderState === 'reading') return
+    setOlderState('reading')
+    try {
+      const page = await chat.older(channel.id, head.id)
+      const box = feed.current
+      if (box !== null) anchor.current = box.scrollHeight - box.scrollTop
+      shown.current = mergeThread(page.messages, shown.current)
+      setThread(held => mergeThread(page.messages, held ?? []))
+      setMore(page.more)
+      setOlderState('idle')
+    } catch {
+      setOlderState('unreadable')
+    }
+  }
 
   const followed = (): void => {
     const box = feed.current
@@ -369,6 +413,23 @@ export function ChannelThread(props: {
     }
   }
 
+  // Each turn's trace, under its agent's answer when the answer is in the thread; else under the turn's line.
+  const byMessage = new Map((thread ?? []).map(m => [m.id, m]))
+  const answerTraces = new Map<string, { readonly messageId: string; readonly turn: ChatTurn }>()
+  const answered = new Set<string>()
+  for (const m of thread ?? []) {
+    if (m.author.kind !== 'agent' || m.replyTo === undefined || m.deletedAt !== undefined) continue
+    const asking = byMessage.get(m.replyTo)
+    const agentId = m.author.agentId
+    const turn = (asking?.turns ?? []).filter(turn => turn.agentId === agentId && !answered.has(turn.id)).at(-1)
+    if (asking === undefined || turn === undefined) continue
+    answerTraces.set(m.id, { messageId: asking.id, turn })
+    answered.add(turn.id)
+  }
+  const traceOf = (messageId: string, turn: ChatTurn): ReactNode => (
+    <TurnTraceLine chat={chat} channelId={channel.id} messageId={messageId} turn={turn} pollMs={props.tracePollMs} t={t} />
+  )
+
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
   const drawnIds = new Set((thread ?? []).map(m => m.id))
@@ -377,9 +438,9 @@ export function ChannelThread(props: {
   // an item of the thread at its date, like a message, right after what came before it; never pinned
   // under the thread, never in the team channel it was born in (its channelId is the lane).
   // So is a card whose message is not on the page read (C on α): at its date, until its message comes,
-  // then under it, never twice. The screen reads the last 200 messages and has no way back beyond
-  // them (ticket of the 13th): a decided card older than all of them is not shown, as its message is
-  // not; a pending one stays in sight, since it still asks something of the reader.
+  // then under it, never twice. The screen reads the last 200 messages, and older ones on « Messages
+  // plus anciens » (§D): a decided card older than all those read is not shown, as its message is not,
+  // and joins it when it comes; a pending one stays in sight, since it still asks something of the reader.
   const loose = [...props.cards.filter((card) => {
     if (card.channelId !== channel.id) return false
     if (card.messageId === undefined) return true
@@ -420,6 +481,14 @@ export function ChannelThread(props: {
         {error === undefined ? undefined : <p role="alert" className="mndt-error mndt-error-banner">{t('unreadable', { reason: error })}</p>}
         {props.cardsError === undefined ? undefined : (
           <p role="alert" className="mndt-error mndt-error-banner">{t('cardsUnreadable', { reason: props.cardsError })}</p>
+        )}
+        {olderState === 'unreadable' ? <p role="alert" className="mndt-error mndt-error-banner" data-testid="older-unreadable">{t('olderUnreadable')}</p> : undefined}
+        {!more || thread === undefined || thread.length === 0 ? undefined : (
+          <p className="mw-older">
+            <button type="button" className="mw-secondary" data-testid="older-messages" disabled={olderState === 'reading'} onClick={() => { void readOlder() }}>
+              {t('olderMessages')}
+            </button>
+          </p>
         )}
         {thread === undefined ? (
           error === undefined ? <p className="mndt-hint">{t('loading')}</p> : undefined
@@ -472,6 +541,11 @@ export function ChannelThread(props: {
                   canAnswer={props.canAnswer}
                   you={props.you}
                   trace={props.trace}
+                  answerTrace={(() => {
+                    const of = answerTraces.get(m.id)
+                    return of === undefined ? undefined : traceOf(of.messageId, of.turn)
+                  })()}
+                  turnTrace={turn => (answered.has(turn.id) ? undefined : traceOf(m.id, turn))}
                   t={t}
                 />
               </div>
