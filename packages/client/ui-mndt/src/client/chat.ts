@@ -71,6 +71,11 @@ export interface ChatChannel {
   readonly coordination?: unknown
   /** What the channel's agents read before answering (lot 3), read through `contextOf`. Members only. */
   readonly context?: unknown
+  /**
+   * What the reader may write on this channel (`{ context, coordination }`, contrat-contexte-get, A3),
+   * read through `channelWritesOf`. Absent or malformed: no write is offered (absence is refusal).
+   */
+  readonly can?: unknown
   /** The agents' space only (B7): whether it is paused, read through `pausedOf`; absent, no gesture. */
   readonly paused?: unknown
 }

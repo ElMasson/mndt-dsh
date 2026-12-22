@@ -166,7 +166,9 @@ export function createHttpChat(
       const at = 'channelId' in query ? `?channelId=${id(query.channelId)}` : 'agentId' in query ? `?agentId=${id(query.agentId)}` : ''
       const body = await get<{ schedules?: unknown }>(`/schedules${at}`)
       const rows: unknown = body.schedules
-      return Array.isArray(rows) ? rows.map((row: unknown) => row) : []
+      // A body that is no list is not served (C, 11/12 and on #211): refused, never read as « no task ».
+      if (!Array.isArray(rows)) throw new ChatRefusal('the task list is not readable', 502, 'unreadable')
+      return rows.map((row: unknown) => row)
     },
     pauseSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/pause`, {}) },
     resumeSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/resume`, {}) },

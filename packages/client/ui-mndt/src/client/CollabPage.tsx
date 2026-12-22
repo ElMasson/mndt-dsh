@@ -16,6 +16,7 @@ import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { AgentsSpaceScreen, agentsSpaceOf, isAgentsKind } from './agentsSpace.tsx'
+import { channelWritesOf, withReadWrites } from './channelContext.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -90,7 +91,8 @@ export function decisionRefusal(message: string, t: ChatTranslate): string {
   const model = /model not offered: (.+)$/u.exec(message)
   if (model !== null) return t('proposeAgentModelGone', { model: model[1] ?? '' })
   if (message.includes('approve it from a screen that shows the whole proposal')) return t('proposeAgentUnreadable')
-  return message
+  // Any other refusal: fixed words, never the core's sentence (it may name a person or a handle; C on #211).
+  return t('actionRefused')
 }
 
 /**
@@ -472,7 +474,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat === undefined || chatId === undefined) return undefined
     try {
       const next = await chat.addAgents(chatId, [agentId])
-      setChatChannels(held => held?.map(c => (c.id === next.id ? next : c)))
+      setChatChannels(held => held?.map(c => (c.id === next.id ? withReadWrites(c, next) : c)))
       return undefined
     } catch (failure) {
       return reasonOf(failure, tc)
@@ -577,7 +579,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   /** @param next - the channel as the Host returned it. */
   const replaceChannel = (next: ChatChannel): void => {
     lastWrite.current = Date.now()
-    setChatChannels(held => held?.map(c => (c.id === next.id ? next : c)))
+    setChatChannels(held => held?.map(c => (c.id === next.id ? withReadWrites(c, next) : c)))
   }
 
   // The channel's coordination (#84): alone, or an author then a verifier.
@@ -672,11 +674,17 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       void loadChat()
       return tc('proposeContextStale')
     }
+    // A role changed since its proposal (409, contrat-roles-coeur §3): the roles are read again above,
+    // and the card then offers « Refuser » only.
+    if (outcome.code === 'role-changed') return tc('roleProposalStale')
     // Decided meanwhile (the core settles a connection card itself): fixed words, the cards read again.
     if (outcome.code === 'decided') {
       void loadCards()
       return tc('cardAlreadyDecided')
     }
+    // A card that changes an agent's skills: the core's conflicts said in their own fixed words (C on #211).
+    if (outcome.code === 'too-many-skills') return tc('skillTooMany')
+    if (outcome.code === 'skill-changed') return tc('skillChanged')
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
@@ -743,12 +751,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   // The face always has the method (httpChat, every one forwarded): whether the core serves the tasks
-  // is asked, for the owner too; a 404, a refusal or an unreadable body leaves them out (C, 11/12).
+  // is asked, for the owner too; a 404, a refusal or a body that is no list (httpChat refuses it,
+  // `unreadable`) leaves them out (C, 11/12 and on #211).
   // undefined while asked: the legacy feed's redirection waits for the answer.
   const [schedulesServed, setSchedulesServed] = useState<boolean | undefined>(undefined)
   const [readsTasks, setReadsTasks] = useState(false)
+  // Asked once per face: a new `team` object at each render of the host asks nothing again.
+  const teamOn = team !== undefined
   useEffect(() => {
-    if (team === undefined || chat?.schedules === undefined) return
+    if (!teamOn || chat?.schedules === undefined) return
     let live = true
     void chat.schedules({}).then(
       (rows) => {
@@ -759,39 +770,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       () => { if (live) { setSchedulesServed(false); setReadsTasks(false) } },
     )
     return () => { live = false }
-  }, [chat, team])
+  }, [chat, teamOn])
   // The owner's screen also carries the missions and automations (the page's api): it stays theirs;
   // the tasks in it are shown only where the core served them. Anyone else: their readable tasks.
   const scheduledOn = team?.owner === true || (schedulesServed === true && readsTasks)
-  // The open channel's writes that have no read of their own (its context, its coordination): probed
-  // without writing. The core checks the rights, then the body, before any write: an empty body answers
-  // 400 where the route is served and the reader may (403 refused, 404 not served). Owners and admins
-  // only (rights.write), the only ones the gestures are for; for anyone else nothing is asked.
-  const [channelWrites, setChannelWrites] = useState<
-    { readonly id: string; readonly context: boolean; readonly coordination: boolean } | undefined
-  >(undefined)
-  useEffect(() => {
-    if (team === undefined || chat === undefined || chatId === undefined || state?.canAdmin !== true) return
-    let live = true
-    const probe = async (write: (() => Promise<unknown>) | undefined): Promise<boolean> => {
-      if (write === undefined) return false
-      try {
-        await write()
-        return false
-      } catch (failure) {
-        return failure instanceof ChatRefusal && failure.status === 400
-      }
-    }
-    const context = chat.setContext === undefined ? undefined : () => chat.setContext?.(chatId, {} as never) ?? Promise.resolve()
-    const coordination = chat.setCoordination === undefined
-      ? undefined
-      : () => chat.setCoordination?.(chatId, {} as never) ?? Promise.resolve()
-    void Promise.all([probe(context), probe(coordination)]).then(([contextOn, coordinationOn]) => {
-      if (live) setChannelWrites({ id: chatId, context: contextOn, coordination: coordinationOn })
-    })
-    return () => { live = false }
-  }, [chat, team, chatId, state?.canAdmin])
-  const writesHere = state?.canAdmin === true && channelWrites?.id === chatId ? channelWrites : undefined
+  // The open channel's writes (its context, its coordination), as the core says them in the channel it
+  // serves (`can`, contrat-contexte-get, A3). Absent or malformed: no write is offered, nothing is asked
+  // (C on #211: no probe that could write), no gesture deduced from a role.
+  const openChannel = chatChannels?.find(c => c.id === chatId)
+  const writesHere = openChannel === undefined ? undefined : channelWritesOf(openChannel)
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true

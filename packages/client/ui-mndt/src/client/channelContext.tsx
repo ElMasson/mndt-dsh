@@ -57,6 +57,32 @@ export function contextOf(channel: ChatChannel): ChannelContext | undefined {
 }
 
 /**
+ * A channel a write answered (its context, its coordination, its agents…) replaces the one held, but
+ * the write's answer describes the channel, not this reader's rights: the core serves `can` on its
+ * reads only (GET /channels, GET /channels/:id). The `can` already read is kept when the answer has none.
+ * @param held - the channel as read before. @param next - as a write answered it.
+ * @returns the answer, with the `can` it lacks taken from the read.
+ */
+export function withReadWrites<C extends { readonly can?: unknown }>(held: C | undefined, next: C): C {
+  return next.can === undefined && held?.can !== undefined ? { ...next, can: held.can } : next
+}
+
+/**
+ * What the reader may write on a channel, as the core serves it (`can`, contrat-contexte-get, A3).
+ * @param channel - a channel as served.
+ * @returns both answers, or undefined when `can` is absent or malformed: then no write is offered
+ * (absence is refusal; no probe, C on #211). No gesture is ever deduced from a role.
+ */
+export function channelWritesOf(
+  channel: ChatChannel,
+): { readonly context: boolean; readonly coordination: boolean } | undefined {
+  const raw: unknown = channel.can
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const { context, coordination } = raw as Record<string, unknown>
+  return typeof context === 'boolean' && typeof coordination === 'boolean' ? { context, coordination } : undefined
+}
+
+/**
  * A context proposed on a card, read strictly: a present field the page cannot read makes the
  * proposal unreadable (the card then offers « Refuser » only), never a shorter text.
  * @param raw - the card's `proposal`. @returns the proposal, or undefined.

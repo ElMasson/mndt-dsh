@@ -285,7 +285,8 @@ describe('a channel in the team frame, as mndt-web draws it', () => {
       agents: [assistant],
       channels: [
         { id: 'chn_0', name: 'solo', title: 'Ma lane', kind: 'solo', members: [you], agents: [], connectors: [], createdBy: you, createdAt: at },
-        { id: 'chn_1', name: 'test', title: 'test', kind: 'team', members: [you, 'lecteur@datanalysis.re'], agents: [...agents], connectors: [], createdBy: you, createdAt: at },
+        // As the twelfth core says it to an owner (`can`, A3): the context and the coordination are theirs to write.
+        { id: 'chn_1', name: 'test', title: 'test', kind: 'team', members: [you, 'lecteur@datanalysis.re'], agents: [...agents], connectors: [], createdBy: you, createdAt: at, can: { context: true, coordination: true } },
       ],
     }, () => Date.parse(at))
     render(<CollabPage api={face(state())} chat={chat} t={translate} tc={chatFrench} team={{ names }} />)

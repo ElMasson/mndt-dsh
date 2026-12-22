@@ -510,7 +510,7 @@ describe('the team channels of lot 1 in the page', () => {
     render(<CollabPage api={fakeFace()} chat={absent} />)
     const note = await screen.findByTestId('chat-not-served')
     expect(note.textContent).toContain('Team channels are not served on this workstation.')
-    expect(note.textContent).toContain('the product API is not served on this workstation')
+    expect(note.textContent).not.toContain('the product API is not served on this workstation')
     expect(await rail()).toBeTruthy()
   })
 })

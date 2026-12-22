@@ -369,3 +369,109 @@ describe('« Mes connecteurs »: after a vault key rotation, and a refused DELET
     expect(reads).toBe(1)
   })
 })
+
+describe('a role changed since its proposal (409 role-changed, contrat-roles-coeur §3)', () => {
+  for (const [code, said] of [
+    ['role-changed', 'Le rôle a changé depuis cette proposition : redemande-la.'],
+    // C on #211: the skills' conflicts keep their own words, not the generic refusal.
+    ['too-many-skills', 'Un agent lit trois compétences au plus.'],
+    ['skill-changed', 'Cette compétence a été modifiée entre-temps : relisez-la avant de la changer.'],
+  ] as const) {
+    it(`the core's 409 ${code}: fixed words, never the core's sentence`, async () => {
+      const lane: ChatChannel = {
+        id: 'lane_1',
+        name: 'lane',
+        title: '',
+        kind: 'solo',
+        members: [you],
+        agents: [],
+        connectors: [],
+        createdBy: you,
+        createdAt: at,
+      }
+      const card = {
+        id: 'apr_c1',
+        kind: 'propose_connection',
+        title: 'TITRE',
+        requestedBy: you,
+        requestedAt: at,
+        state: 'pending',
+        canDecide: true,
+        channelId: 'lane_1',
+        connectionProposal: { connector: 'lemlist', action: 'connect' },
+      } as unknown as ThreadCard
+      const chat = createMockChat(
+        {
+          you,
+          agents: [],
+          channels: [lane],
+          connections: ROWS,
+          cards: [card as never],
+        },
+        () => Date.parse(at),
+      )
+      const page: PageStateRow = {
+        you,
+        canWrite: true,
+        canAdmin: false,
+        missions: [],
+        briefs: [],
+        approvals: [],
+        memories: [],
+      }
+      const decide = vi.fn(async () => ({
+        ok: false,
+        status: 409,
+        code,
+        error: 'role rol_cso is at version 3, not 2',
+      }))
+      const api = new Proxy(
+        {},
+        {
+          get: (_target, key) => {
+            if (key === 'state') return async () => page
+            if (key === 'members') return async () => []
+            if (key === 'decide') return decide
+            if (key === 'search')
+              return async () => ({ hits: [], memoryUnavailable: false })
+            return async () => {
+              throw new Error('non utilise')
+            }
+          },
+        },
+      ) as MndtFace
+      render(<CollabPage api={api} chat={chat} tc={chatFrench} team={{}} />)
+      const shown = await screen.findByTestId('chat-card', {}, { timeout: 5000 })
+      fireEvent.click(
+        await within(shown).findByRole('button', { name: 'Pas maintenant' }),
+      )
+      const alert = await within(shown).findByRole('alert', {}, { timeout: 5000 })
+      expect(decide).toHaveBeenCalledTimes(1)
+      expect(alert.textContent).toBe(said)
+    }, 20_000)
+  }
+})
+
+describe('a direct: an agent outside what every participant may use (agent-not-callable, contrat-directs-coeur §1)', () => {
+  it('keeps the text, says it in fixed words, and never echoes the core\'s sentence', async () => {
+    const TEXT = '@agt_x relis ce devis'
+    const channel: ChatChannel = {
+      id: 'chn_c', name: 'compta', title: 'Compta', kind: 'team', members: [you], agents: [], connectors: [], createdBy: you, createdAt: at,
+    }
+    const chat = createMockChat({ you, agents: [], channels: [channel] }, () => Date.parse(at))
+    const post = vi.spyOn(chat, 'post').mockRejectedValue(new ChatRefusal('agt_x is not callable by sophie@datanalysis.re', 400, 'agent-not-callable'))
+    render(
+      <ChannelThread
+        chat={chat} channel={channel} agents={[]} cards={[]} canDecide={false} onDecide={vi.fn()} t={chatFrench} pollMs={10_000}
+      />,
+    )
+    const box = await screen.findByRole('textbox')
+    fireEvent.change(box, { target: { value: TEXT } })
+    fireEvent.click(screen.getByRole('button', { name: 'Publier' }))
+    const said = await screen.findByRole('alert')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(said.textContent).toBe('Cet agent ne peut pas être appelé dans cette conversation.')
+    expect((box as HTMLTextAreaElement).value).toBe(TEXT)
+    expect(said.textContent).not.toContain('agt_x')
+  })
+})
