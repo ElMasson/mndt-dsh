@@ -282,11 +282,17 @@ export function decidedLineOf(card: ThreadCard, state: 'approved' | 'rejected', 
   const by = card.decidedBy === undefined || card.decidedBy === '' ? undefined : shownName(card.decidedBy, props.names)
   const date = when(card.decidedAt ?? '')
   // A connection card is settled by the gesture itself: « Fait », as its whole card says.
-  if (card.kind === 'propose_connection' && state === 'approved') return `${t('proposeConnectionDone', { date })} — ${cardHeadlineOf(card, props)}`
+  if (card.kind === 'propose_connection' && state === 'approved') {
+    const done = t('proposeConnectionDone', { date })
+    const headline = cardHeadlineOf(card, props).trim()
+    return headline === '' ? done : `${done} — ${headline}`
+  }
   const who = by === undefined
     ? t(state === 'approved' ? 'cardLineApproved' : 'cardLineRejected', { date })
     : t(state === 'approved' ? 'cardLineApprovedBy' : 'cardLineRejectedBy', { name: by, date })
-  return `${who} — ${cardHeadlineOf(card, props)}`
+  const headline = cardHeadlineOf(card, props).trim()
+  // An empty title: the decision alone, never a dangling dash.
+  return headline === '' ? who : `${who} — ${headline}`
 }
 
 /** What a card is about, short: a note's own text, else the card's fixed title. */

@@ -151,7 +151,9 @@ describe('a card is an item of the thread, at its date (recette 22/12)', () => {
       // The last item of the thread is the last message, never a card.
       const items = [...feed.querySelectorAll('.mw-feed-item')]
       expect(items.at(-1)?.textContent).toContain('Merci')
-      expect(screen.queryByTestId('loose-cards')).toBeNull()
+      // Nothing pinned: every child of the thread is one of its items, cards included.
+      expect([...feed.children].map(c => c.className)).toEqual(items.map(() => 'mw-feed-item'))
+      expect(feed.querySelectorAll('[data-testid="card-decided-line"]')).toHaveLength(3)
     })
   }
 
@@ -232,5 +234,88 @@ describe('a card is an item of the thread, at its date (recette 22/12)', () => {
       'Orange paie à 60 jours.',
     )
     expect(screen.queryByTestId('chat-card')).toBeNull()
+  })
+})
+
+describe('edges of the thread (C on α, 22/12)', () => {
+  const pending = { state: 'pending', decidedBy: undefined, decidedAt: undefined }
+
+  it('a card after the last message: last, after it', async () => {
+    const feed = await draw(team, [message(team, 'msg_1', 5, 'Bonjour')], [note(team, 'apr_1', 30, 'Clôture le 30.')])
+    expect(order(feed, ['Bonjour', 'Clôture'])).toEqual(['Bonjour', 'Clôture'])
+    expect([...feed.querySelectorAll('.mw-feed-item')].at(-1)?.textContent).toContain('Clôture le 30.')
+  })
+
+  it('a card at the same minute as a message: after it, never before', async () => {
+    const feed = await draw(
+      team,
+      [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_2', 10, 'Merci')],
+      [note(team, 'apr_1', 10, 'Même minute.')],
+    )
+    expect(order(feed, ['Bonjour', 'Merci', 'Même minute'])).toEqual(['Bonjour', 'Merci', 'Même minute'])
+  })
+
+  it('a card being written (`writing`): at its place, said, no button', async () => {
+    const feed = await draw(
+      team,
+      [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_2', 40, 'Merci')],
+      [note(team, 'apr_1', 10, 'En écriture.', { state: 'writing' })],
+    )
+    expect(order(feed, ['Bonjour', 'En écriture', 'Merci'])).toEqual(['Bonjour', 'En écriture', 'Merci'])
+    const card = screen.getByTestId('chat-card')
+    expect(within(card).getByTestId('card-writing')).toBeTruthy()
+    expect(within(card).queryAllByRole('button', { name: /Valider|Refuser/u })).toHaveLength(0)
+  })
+
+  it('an empty title: the decision alone, no dangling dash', async () => {
+    await draw(team, [message(team, 'msg_1', 5, 'Bonjour')], [
+      { ...note(team, 'apr_1', 10, ''), kind: 'propose_context', title: '', memoryProposal: undefined },
+    ])
+    const line = screen.getByTestId('card-decided-line').textContent
+    expect(line).toMatch(/^Validée par duke · .+$/u)
+    expect(line).not.toMatch(/—\s*$/u)
+    expect(line).not.toContain('—')
+  })
+
+  it('a card whose message is not on the page: at its date, as a free card; under its message once it comes, never twice', async () => {
+    const feed = await draw(
+      team,
+      [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_3', 40, 'Merci')],
+      [note(team, 'apr_1', 20, 'Hors page.', { messageId: 'msg_2' })],
+    )
+    expect(order(feed, ['Bonjour', 'Hors page', 'Merci'])).toEqual(['Bonjour', 'Hors page', 'Merci'])
+    expect(screen.getAllByText(/Hors page\./u)).toHaveLength(1)
+  })
+
+  it('its message on the page: under it alone, not also free', async () => {
+    await draw(
+      team,
+      [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_2', 20, 'La question'), message(team, 'msg_3', 40, 'Merci')],
+      [note(team, 'apr_1', 21, 'Hors page.', { messageId: 'msg_2' })],
+    )
+    expect(screen.getAllByText(/Hors page\./u)).toHaveLength(1)
+    expect(screen.queryByTestId('loose-card')).toBeNull()
+  })
+
+  it('older than the whole page: decided, it waits for its page; pending, it stays in sight', async () => {
+    const feed = await draw(
+      team,
+      [message(team, 'msg_5', 50, 'Bonjour'), message(team, 'msg_6', 60, 'Merci')],
+      [
+        note(team, 'apr_old', 2, 'Ancienne décidée.', { messageId: 'msg_1' }),
+        note(team, 'apr_wait', 3, 'Ancienne en attente.', { messageId: 'msg_1', ...pending }),
+      ],
+    )
+    expect(screen.queryByText(/Ancienne décidée/u)).toBeNull()
+    expect(order(feed, ['Ancienne en attente', 'Bonjour', 'Merci'])).toEqual(['Ancienne en attente', 'Bonjour', 'Merci'])
+  })
+
+  it('a card without a date: at the head, never dropped', async () => {
+    const feed = await draw(
+      team,
+      [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_2', 40, 'Merci')],
+      [note(team, 'apr_1', 10, 'Sans date.', { requestedAt: undefined })],
+    )
+    expect(order(feed, ['Sans date', 'Bonjour', 'Merci'])).toEqual(['Sans date', 'Bonjour', 'Merci'])
   })
 })

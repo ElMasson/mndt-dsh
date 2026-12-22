@@ -239,7 +239,7 @@ describe('a card proposing to connect', () => {
       ),
     )
     expect(screen.getByTestId('chat-card-decision').textContent).toMatch(
-      /^Écarté · /u,
+      /^Refusée · /u,
     )
     expect(buttons()).toEqual([])
   })

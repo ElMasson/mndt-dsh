@@ -202,7 +202,7 @@ describe('the thread', () => {
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(2) })
     const [approved, refused] = screen.getAllByTestId('chat-card')
     expect(within(approved!).getByTestId('chat-card-decision').textContent).toMatch(/^Approved by stephane · /u)
-    expect(within(refused!).getByTestId('chat-card-decision').textContent).toMatch(/^Rejected by stephane · /u)
+    expect(within(refused!).getByTestId('chat-card-decision').textContent).toMatch(/^Declined by stephane · /u)
     expect(refused!.textContent).toContain('pas avant la revue')
     expect(within(approved!).queryAllByRole('button')).toHaveLength(0)
     expect(within(refused!).queryAllByRole('button')).toHaveLength(0)

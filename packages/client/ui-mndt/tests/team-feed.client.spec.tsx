@@ -204,7 +204,7 @@ describe('a card in the feed', () => {
         t={chatFrench}
       />
     ))
-    expect(screen.getByTestId('chat-card-decision').textContent).toContain('Rejetée par Stéphane Masson')
+    expect(screen.getByTestId('chat-card-decision').textContent).toContain('Refusée par Stéphane Masson')
     expect(screen.getByTestId('chat-card-decision').textContent).toContain('pas avant la revue')
   })
 
