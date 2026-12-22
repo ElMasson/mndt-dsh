@@ -21,7 +21,27 @@ if (project === undefined) {
 const base = load(readFileSync(composePath, 'utf8'))
 const over = load(readFileSync(overridePath, 'utf8')) ?? {}
 const services = { ...base.services }
-for (const [name, extra] of Object.entries(over.services ?? {})) services[name] = { ...(services[name] ?? {}), ...extra }
+// The override merged as Compose merges it, not field by field replaced: environment by name,
+// volumes by their path in the container, extra_hosts, ports and env_file appended; any other
+// field replaced. (A plain spread dropped the workbench's whole environment and every volume as
+// soon as the override named one: the vault's certificate, a75f3e1eb1.)
+const envMap = (env) => Array.isArray(env)
+  ? Object.fromEntries(env.map((line) => { const at = String(line).indexOf('='); return at < 0 ? [line, ''] : [line.slice(0, at), line.slice(at + 1)] }))
+  : { ...(env ?? {}) }
+const target = (volume) => typeof volume === 'string' ? volume.split(':')[1] ?? volume : volume?.target
+const mergeService = (baseService, extra) => {
+  const merged = { ...baseService, ...extra }
+  if (baseService.environment !== undefined || extra.environment !== undefined) merged.environment = { ...envMap(baseService.environment), ...envMap(extra.environment) }
+  if (extra.volumes !== undefined) {
+    const replaced = new Set(extra.volumes.map(target))
+    merged.volumes = [...(baseService.volumes ?? []).filter((volume) => !replaced.has(target(volume))), ...extra.volumes]
+  }
+  for (const field of ['extra_hosts', 'ports', 'env_file']) {
+    if (baseService[field] !== undefined && extra[field] !== undefined) merged[field] = [...new Set([...baseService[field], ...extra[field]])]
+  }
+  return merged
+}
+for (const [name, extra] of Object.entries(over.services ?? {})) services[name] = mergeService(services[name] ?? {}, extra)
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 // The compose's own networks, internal ones included; an external network (the
 // host's Traefik) has no place in a rehearsal and is left out.
