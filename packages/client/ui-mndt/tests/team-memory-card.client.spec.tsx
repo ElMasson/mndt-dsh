@@ -203,10 +203,11 @@ describe('a personal note\'s card born in a team channel', () => {
   it('shows once, in the person\'s lane; never in the team channel', async () => {
     await thread(lane)
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(1) })
-    expect(within(screen.getByTestId('loose-cards')).getByTestId('chat-card')).toBeTruthy()
+    // At its date in the thread (α), never pinned in a block at the bottom.
+    expect(within(screen.getByTestId('loose-card')).getByTestId('chat-card')).toBeTruthy()
     await thread(channel)
     expect(screen.queryByTestId('chat-card')).toBeNull()
-    expect(screen.queryByTestId('loose-cards')).toBeNull()
+    expect(screen.queryByTestId('loose-card')).toBeNull()
   })
 })
 

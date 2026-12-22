@@ -196,6 +196,9 @@ describe('the thread', () => {
         state: 'rejected', decidedBy: 'stephane@datanalysis.re', decidedAt, reason: 'pas avant la revue',
       },
     ]))
+    // Decided, each folds into one line in the thread (α); opened, the whole card says who and when.
+    await waitFor(() => { expect(screen.getAllByTestId('card-decided-line')).toHaveLength(2) })
+    for (const line of screen.getAllByTestId('card-decided-line')) fireEvent.click(line)
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(2) })
     const [approved, refused] = screen.getAllByTestId('chat-card')
     expect(within(approved!).getByTestId('chat-card-decision').textContent).toMatch(/^Approved by stephane · /u)
@@ -459,6 +462,7 @@ describe('times and numbers follow the page language, not the browser', () => {
         id: 'apr_1', kind: 'tool', title: 'Brouillon', requestedBy: 'assistant', requestedAt: AT, channelId: 'chn_1', messageId: sent.id,
         state: 'approved', decidedBy: 'stephane@datanalysis.re', decidedAt,
       }]))
+      fireEvent.click(await screen.findByTestId('card-decided-line'))
       const decision = await screen.findByTestId('chat-card-decision')
       const french = new Date(decidedAt).toLocaleTimeString('fr', { hour: '2-digit', minute: '2-digit' })
       expect(decision.textContent).toContain(french)

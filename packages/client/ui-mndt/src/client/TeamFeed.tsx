@@ -281,6 +281,8 @@ export function decidedLineOf(card: ThreadCard, state: 'approved' | 'rejected', 
   const { t } = props
   const by = card.decidedBy === undefined || card.decidedBy === '' ? undefined : shownName(card.decidedBy, props.names)
   const date = when(card.decidedAt ?? '')
+  // A connection card is settled by the gesture itself: « Fait », as its whole card says.
+  if (card.kind === 'propose_connection' && state === 'approved') return `${t('proposeConnectionDone', { date })} — ${cardHeadlineOf(card, props)}`
   const who = by === undefined
     ? t(state === 'approved' ? 'cardLineApproved' : 'cardLineRejected', { date })
     : t(state === 'approved' ? 'cardLineApprovedBy' : 'cardLineRejectedBy', { name: by, date })
