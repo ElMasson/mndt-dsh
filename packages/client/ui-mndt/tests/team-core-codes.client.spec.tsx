@@ -14,6 +14,7 @@ import { refusalOf } from '../src/client/connections.tsx'
 import { directRefusal } from '../src/client/directs.tsx'
 import { memoryRefusedWords } from '../src/client/memory.tsx'
 import { WebMessage } from '../src/client/TeamFeed.tsx'
+import { decisionRefusal } from '../src/client/CollabPage.tsx'
 
 afterEach(cleanup)
 
@@ -38,6 +39,10 @@ describe('the core\'s codes, each its sentence', () => {
 
   it('invalid-members on a direct: its own sentence', () => {
     expect(directRefusal(raw('invalid-members', 400), chatFrench)).toBe('Une des adresses n\'est pas valide.')
+  })
+
+  it('a scheduled task\'s card whose agent left the channel (service.ts:1240): the fixed sentence, never the English', () => {
+    expect(decisionRefusal('its agent is not an agent of its channel now', chatFrench)).toBe('L\'espace a refusé cette action.')
   })
 
   it('a card\'s refusedBecause not-personal: its own sentence, never the generic one', () => {
