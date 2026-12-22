@@ -59,8 +59,8 @@ export function contextOf(channel: ChatChannel): ChannelContext | undefined {
 /**
  * What the reader may write on a channel, as the core serves it (`can`, contrat-contexte-get, A3).
  * @param channel - a channel as served.
- * @returns both answers, or undefined when `can` is absent or malformed (an older core: the screen
- * then asks without writing). No gesture is ever deduced from a role.
+ * @returns both answers, or undefined when `can` is absent or malformed: then no write is offered
+ * (absence is refusal; no probe, C on #211). No gesture is ever deduced from a role.
  */
 export function channelWritesOf(
   channel: ChatChannel,

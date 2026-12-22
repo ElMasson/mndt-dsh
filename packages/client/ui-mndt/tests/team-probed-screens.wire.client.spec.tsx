@@ -2,8 +2,8 @@
 /**
  * C on 25ef0c9004 (11/12): every method is now forwarded by index.ts, so a screen may no longer hide on
  * a method's absence; each asks the core. Over a real HTTP server on 127.0.0.1, with the faces index.ts
- * gives: the tasks and the skills are read, the channel's context and coordination are probed by an
- * empty body (400 from a core that serves them, nothing written); a 404 leaves the screen out.
+ * gives: the tasks and the skills are read; a 404 leaves the screen out. The channel's context and
+ * coordination writes are said by GET /channels (`can`, A3): never probed by a POST (C on #211).
  */
 import {
   cleanup,
@@ -45,6 +45,8 @@ let served = true
 let role: 'owner' | 'operator' = 'owner'
 /** What GET /channels says the reader may write (A3, contrat-contexte-get); undefined: an older core. */
 let can: unknown = undefined
+/** GET /schedules answers 200 with a body that is no list. */
+let unreadableTasks = false
 
 const core = (
   seen: WireRequest,
@@ -88,34 +90,9 @@ const core = (
   }
   if (!served) return undefined
   if (seen.method === 'GET' && seen.path.startsWith('/mndt-api/schedules'))
-    return { status: 200, body: { schedules: [TASK] } }
+    return { status: 200, body: unreadableTasks ? { schedules: 'illisible' } : { schedules: [TASK] } }
   if (seen.method === 'GET' && seen.path === '/mndt-api/skills')
     return { status: 200, body: { skills: [] } }
-  // As the core (api.ts:811-861): the rights, then the body, before any write.
-  if (
-    seen.method === 'POST' &&
-    seen.path === '/mndt-api/channels/chn_g/context'
-  ) {
-    return {
-      status: 400,
-      body: {
-        error: 'a context needs text and version',
-        code: 'missing-fields',
-      },
-    }
-  }
-  if (
-    seen.method === 'POST' &&
-    seen.path === '/mndt-api/channels/chn_g/coordination'
-  ) {
-    return {
-      status: 400,
-      body: {
-        error: 'mode is solo, author-verifier or parallel-synthesis',
-        code: 'unknown-mode',
-      },
-    }
-  }
   return undefined
 }
 
@@ -123,6 +100,7 @@ beforeEach(async () => {
   served = true
   role = 'owner'
   can = undefined
+  unreadableTasks = false
   wire = await openWire(core)
   vi.stubGlobal('fetch', wire.fetch)
 })
@@ -165,7 +143,8 @@ describe(
   'the screens the core serves, asked (owner)',
   { timeout: 20_000 },
   () => {
-    it('served: the tasks listed, the context written, the coordination changed; the probes wrote nothing', async () => {
+    it('served: the tasks listed, the context written, the coordination changed; nothing POSTed to know it', async () => {
+      can = { context: true, coordination: true }
       const rail = await draw()
       const context = await openContext()
       await waitFor(
@@ -186,17 +165,8 @@ describe(
           name: 'Modifier',
         }),
       ).toBeTruthy()
-      // One empty body each, answered 400: the route is there, nothing was written.
-      expect(
-        wire
-          .sent('POST', '/mndt-api/channels/chn_g/context')
-          .map(r => r.body),
-      ).toEqual([{}])
-      expect(
-        wire
-          .sent('POST', '/mndt-api/channels/chn_g/coordination')
-          .map(r => r.body),
-      ).toEqual([{}])
+      expect(wire.sent('POST', '/mndt-api/channels/chn_g/context')).toHaveLength(0)
+      expect(wire.sent('POST', '/mndt-api/channels/chn_g/coordination')).toHaveLength(0)
       await scheduled(rail)
       expect(
         (await screen.findByTestId('schedule-list', {}, { timeout: 5000 }))
@@ -208,14 +178,6 @@ describe(
       served = false
       const rail = await draw()
       const context = await openContext()
-      await waitFor(
-        () => {
-          expect(
-            wire.sent('POST', '/mndt-api/channels/chn_g/coordination'),
-          ).toHaveLength(1)
-        },
-        { timeout: 5000 },
-      )
       await waitFor(
         () => {
           expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1)
@@ -301,13 +263,38 @@ describe('asked once (C on 47db04ad39)', { timeout: 20_000 }, () => {
     const page = (): React.JSX.Element => <CollabPage api={api} chat={chat} tc={chatFrench} team={{ names: {}, owner: true }} />
     const { rerender } = render(page())
     await openContext()
-    await waitFor(() => { expect(wire.sent('POST', '/mndt-api/channels/chn_g/coordination')).toHaveLength(1) }, { timeout: 5000 })
     await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1) }, { timeout: 5000 })
     for (let i = 0; i < 3; i += 1) rerender(page())
     await new Promise((settle) => { setTimeout(settle, 300) })
     expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1)
-    expect(wire.sent('POST', '/mndt-api/channels/chn_g/context')).toHaveLength(1)
-    expect(wire.sent('POST', '/mndt-api/channels/chn_g/coordination')).toHaveLength(1)
+  })
+
+  it('a new face is a new reader of the core: asked once more, and once only', async () => {
+    const first = pluginFaces()
+    const second = pluginFaces()
+    const page = (faces: ReturnType<typeof pluginFaces>): React.JSX.Element => (
+      <CollabPage api={faces.api} chat={faces.chat} tc={chatFrench} team={{ names: {}, owner: true }} />
+    )
+    const { rerender } = render(page(first))
+    await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+    await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1) }, { timeout: 5000 })
+    rerender(page(second))
+    await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(2) }, { timeout: 5000 })
+    for (let i = 0; i < 3; i += 1) rerender(page(second))
+    await new Promise((settle) => { setTimeout(settle, 300) })
+    expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(2)
+  })
+})
+
+describe('a task list the core serves unreadable (C on #211: unreadable is not served)', { timeout: 20_000 }, () => {
+  it('200 with a body that is no list: the tasks are not shown, and not asked again by their screen', async () => {
+    unreadableTasks = true
+    const rail = await draw()
+    await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1) }, { timeout: 5000 })
+    await scheduled(rail)
+    await new Promise((settle) => { setTimeout(settle, 300) })
+    expect(screen.queryByTestId('schedule-list')).toBeNull()
+    expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1)
   })
 })
 
@@ -334,11 +321,16 @@ describe('the writes said by GET /channels (A3, contrat-contexte-get)', { timeou
     expect(screen.queryByTestId('coordination-read')).toBeNull()
     expect(probes()).toBe(0)
   })
-  it('`can` malformed: the older way, asked without writing', async () => {
-    can = { context: 'yes', coordination: true }
-    await draw()
-    await openContext()
-    await waitFor(() => { expect(probes()).toBe(2) }, { timeout: 5000 })
-    expect(wire.sent('POST', '/mndt-api/channels/chn_g/context').map(r => r.body)).toEqual([{}])
-  })
+  for (const [label, said] of [['absent (an older core)', undefined], ['malformed', { context: 'yes', coordination: true }]] as const) {
+    it(`\`can\` ${label}: no gesture, nothing POSTed to find out`, async () => {
+      can = said
+      await draw()
+      const context = await openContext()
+      await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1) }, { timeout: 5000 })
+      await new Promise((settle) => { setTimeout(settle, 300) })
+      expect(within(context).queryAllByRole('button')).toHaveLength(0)
+      expect(screen.queryByTestId('coordination-read')).toBeNull()
+      expect(probes()).toBe(0)
+    })
+  }
 })

@@ -88,7 +88,10 @@ export function reasonOf(error: unknown, t: ChatTranslate): string {
     return t('connNotMounted', { names: error.message.slice('connector not mounted: '.length) })
   }
   if (isHostDown(error)) return t('hostDown')
-  return error instanceof Error ? error.message : String(error)
+  // Over the core's bound without its code (a body limit answering first): the same fixed words.
+  if (error instanceof ChatRefusal && error.status === 413) return t('messageTooLong')
+  // Any other refusal: fixed words, never the core's sentence (it may name a person or a handle; C on #211).
+  return t('actionRefused')
 }
 
 /* ------------------------------------------------------------------ the list */

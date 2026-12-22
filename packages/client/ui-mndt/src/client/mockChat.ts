@@ -378,13 +378,6 @@ export function createMockChat(
         return next
       })
     },
-    channelWrites(channelId) {
-      // As the core: a channel it holds is written by its owners and admins, both writes served.
-      return settle(() => {
-        channelOf(channelId)
-        return { context: true, coordination: true }
-      })
-    },
     setCoordination(channelId, change) {
       return settle(() => {
         const c = channelOf(channelId)

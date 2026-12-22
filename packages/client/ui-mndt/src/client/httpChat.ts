@@ -107,21 +107,6 @@ export function createHttpChat(
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/context`, change)).channel,
     setCoordination: async (channelId, change) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/coordination`, change)).channel,
-    // These writes have no read of their own: an empty body is sent. The core checks the rights, then
-    // the body, before any write (api.ts:811-861): 400 = served and allowed, 403 refused, 404 not served.
-    // Only for a core that does not say them in GET /channels (`can`, A3, twelfth): an older one.
-    channelWrites: async (channelId) => {
-      const writable = async (what: 'context' | 'coordination'): Promise<boolean> => {
-        try {
-          await post<unknown>(`/channels/${id(channelId)}/${what}`, {})
-          return false
-        } catch (failure) {
-          return failure instanceof ChatRefusal && failure.status === 400
-        }
-      }
-      const [context, coordination] = await Promise.all([writable('context'), writable('coordination')])
-      return { context, coordination }
-    },
     setConnectors: async (channelId, servers) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/connectors`, { connectors: servers })).channel,
     createAgent: async input => (await post<{ agent: ChatAgent }>('/agents', input)).agent,
@@ -181,7 +166,9 @@ export function createHttpChat(
       const at = 'channelId' in query ? `?channelId=${id(query.channelId)}` : 'agentId' in query ? `?agentId=${id(query.agentId)}` : ''
       const body = await get<{ schedules?: unknown }>(`/schedules${at}`)
       const rows: unknown = body.schedules
-      return Array.isArray(rows) ? rows.map((row: unknown) => row) : []
+      // A body that is no list is not served (C, 11/12 and on #211): refused, never read as « no task ».
+      if (!Array.isArray(rows)) throw new ChatRefusal('the task list is not readable', 502, 'unreadable')
+      return rows.map((row: unknown) => row)
     },
     pauseSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/pause`, {}) },
     resumeSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/resume`, {}) },

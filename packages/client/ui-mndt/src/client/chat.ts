@@ -73,7 +73,7 @@ export interface ChatChannel {
   readonly context?: unknown
   /**
    * What the reader may write on this channel (`{ context, coordination }`, contrat-contexte-get, A3),
-   * read through `channelWritesOf`. Absent on an older core: the screen then asks without writing.
+   * read through `channelWritesOf`. Absent or malformed: no write is offered (absence is refusal).
    */
   readonly can?: unknown
   /** The agents' space only (B7): whether it is paused, read through `pausedOf`; absent, no gesture. */
@@ -298,11 +298,6 @@ export interface ChatFace {
    * version it replaces (a change since is refused 409 `context-changed`). Optional: the team page only.
    */
   setContext?(channelId: string, change: { readonly text: string; readonly version: number }): Promise<ChatChannel>
-  /**
-   * Whether the core serves the channel's context and coordination writes, and the reader may make them:
-   * asked without writing (C on 47db04ad39). The answer is for the gestures only, never for the reading.
-   */
-  channelWrites?(channelId: string): Promise<{ readonly context: boolean; readonly coordination: boolean }>
   /** The connectors mounted on this workbench (`GET /connectors`). Optional: the team page only. */
   mounted?(): Promise<readonly MountedConnector[]>
   /** The open questions of agents after their peers' help, in the reader's channels (`GET /escalations`). */

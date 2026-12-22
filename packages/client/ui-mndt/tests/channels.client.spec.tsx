@@ -227,7 +227,10 @@ describe('the thread', () => {
     const chat = double()
     chat.messages = () => Promise.reject(new Error('channel_not_found'))
     render(thread(chat))
-    expect((await screen.findByRole('alert')).textContent).toContain('channel_not_found')
+    // Fixed words, never the core's sentence (C on #211).
+    const said = (await screen.findByRole('alert')).textContent
+    expect(said).toContain('the workspace refused')
+    expect(said).not.toContain('channel_not_found')
     expect(screen.queryByTestId('chat-empty')).toBeNull()
   })
 
@@ -343,7 +346,7 @@ describe('deleting one\'s own message (R-16)', () => {
     const mine = await screen.findByTestId('chat-message')
     fireEvent.click(within(mine).getByRole('button', { name: 'Delete' }))
     fireEvent.click(within(mine).getByRole('button', { name: 'Confirm the deletion' }))
-    expect((await within(mine).findByRole('alert')).textContent).toBe('not_the_author')
+    expect((await within(mine).findByRole('alert')).textContent).toBe('the workspace refused')
     expect(within(mine).getByText('bonjour')).toBeTruthy()
   })
 })

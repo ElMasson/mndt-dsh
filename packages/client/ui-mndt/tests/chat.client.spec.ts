@@ -159,7 +159,7 @@ describe('the HTTP face: the lot 1 routes', () => {
     expect(JSON.parse(calls[0]!.init!.body as string)).toEqual({ title: 'Compta Orange' })
   })
 
-  it('a refused right is said in the page\'s words; any other refusal as the Host served it', async () => {
+  it('a refused right is said in the page\'s words; any other refusal in fixed words', async () => {
     const { fetcher } = recorder({
       'POST /mndt-api/channels': { status: 403, body: { error: 'me@datanalysis.re is viewer and does not hold workflows.write' } },
       'GET /mndt-api/channels/chn_9/messages': { status: 404, body: { error: 'channel_not_found' } },
@@ -170,7 +170,8 @@ describe('the HTTP face: the lot 1 routes', () => {
     expect((refused as ChatRefusal).status).toBe(403)
     expect(reasonOf(refused, chatFrench)).toBe('Votre rôle ne le permet pas : demandez à un owner ou un admin.')
     const missing = await face.messages('chn_9').catch((failure: unknown) => failure)
-    expect(reasonOf(missing, chatFrench)).toBe('channel_not_found')
+    // Any other refusal: fixed words, never the core's sentence (C on #211).
+    expect(reasonOf(missing, chatFrench)).toBe('l\'espace a refusé')
   })
 })
 
