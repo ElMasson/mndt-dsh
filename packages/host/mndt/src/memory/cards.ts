@@ -12,6 +12,7 @@ import { DOMAIN_ID } from './domains.ts'
 
 /** Why a memory card was refused as asked, by code: its sentence is the host's (CARD_REFUSALS), never an error's own text. */
 export type CardRefusalCode = 'kind' | 'text' | 'scope' | 'min-role' | 'domains' | 'asker' | 'note-id' | 'note-unreadable' | 'same-scope' | 'lane-target'
+  | 'not-personal'
 
 /** The host's sentence for each refusal of a card as asked. */
 export const CARD_REFUSALS: Readonly<Record<CardRefusalCode, string>> = {
@@ -24,6 +25,7 @@ export const CARD_REFUSALS: Readonly<Record<CardRefusalCode, string>> = {
   'note-id': 'la note à déplacer est nommée par son id',
   'note-unreadable': 'cette note n’est pas dans la mémoire lue dans ce tour : ne propose que l’identifiant d’une note servie ici, et ne demande jamais d’identifiant à la personne',
   'same-scope': 'la note est déjà à cet endroit : rien à déplacer',
+  'not-personal': 'seule une note personnelle se déplace : une note du canal, de l’agent ou de l’entreprise reste où elle est',
   'lane-target': 'une lane n’est pas un canal : pour partager avec un canal, propose la carte depuis ce canal ; une note personnelle, son auteur la partage dans Mémoire',
 }
 
@@ -39,10 +41,11 @@ export class MemoryCardRefusal extends Error {
 }
 
 /** Why a person may not approve a memory card (B's refusedBecause): stable codes, the screen's to say. */
-export type RefusedBecause = 'person-only' | 'member-only' | 'owner-or-admin' | 'role-too-low' | 'domain-missing' | 'author-only' | 'note-gone' | 'memory-unavailable'
+export type RefusedBecause = 'not-personal' | 'person-only' | 'member-only' | 'owner-or-admin' | 'role-too-low' | 'domain-missing' | 'author-only' | 'note-gone' | 'memory-unavailable'
 
 /** The host's sentence for each, in the routes' errors alone. */
 export const REFUSED_SENTENCES: Readonly<Record<RefusedBecause, string>> = {
+  'not-personal': 'seule une note personnelle se déplace',
   'person-only': 'une note personnelle s’approuve par la personne elle-même',
   'member-only': 'seul un membre du canal l’approuve',
   'owner-or-admin': 'la mémoire d’un agent s’approuve par un owner ou un admin',
@@ -136,6 +139,8 @@ export async function memoryCardRight(
     const note = await base.note(writer, card.memoryScopeProposal.noteId)
     if (note === undefined) return { canApprove: false, refusedBecause: 'note-gone' }
     if (note.createdBy !== reader.actor) return { canApprove: false, refusedBecause: 'author-only' }
+    // Defence in depth (C on #215): only a personal note moves; an audience is never widened by a card.
+    if (note.scope.kind !== 'person') return { canApprove: false, refusedBecause: 'not-personal' }
   }
   const draft = { scope: target.scope, ...(target.audience === undefined ? {} : { audience: target.audience }), createdBy: reader.actor }
   if (await base.canWrite(writer, draft)) return { canApprove: true }

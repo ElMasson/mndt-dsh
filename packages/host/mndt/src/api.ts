@@ -1575,7 +1575,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             throw error
           }
           if (memoryScopeProposal !== undefined) {
-            const invalid = (field: 'note-unreadable' | 'same-scope' | 'lane-target') =>
+            const invalid = (field: 'note-unreadable' | 'same-scope' | 'lane-target' | 'not-personal') =>
               respond(400, { error: CARD_REFUSALS[field], code: 'memory-card-invalid', field })
             const here = await service.channel(thread.channelId)
             if (here === undefined) return respond(400, { error: `a ${kind} card is asked from a channel turn` })
@@ -1594,6 +1594,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
               return memoryRefusal(error, 'a scope card\'s note')
             }
             if (read === undefined) return invalid('note-unreadable')
+            if (read.scope.kind !== 'person') return invalid('not-personal')
             if (read.scope.kind === memoryScopeProposal.scope.kind && read.scope.id === memoryScopeProposal.scope.id) return invalid('same-scope')
           }
         }
@@ -1847,7 +1848,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // card anyway (author-only), so the gesture asks nobody else. A channel's group only, never a lane.
       if (request.method === 'POST' && /^\/memory\/[^/]+\/scope$/.test(path) && options.memory !== undefined) {
         const memory = options.memory
-        const input = parseBody(request.body)
+        let input: Record<string, unknown>
+        try {
+          input = parseBody(request.body)
+        } catch {
+          return respond(400, { error: 'scope is { kind: "group", id: <canal> }', code: 'invalid' })
+        }
         const target = typeof input.scope === 'object' && input.scope !== null ? input.scope as Record<string, unknown> : {}
         if (target.kind !== 'group' || typeof target.id !== 'string' || target.id === '') {
           return respond(400, { error: 'scope is { kind: "group", id: <canal> }', code: 'invalid' })
@@ -1860,12 +1866,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const note = await available.base.note(reader, id)
           if (note === undefined) return respond(404, { error: 'note introuvable', code: 'not-found' })
           if (note.createdBy !== reader.actor) return respond(403, { error: 'seul l’auteur d’une note la partage', code: 'not-author' })
+          // A personal note alone is shared this way: a company note's audience (minRole, domains) and a
+          // channel's note stay where they are, never widened by their author alone (C on #215).
+          if (note.scope.kind !== 'person') return respond(403, { error: 'seule une note personnelle se partage ainsi', code: 'not-personal' })
           const channel = await service.channel(target.id)
           if (channel === undefined || channel.kind === 'solo') return respond(404, { error: 'ce canal n’existe pas', code: 'unknown-channel' })
           if (!channel.members.some(member => member.trim().toLowerCase() === reader.actor)) {
             return respond(403, { error: 'tu n’es pas membre de ce canal', code: 'not-a-member' })
           }
-          if (note.scope.kind === 'group' && note.scope.id === channel.id) return respond(409, { error: 'la note est déjà dans ce canal', code: 'same-scope' })
           const moved = await available.base.replace(reader, id, { id: newNoteId(), scope: { kind: 'group', id: channel.id } })
           if (moved === undefined) return respond(404, { error: 'note introuvable', code: 'not-found' })
           return respond(200, { note: servedNote(moved) })

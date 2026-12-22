@@ -108,7 +108,9 @@ test('sends a request to the API and reports it as pending', async () => {
   harness.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'request_approval', arguments: { kind: 'send-email', title: 'Relance', to: 'client@example.com' } } })
   await new Promise(resolve => setTimeout(resolve, 900))
   const answer = harness.messages().find(message => message.id === 3)?.result?.content?.[0]?.text ?? ''
-  expect(answer).toContain('apr_test')
+  // The card's id is never given to the model (recette, 22/12: it wrote one to a person).
+  expect(answer).not.toContain('apr_')
+  expect(answer).toContain('pending approval (send-email): test')
   expect(answer).toContain('nothing was executed')
   const created = harness.received.find(request => request.method === 'POST' && request.path === '/approvals')
   expect(created).toBeDefined()
@@ -173,4 +175,23 @@ test('the card tools stay short, and each says what it does not do', async () =>
   // What a proposed agent leaves to a person: the server does not check it, the schema must say it.
   const instructions = JSON.stringify(tools.find(tool => tool.name === 'propose_agent'))
   for (const word of ['## Ne décide pas', 'sending', 'paying', 'deciding for the team']) expect(instructions).toContain(word)
+})
+
+test('no propose_* nor request_approval answer gives the model a card\'s id (C on #215)', async () => {
+  const harness = await start(false, true)
+  const calls: [string, Record<string, unknown>][] = [
+    ['request_approval', { kind: 'send-email', title: 'Relance' }],
+    ['propose_agent', { name: 'Relances', handle: 'relances', instructions: 'Rôle\nObjectif\nNe décide pas' }],
+    ['propose_context', { text: 'Client : Orange.', baseVersion: 0 }],
+    ['propose_schedule', { title: 'Point', instructions: 'Fais le point.', cadence: { kind: 'weekly', weekday: 1, time: '08:00' } }],
+    ['propose_memory', { kind: 'fact', text: 'Une note.', scope: 'group' }],
+    ['propose_memory_scope', { noteId: 'mem_1', scope: 'company', minRole: 'viewer' }],
+  ]
+  calls.forEach(([name, args], index) => {
+    harness.send({ jsonrpc: '2.0', id: 100 + index, method: 'tools/call', params: { name, arguments: args } })
+  })
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  const answers = calls.map((_call, index) => harness.messages().find(message => message.id === 100 + index)?.result?.content?.[0]?.text ?? '')
+  expect(answers.filter(text => text.startsWith('pending approval'))).toHaveLength(calls.length)
+  for (const text of answers) expect(text).not.toContain('apr_')
 })
