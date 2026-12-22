@@ -1850,6 +1850,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
               if (isRefusal(error) && /already/.test((error as Error).message)) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
               throw error
             }
+            // A decider rejecting someone's abandoned note-moving card learns its outcome alone, never
+            // who asked it nor which note (C on the integration).
+            if (input.decision === 'rejected' && abandoned) return respond(200, { approval: { id: decided.id, kind: decided.kind, state: decided.state } })
             if (input.decision === 'rejected') return respond(200, { approval: decided })
             const ended = await finishMemoryCard(decided)
             return ended.refused ?? respond(200, { approval: ended.approval })
