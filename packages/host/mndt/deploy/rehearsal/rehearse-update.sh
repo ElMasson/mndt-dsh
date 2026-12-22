@@ -300,7 +300,7 @@ fi
 step "A2. the instance as installed at $old_ref: its own seed-team.sh, then an automation briefing run by the owner"
 own
 seed "$old"; echo "old seed-team.sh exit $?"
-if health 80; then echo "installed: the API answers"; else echo "KO installed-api  the installed instance does not answer"; exit 1; fi
+if health 80; then echo "installed: the API answers"; else echo "KO installed-api  the installed instance does not answer"; docker logs $project-workbench 2>&1 | grep -v 'token=' > "$root/workbench-container.log"; tail -15 "$root/workbench-container.log"; exit 1; fi
 # On the old version a briefing is the team's (createdBy « scheduler »,
 # visibility team): after the update it must no longer reach a non-owner.
 # The old version's briefing, run by the owner: an automation up to the eighth (auto_briefing, answered
@@ -495,7 +495,7 @@ patch_before=$(sha256sum < "$web_patch" 2>/dev/null)
 MNDT_HOME=$data python3 "$app/gateway/render-connectors.py"; rendered=$?; echo "installed renderer exit $rendered"
 # As install-connectors.sh: a restart only when the renderer changed the patch.
 if [ "$(sha256sum < "$web_patch" 2>/dev/null)" != "$patch_before" ]; then echo "the renderer changed the patch: restart"; keep_log; docker restart $project-workbench >/dev/null; else echo "the renderer changed nothing"; fi
-if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; fi
+if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null | grep -v 'token='; docker logs $project-workbench 2>&1 | grep -v 'token=' > "$root/workbench-container.log"; echo "--- the container's log, kept in $root/workbench-container.log:"; tail -15 "$root/workbench-container.log"; fi
 
 # The proof that the plugin loaded (the tenth jump's lesson): dsh's log of this
 # start says « host-mndt: loaded, memory schema N », N the tree's last migration,
@@ -537,6 +537,9 @@ case "$roles_read" in
 esac
 if [ "$roles_ok" = 1 ]; then echo "OK  roles-installed  before the update: ${roles_before%% *}; the workbench reads its policy: $roles_read"
 else echo "KO  roles-installed  before the update: ${roles_before%% *}, kept $roles_kept; the workbench reads « $roles_read »"; fi
+
+# The objects as the update left them, before the checks below write their own (B7 compares).
+measure_snapshot
 
 step "B3 bis. the memory: its secrets, memory-migrate, the old notes copied once and where they belong, a dump that carries them"
 # The base's four secrets: written by this version's create-tenant.sh, 400, the base's uid (999). Their values are never read here.

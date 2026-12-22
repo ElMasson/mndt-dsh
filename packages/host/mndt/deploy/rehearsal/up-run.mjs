@@ -21,7 +21,34 @@ if (project === undefined) {
 const base = load(readFileSync(composePath, 'utf8'))
 const over = load(readFileSync(overridePath, 'utf8')) ?? {}
 const services = { ...base.services }
-for (const [name, extra] of Object.entries(over.services ?? {})) services[name] = { ...(services[name] ?? {}), ...extra }
+// The override merged as Compose merges it, not field by field replaced: environment by name,
+// volumes by their path in the container, extra_hosts, ports and env_file appended; any other
+// field replaced. (A plain spread dropped the workbench's whole environment and every volume as
+// soon as the override named one: the vault's certificate, a75f3e1eb1.)
+const envMap = (env) => Array.isArray(env)
+  ? Object.fromEntries(env.map((line) => { const at = String(line).indexOf('='); return at < 0 ? [line, ''] : [line.slice(0, at), line.slice(at + 1)] }))
+  : { ...(env ?? {}) }
+const target = (volume) => typeof volume === 'string' ? volume.split(':')[1] ?? volume : volume?.target
+// The override's fields this merge knows: merged as above, or replaced. Any other one stops the
+// rehearsal, named, instead of replacing in silence what the rendered compose set.
+const MERGED = new Set(['environment', 'volumes', 'extra_hosts', 'ports', 'env_file'])
+const REPLACED = new Set(['image', 'command', 'entrypoint', 'networks', 'user', 'restart', 'read_only', 'container_name', 'cap_drop', 'security_opt'])
+const mergeService = (baseService, extra, name) => {
+  for (const key of Object.keys(extra)) {
+    if (!MERGED.has(key) && !REPLACED.has(key)) throw new Error(`the override's ${name} names « ${key} », which up-run.mjs has no merge rule for`)
+  }
+  const merged = { ...baseService, ...extra }
+  if (baseService.environment !== undefined || extra.environment !== undefined) merged.environment = { ...envMap(baseService.environment), ...envMap(extra.environment) }
+  if (extra.volumes !== undefined) {
+    const replaced = new Set(extra.volumes.map(target))
+    merged.volumes = [...(baseService.volumes ?? []).filter((volume) => !replaced.has(target(volume))), ...extra.volumes]
+  }
+  for (const field of ['extra_hosts', 'ports', 'env_file']) {
+    if (baseService[field] !== undefined && extra[field] !== undefined) merged[field] = [...new Set([...baseService[field], ...extra[field]])]
+  }
+  return merged
+}
+for (const [name, extra] of Object.entries(over.services ?? {})) services[name] = mergeService(services[name] ?? {}, extra, name)
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 // The compose's own networks, internal ones included; an external network (the
 // host's Traefik) has no place in a rehearsal and is left out.
@@ -38,6 +65,16 @@ const attachments = (service) => {
   const listed = service.networks ?? ['front']
   const entries = Array.isArray(listed) ? listed.map(name => [name, {}]) : Object.entries(listed).map(([name, spec]) => [name, spec ?? {}])
   return entries.filter(([name]) => declared[name]?.external !== true).map(([name, spec]) => ({ name, aliases: spec.aliases ?? [] }))
+}
+const missingMounts = []
+/** Every volume of the rendered service is mounted in its container, at its path: else named. */
+const checkMounts = (name, container, service) => {
+  let mounted = []
+  try { mounted = JSON.parse(docker('inspect', '-f', '{{json .Mounts}}', container)).map(mount => mount.Destination) } catch { /* absent */ }
+  for (const volume of service.volumes ?? []) {
+    const at = target(volume)
+    if (!mounted.includes(at)) missingMounts.push(`${name}:${at}`)
+  }
 }
 for (const [name, service] of Object.entries(services)) {
   if (name === 'proxy') continue
@@ -69,6 +106,7 @@ for (const [name, service] of Object.entries(services)) {
   try { current = docker('inspect', '-f', '{{.State.Running}} {{index .Config.Labels "mndt.rehearsal.config"}}', container) } catch { /* absent */ }
   if (current === `true ${hash}`) {
     console.log(`${name}: kept (configuration unchanged)`)
+    checkMounts(name, container, service)
     continue
   }
   try { docker('rm', '-f', container) } catch { /* absent */ }
@@ -82,4 +120,9 @@ for (const [name, service] of Object.entries(services)) {
   }
   docker('start', container)
   console.log(`${name}: ${current === '' ? 'created' : 'recreated'} ${id}`)
+  checkMounts(name, container, service)
+}
+if (missingMounts.length > 0) {
+  console.log(`KO up-mounts  mounted in the compose, absent from the container: ${missingMounts.join(' ')}`)
+  process.exit(1)
 }

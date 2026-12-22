@@ -212,7 +212,14 @@ health() {
   done
   return 1
 }
-workbench_log() { echo "--- last lines of the shell log (/run/mndt-launch/web.log)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; }
+# When the workbench does not answer: the shell's log, and the container's own (its entrypoint's
+# words before any shell log), kept in the rehearsal's root; lines naming a token are left out.
+workbench_log() {
+  echo "--- last lines of the shell log (/run/mndt-launch/web.log)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null | grep -v 'token='
+  docker logs $project-workbench 2>&1 | grep -v 'token=' > "$root/workbench-container.log"
+  echo "--- last lines of the container's log (kept whole in $root/workbench-container.log), state $(docker inspect -f '{{.State.Status}} restarts {{.RestartCount}}' $project-workbench 2>/dev/null)"
+  tail -15 "$root/workbench-container.log"
+}
 
 # The tenant's own script, as on the instance, into the rehearsal's root (again at step 10).
 tenant_render() {

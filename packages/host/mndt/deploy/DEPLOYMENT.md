@@ -812,13 +812,13 @@ Si Secret Manager ne répond pas, les connexions restent enregistrées mais inut
   2. faire retirer leurs connexions par les membres (« Mes connecteurs », Déconnecter). Cela marche sans clé, et aussi pour un connecteur sorti du catalogue.
 
 **Modifier le fichier du lecteur : redémarrer le workbench ensuite.**
-- Le fichier est monté seul. Une rotation par renommage (éditeur, `mv`) n'est donc pas vue par le conteneur, qui garde l'ancien fichier.
+- Le fichier est monté seul. Une rotation par renommage (éditeur, `mv`) n'est donc pas vue par le conteneur, qui garde l'ancien fichier. Mesuré en répétition (`vault-file-measured`) : après un `mv` d'un nouveau fichier, le workbench en marche lit toujours l'ancien ; il ne lit le nouveau qu'après `docker restart`. Une nouvelle clé ne prend donc effet qu'au redémarrage.
 - Après toute modification (nouvelle clé IAM, autre secret), lancer `docker compose -f /opt/mndt/datanalysis/docker-compose.yml restart workbench`.
   - C'est le compose que rend `create-tenant.sh` (`/opt/mndt/<slug>/docker-compose.yml`, projet `mndt-<slug>`).
   - Le conteneur s'appelle donc `mndt-datanalysis-workbench-1`, car le gabarit ne fixe pas son nom.
 - **Clé IAM suspecte : la révoquer d'abord chez Scaleway.**
   - Désactiver ou supprimer la clé API de l'application IAM, dans la console, projet `mndt-coffre`.
-  - Ensuite seulement, toucher au fichier : un `rm` sur l'hôte ne coupe rien tant que le workbench tourne. Le comportement mesuré en répétition est donné ci-dessous.
+  - Ensuite seulement, toucher au fichier. Mesuré en répétition : un `rm` sur l'hôte ne coupe rien tant que le workbench tourne, il continue de lire l'ancien fichier. C'est le redémarrage suivant qui échoue : le workbench ne repart pas et mndt reste arrêté jusqu'à ce que le fichier soit remis. Pour changer de clé, écrire le nouveau fichier à la place de l'ancien (root, mode 600), puis redémarrer le workbench ; ne jamais redémarrer entre un `rm` et la remise du fichier.
   - Après la révocation, Secret Manager répond `unauthorized`. Le workbench oublie alors les clés déjà lues dans les 5 minutes, à sa lecture suivante.
 - Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser par `create-tenant.sh`, avant toute écriture, quelle que soit sa forme (`NOM=`, `NOM:`, `NOM` seul). Au démarrage, le workbench la refuse aussi, mais seulement sous la forme `NOM=` : l'adresse de Secret Manager est figée, https://api.scaleway.com.
 - `model.env` ne doit poser ni `NODE_TLS_REJECT_UNAUTHORIZED` (sauf `1`), ni `NODE_EXTRA_CA_CERTS`, ni de `NODE_OPTIONS` autre que celui de l'image. `create-tenant.sh` les refuse ; s'ils sont ajoutés après coup, le workbench refuse d'ouvrir le coffre et le journal nomme la variable (`vault reader refused: …`).
