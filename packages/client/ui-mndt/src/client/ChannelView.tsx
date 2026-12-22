@@ -294,10 +294,11 @@ export function ChannelThread(props: {
     setOlderState('idle')
     const read = async (): Promise<void> => {
       try {
-        const first = cursor.current === undefined
-        const page = first
+        const since = cursor.current
+        const first = since === undefined
+        const page = since === undefined
           ? await chat.messages(channel.id)
-          : await chat.changes(channel.id, cursor.current)
+          : await chat.changes(channel.id, since)
         if (!live) return
         // A full first page may have older messages before it; a shorter one is the whole thread.
         if (first) setMore(chat.older !== undefined && page.messages.length >= firstPage)
