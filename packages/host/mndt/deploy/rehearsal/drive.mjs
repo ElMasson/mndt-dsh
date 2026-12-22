@@ -54,12 +54,13 @@ check('team-no-mux', !sockets.some(s => /remote\.mux/.test(s.url)), `${sockets.l
 // Messages directs and Rôles des agents (B5, B6): the screens show only once the core serves
 // GET /directs/limits and GET /roles; seen on the page, then in Réglages, and photographed.
 const directsHead = await page.locator('[data-testid="rail-directs-head"]').count()
-await page.locator('button.mw-link', { hasText: /^(Réglages|Settings)$/ }).first().click({ timeout: 10000 }).catch(() => undefined)
+const settingsClick = await page.locator('button.mw-link', { hasText: /^(Réglages|Settings)$/ }).first().click({ timeout: 10000 })
+  .then(() => 'opened', (error) => `not opened (${String(error).split('\n')[0].slice(0, 80)})`)
 await sleep(1500)
 const rolesTile = await page.locator('[data-testid="settings-roles"]').count()
 await page.screenshot({ path: `${shots}/team-settings.png` })
 check('screens-directs-roles', directsHead === 1 && rolesTile === 1,
-  `« Messages directs » in the rail ${directsHead}, « Rôles des agents » in Réglages ${rolesTile}`)
+  `« Messages directs » in the rail ${directsHead}, Réglages ${settingsClick}, « Rôles des agents » there ${rolesTile}`)
 // The owner's DSH, under /dsh/ (the « Mode avancé »).
 const landing = await page.goto(`${BASE}/dsh/`, { waitUntil: 'domcontentloaded', timeout: 90000 })
 // The space loads over remote.mux: at least 10 s, then until a frame came and

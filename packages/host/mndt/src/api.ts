@@ -859,7 +859,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'leave') {
       // Directs alone; the direct goes from the reader's channels, a system message says so.
       if (channel.kind !== 'direct') return respond(403, { error: 'only a direct is left', code: 'not-allowed' })
-      await service.leaveDirect(channel.id, identity)
+      const stopped = await service.leaveDirect(channel.id, identity)
+      for (const messageId of stopped) options.turns?.stop({ messageId })
       return { status: 204, body: undefined }
     }
 
@@ -1028,7 +1029,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team', code: 'not-allowed' })
         const raw = parseBody(request.body)
         if (!Array.isArray(raw.members) || raw.members.some((member: unknown) => typeof member !== 'string')) {
-          return respond(400, { error: 'members is a list of e-mail addresses', code: 'not-a-member' })
+          return respond(400, { error: 'members is a list of e-mail addresses', code: 'invalid-members' })
         }
         try {
           const opened = await service.openDirect(raw.members as string[], identity,
@@ -1594,6 +1595,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (kind === 'propose_schedule') {
           if (thread === undefined) return respond(400, { error: 'a propose_schedule card is asked from a channel turn' })
           const where = await service.channel(thread.channelId)
+          // No task is scheduled from a direct (C on #213): it would run later outside its people's
+          // intersection of agents, on whoever's rights then. Asked in a channel or a lane instead.
+          if (where?.kind === 'direct') {
+            return respond(400, { error: 'une tâche planifiée se propose dans un canal ou une lane, pas dans un message direct', code: 'not-in-direct' })
+          }
           const destination: ScheduleDestination = where?.kind === 'solo' && where.members[0] !== undefined
             ? { kind: 'lane', member: where.members[0] }
             : { kind: 'channel', channelId: thread.channelId }

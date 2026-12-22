@@ -94,6 +94,16 @@ export function callableAgents(state: Pick<WorkbenchState, 'channels' | 'agents'
     .map(agent => agent.id)
 }
 
+/**
+ * The one way the core reads a channel's agents (C on #213): a direct is kept with
+ * `agents: []`, and its agents are its people's intersection, now.
+ * @param state - the workbench. @param id - a channel id. @returns it as served, or undefined.
+ */
+export function channelAsServed(state: Pick<WorkbenchState, 'channels' | 'agents'>, id: string): Channel | undefined {
+  const kept = (state.channels ?? []).find(channel => channel.id === id)
+  return kept === undefined ? undefined : shownChannel(state, kept)
+}
+
 /** @param state - the workbench. @param channel - a channel as kept. @returns it as served: a direct with its callable agents now. */
 function shownChannel(state: Pick<WorkbenchState, 'channels' | 'agents'>, channel: Channel): Channel {
   return channel.kind === 'direct' ? { ...channel, agents: callableAgents(state, channel.members) } : channel
@@ -1198,6 +1208,13 @@ export class WorkbenchService {
       const proposal = approval.scheduleProposal
       const agent = (state.agents ?? []).find(candidate => candidate.id === proposal.agentId)
       if (agent === undefined || agent.retiredAt !== undefined) throw new Refusal(`no agent ${proposal.agentId}`)
+      // Its destination as served now: never a direct (C on #213), and its agent still one of its own.
+      if (proposal.destination.kind === 'channel') {
+        const where = channelAsServed(state, proposal.destination.channelId)
+        if (where === undefined || where.kind === 'direct' || !where.agents.includes(agent.id)) {
+          throw new Refusal(`task ${approval.id}: its agent is not an agent of its channel now`)
+        }
+      }
       const at = this.#at()
       // The proposal's own fields, one by one: a card never sets what is the host's (kind, the bounds of its slot).
       const { title, instructions, cadence, agentId, destination, eurPerRun } = proposal
@@ -2209,7 +2226,9 @@ export class WorkbenchService {
     let people: readonly string[]
     try {
       people = [...new Set([me, ...plainMembers(members).map(email => email.trim().toLowerCase())])]
-    } catch {
+    } catch (error) {
+      // A lookalike address (plainMembers' refusal) is no member; anything else is not ours to rename.
+      if (!(error instanceof Refusal)) return Promise.reject(error)
       return Promise.reject(new DirectRefusal('not-a-member'))
     }
     if (people.length < 2) return Promise.reject(new DirectRefusal('no-one-else'))
@@ -2242,10 +2261,13 @@ export class WorkbenchService {
 
   /**
    * Leave a direct: the person goes from its people, and a system message says so
-   * (`systemEvent: left`, a fixed sentence on screen, never a free text).
+   * (`systemEvent: left`, a fixed sentence on screen, never a free text). What they
+   * set going there stops with them (C on #213): the queued or running turns of their
+   * messages are cancelled, and their pending cards of that direct rejected.
    * @param id - the direct. @param actor - one of its people.
+   * @returns the ids of their messages whose turns were stopped (the scheduler aborts those).
    */
-  leaveDirect(id: string, actor: string): Promise<void> {
+  leaveDirect(id: string, actor: string): Promise<readonly string[]> {
     const me = actor.trim().toLowerCase()
     return this.#write((state) => {
       const channel = (state.channels ?? []).find(candidate => candidate.id === id)
@@ -2253,6 +2275,22 @@ export class WorkbenchService {
       if (channel.kind !== 'direct') throw new DirectRefusal('not-allowed')
       const at = this.#at()
       const left: Channel = { ...channel, members: channel.members.filter(member => member !== me) }
+      const theirs = (candidate: Message): boolean => candidate.channelId === id && candidate.author.kind === 'human'
+        && candidate.author.email.trim().toLowerCase() === me
+      const stopped: string[] = []
+      const messages = (state.messages ?? []).map((candidate) => {
+        if (!theirs(candidate) || !(candidate.turns ?? []).some(turn => turn.status === 'queued' || turn.status === 'running')) return candidate
+        stopped.push(candidate.id)
+        return {
+          ...candidate,
+          turns: (candidate.turns ?? []).map(turn => (turn.status === 'queued' || turn.status === 'running'
+            ? { ...turn, status: 'cancelled' as const, reason: 'Son auteur a quitté la conversation.', reasonKind: 'stale' as const, finishedAt: at }
+            : turn)),
+        }
+      })
+      const approvals = state.approvals.map(card => (card.channelId === id && card.state === 'pending' && card.requestedBy.trim().toLowerCase() === me
+        ? { ...card, state: 'rejected' as const, decidedBy: me, decidedAt: at, reason: 'a quitté la conversation' }
+        : card))
       const message: Message = {
         id: this.#id('msg'),
         channelId: id,
@@ -2267,10 +2305,11 @@ export class WorkbenchService {
         state: {
           ...state,
           channels: (state.channels ?? []).map(candidate => (candidate.id === id ? left : candidate)),
-          messages: [...(state.messages ?? []), message],
+          messages: [...messages, message],
+          approvals,
         },
         event: { at, actor: me, action: 'channel.left', subject: id },
-        value: undefined,
+        value: stopped,
       }
     })
   }
@@ -2467,7 +2506,7 @@ export class WorkbenchService {
         throw new HelpRefusal('not-running', 'a help is asked during the asking agent\'s own turn')
       }
       if (turn.help !== undefined) throw new HelpRefusal('already-asked', 'one help request per turn')
-      const channel = (state.channels ?? []).find(candidate => candidate.id === message.channelId)
+      const channel = channelAsServed(state, message.channelId)
       if (channel === undefined) throw new Refusal(`no channel ${message.channelId}`)
       if (channel.coordination !== undefined) throw new HelpRefusal('coordinated-channel', 'this channel\'s turns are coordinated: no help request inside them')
       const active = (agentId: string): boolean =>
@@ -2876,8 +2915,10 @@ export class WorkbenchService {
    */
   setCoordination(id: string, coordination: Coordination | undefined, actor: string): Promise<Channel> {
     return this.#write((state) => {
-      const channel = (state.channels ?? []).find(candidate => candidate.id === id)
+      const channel = channelAsServed(state, id)
       if (channel === undefined || !channel.members.includes(actor)) throw new Refusal(`no channel ${id}`)
+      // A direct has no coordination (contract B5, §1): refused here too, whatever route asks.
+      if (channel.kind === 'direct') throw new DirectRefusal('not-allowed')
       const active = (agentId: string): Agent | undefined =>
         (state.agents ?? []).find(agent => agent.id === agentId && agent.retiredAt === undefined && channel.agents.includes(agent.id))
       let recorded: Coordination | undefined

@@ -2,7 +2,7 @@ import type { Server } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { callableAgents, MAX_DIRECT_MEMBERS, MemoryStore, WorkbenchService } from '../src/core/index.ts'
+import { callableAgents, MAX_DIRECT_MEMBERS, MemoryStore, turnPrompt, WorkbenchService } from '../src/core/index.ts'
 import type { Channel, Message } from '../src/core/index.ts'
 import { startMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
@@ -24,14 +24,17 @@ afterEach(async () => {
 /** @returns the API over four people of the team (and one outside it), on a real port, driven by real HTTP requests. */
 function bench() {
   const launched: Message[] = []
+  const stopped: unknown[] = []
+  let running: { turnId: string; channelId: string; messageId: string; agent: { id: string; handle: string } } | undefined
   const turns = {
-    current: () => undefined,
+    current: () => running,
     launch: (message: Message) => { launched.push(message) },
-    stop: () => undefined,
+    stop: (filter: unknown) => { stopped.push(filter) },
   } as unknown as TurnScheduler
+  const service = new WorkbenchService({ store: new MemoryStore() })
   const server = startMndtApi({
     port: 0,
-    service: new WorkbenchService({ store: new MemoryStore() }),
+    service,
     runner: noMissions,
     turns,
     identity: {
@@ -48,12 +51,12 @@ function bench() {
     },
   })
   servers.push(server)
-  const call = async (method: string, path: string, who: string, body?: unknown) => {
+  const call = async (method: string, path: string, who: string, body?: unknown, headers: Record<string, string> = {}) => {
     if (!server.listening) await once(server, 'listening')
     const { port } = server.address() as AddressInfo
     const answer = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
-      headers: { authorization: `Bearer ${who}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: { authorization: `Bearer ${who}`, ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
     const text = await answer.text()
@@ -70,7 +73,12 @@ function bench() {
     return (made.body.channel as Channel).id
   }
   const channels = async (who: string): Promise<readonly Channel[]> => (await call('GET', '/channels', who)).body.channels as Channel[]
-  return { call, agent, teamChannel, channels, launched }
+  /** @param message - a message of a turn now running: what the approvals connector would file its cards under. */
+  const run = (message: Message | undefined, agentId = '', handle = '') => {
+    running = message === undefined ? undefined
+      : { turnId: 'run_1', channelId: message.channelId, messageId: message.id, agent: { id: agentId, handle } }
+  }
+  return { call, agent, teamChannel, channels, launched, service, run, stopped }
 }
 
 describe('messages directs (contract B5)', () => {
@@ -97,7 +105,7 @@ describe('messages directs (contract B5)', () => {
     expect([tooMany.status, tooMany.body.code]).toEqual([400, 'too-many-members'])
     const outsider = await call('POST', '/directs', 'operator', { members: [stranger] })
     expect([outsider.status, outsider.body.code]).toEqual([400, 'not-a-member'])
-    expect((await call('POST', '/directs', 'operator', { members: 'x' })).body.code).toBe('not-a-member')
+    expect((await call('POST', '/directs', 'operator', { members: 'x' })).body.code).toBe('invalid-members')
     const noRole = await call('POST', '/directs', 'stranger', { members: [operator] })
     expect(noRole.status).toBe(403)
   })
@@ -175,6 +183,96 @@ describe('messages directs (contract B5)', () => {
     expect(callableAgents(state, ['X@d.re', 'y@d.re'])).toEqual(['a1'])
     expect(callableAgents(state, ['x@d.re'])).toEqual(['a1', 'a2'])
     expect(callableAgents(state, [])).toEqual([])
+  })
+
+  it('no task is scheduled from a direct, and an old card naming one is never approved (C on #213, I-1)', async () => {
+    const { call, agent, teamChannel, service, run } = bench()
+    const shared = await agent('commun')
+    await teamChannel('general', [operator, viewer], [shared])
+    const direct = (await call('POST', '/directs', 'operator', { members: [viewer] })).body.channel as Channel
+    const asked = await service.postMessage(direct.id, operator, '@commun chaque lundi, un point')
+    run(asked, shared, 'commun')
+    const schedule = { title: 'Point', instructions: 'Fais le point.', cadence: { kind: 'weekly', weekday: 1, time: '08:00' } }
+    const refused = await call('POST', '/approvals', 'operator', { kind: 'propose_schedule', payload: {}, schedule }, { 'x-mndt-run': 'run_1' })
+    expect([refused.status, refused.body.code]).toEqual([400, 'not-in-direct'])
+    // A card filed another way (an older core) whose destination is the direct: its approval is refused.
+    const card = await service.requestApproval({
+      kind: 'propose_schedule', title: 'Point', payload: {}, requestedBy: operator, channelId: direct.id, requestedByAgent: { id: shared, handle: 'commun' },
+      scheduleProposal: { ...schedule, agentId: shared, destination: { kind: 'channel', channelId: direct.id } },
+    } as never)
+    await expect(service.approveScheduleProposal(card.id, owner)).rejects.toThrow('not an agent of its channel now')
+  })
+
+  it('a direct\'s card never rises to a decider outside it (C on #213, I-2)', async () => {
+    const { call, agent, teamChannel, service, run } = bench()
+    const shared = await agent('commun')
+    await teamChannel('general', [operator, viewer], [shared])
+    const direct = (await call('POST', '/directs', 'operator', { members: [viewer] })).body.channel as Channel
+    run(await service.postMessage(direct.id, operator, '@commun relance le client'), shared, 'commun')
+    const filed = await call('POST', '/approvals', 'operator', { kind: 'send-email', title: 'Relance', payload: { to: 'client@exemple.fr' } }, { 'x-mndt-run': 'run_1' })
+    expect(filed.status).toBe(201)
+    const id = (filed.body.approval as { id: string }).id
+    const listed = async (who: string) => ((await call('GET', '/approvals', who)).body.approvals as { id: string }[]).map(one => one.id)
+    // Nobody of the direct decides (an operator and a viewer): the owner outside it still never sees its card.
+    expect(await listed('owner')).not.toContain(id)
+    expect(await listed('admin')).not.toContain(id)
+    expect(await listed('operator')).toContain(id)
+  })
+
+  it('the core reads a direct\'s agents as served: a help request and a coordination (C on #213, I-3)', async () => {
+    const { call, agent, teamChannel, service } = bench()
+    const a = await agent('alpha')
+    const b = await agent('beta')
+    const c = await agent('gamma')
+    await teamChannel('general', [operator, viewer], [a, b])
+    await teamChannel('compta', [operator], [c])
+    const direct = (await call('POST', '/directs', 'operator', { members: [viewer] })).body.channel as Channel
+    const asked = await service.postMessage(direct.id, operator, '@alpha aide-moi')
+    const turnId = asked.turns?.[0]?.id ?? ''
+    await service.updateTurn(asked.id, turnId, { status: 'running' })
+    const help = { task: 't', tried: 'x', blocker: 'y', options: ['a'], need: 'opinion' }
+    // gamma is not of the intersection: no peer; beta is.
+    await expect(service.askPeers(asked.id, turnId, a, help as never, [c])).rejects.toThrow('not an active agent of this channel')
+    await expect(service.askPeers(asked.id, turnId, a, help as never, [b])).resolves.toBeDefined()
+    await expect(service.setCoordination(direct.id, { mode: 'author-verifier', authorId: a, verifierId: b }, operator)).rejects.toThrow('direct refused: not-allowed')
+  })
+
+  it('a turn in a direct is told its notes are this direct conversation\'s (C on #213, I-4)', async () => {
+    const { call, agent, teamChannel, service } = bench()
+    const shared = await agent('commun')
+    await teamChannel('general', [operator, viewer], [shared])
+    const direct = (await call('POST', '/directs', 'operator', { members: [viewer] })).body.channel as Channel
+    const asked = await service.postMessage(direct.id, operator, '@commun retiens ça')
+    const state = await service.snapshot()
+    const prompt = turnPrompt(state.agents?.[0] as never, direct, [], asked, state.agents ?? [], 'mark', [], [], { notes: [] })
+    expect(prompt).toContain('note de cette conversation directe')
+    expect(prompt).not.toContain('Dans ce canal d’équipe')
+  })
+
+  it('leaving stops what the leaver set going there: their queued turns and pending cards (C on #213, S-6)', async () => {
+    const { call, agent, teamChannel, service, run, stopped } = bench()
+    const shared = await agent('commun')
+    await teamChannel('general', [operator, viewer, admin], [shared])
+    const direct = (await call('POST', '/directs', 'operator', { members: [viewer, admin] })).body.channel as Channel
+    const mine = await service.postMessage(direct.id, operator, '@commun prépare la relance')
+    run(mine, shared, 'commun')
+    const filed = await call('POST', '/approvals', 'operator', { kind: 'send-email', title: 'Relance', payload: { to: 'a@b.fr' } }, { 'x-mndt-run': 'run_1' })
+    expect(filed.status).toBe(201)
+    const card = filed.body.approval as { id: string }
+    run(undefined)
+    const theirs = await service.postMessage(direct.id, viewer, '@commun et toi ?')
+    expect((await call('POST', `/channels/${direct.id}/leave`, 'operator', {})).status).toBe(204)
+    const after = (await service.snapshot()).messages ?? []
+    expect(after.find(one => one.id === mine.id)?.turns?.[0]).toMatchObject({ status: 'cancelled' })
+    expect(after.find(one => one.id === theirs.id)?.turns?.[0]?.status).toBe('queued')
+    expect(stopped).toContainEqual({ messageId: mine.id })
+    expect((await service.snapshot()).approvals.find(one => one.id === card.id)).toMatchObject({ state: 'rejected', decidedBy: operator })
+  })
+
+  it('a malformed members field says invalid-members (C on #213, S-7)', async () => {
+    const { call } = bench()
+    expect((await call('POST', '/directs', 'operator', { members: 'smarion@datanalysis.re' })).body).toMatchObject({ code: 'invalid-members' })
+    expect((await call('POST', '/directs', 'operator', { members: [42] })).body).toMatchObject({ code: 'invalid-members' })
   })
 })
 

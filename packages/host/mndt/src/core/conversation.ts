@@ -386,9 +386,10 @@ export const MEMORY_CARD_RULES: readonly string[] = [
 
 /** @param channel - the turn's channel. @returns the default scope of a note proposed here. */
 function memoryScopeLine(channel: Channel): string {
-  return channel.kind === 'solo'
-    ? 'Dans cette lane, une note proposée est personnelle (scope person dans l’outil).'
-    : 'Dans ce canal d’équipe, une note proposée est une note du canal (scope group dans l’outil).'
+  if (channel.kind === 'solo') return 'Dans cette lane, une note proposée est personnelle (scope person dans l’outil).'
+  // A direct's group is its people alone (contract B5, §5): said so, never « du canal ».
+  if (channel.kind === 'direct') return 'Dans cette conversation directe, une note proposée est une note de cette conversation directe, lue par ses seuls participants (scope group dans l’outil).'
+  return 'Dans ce canal d’équipe, une note proposée est une note du canal (scope group dans l’outil).'
 }
 
 /**
