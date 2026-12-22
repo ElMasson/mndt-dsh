@@ -79,6 +79,12 @@ export interface ThreadCard extends ApprovalRow {
 }
 
 /**
+ * The core's bound on a message (packages/host/mndt/src/connections/mask.ts, MAX_MASKED_LENGTH, compared
+ * to the text's `length` at api.ts:821): a longer text is refused here, before anything is sent.
+ */
+export const MAX_MESSAGE_LENGTH = 64 * 1024
+
+/**
  * What to say of a refusal.
  * @param error - a thrown value.
  * @param t - the channels' copy.
@@ -88,7 +94,7 @@ export function reasonOf(error: unknown, t: ChatTranslate): string {
   // A 403 says the reader's role: the Host's English sentence is replaced by the page's own.
   if (error instanceof ChatRefusal && error.status === 403) return t('forbidden')
   // The author's keys could not be opened (A1, 11/12): the message is refused, its text never sent back.
-  if (error instanceof ChatRefusal && error.code === 'vault-unavailable') return t('myConnUnavailable')
+  if (error instanceof ChatRefusal && error.code === 'vault-unavailable') return t('vaultUnavailable')
   // Over the core's bound (64 KiB, #207): fixed words, never the text echoed; the composer keeps it.
   if (error instanceof ChatRefusal && error.code === 'message-too-long') return t('messageTooLong')
   // A direct: a mention of an agent outside what every participant may use (contrat-directs-coeur §1).
@@ -306,6 +312,7 @@ export function ChannelThread(props: {
 
   // A person answers an agent's question after its peers' help: a reply to the published question.
   const answer = useCallback(async (text: string, replyTo: string): Promise<string | undefined> => {
+    if (text.length > MAX_MESSAGE_LENGTH) return t('messageTooLong')
     try {
       posted(await chat.post(channel.id, text, replyTo))
       return undefined
@@ -667,6 +674,11 @@ function Composer(props: {
   }
   const send = async (): Promise<void> => {
     if (!text.trim() || busy) return
+    // Over the core's bound: said at once, nothing sent; the composer keeps the text to shorten it.
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      setError(t('messageTooLong'))
+      return
+    }
     setBusy(true)
     try {
       props.onPosted(await chat.post(channel.id, text))

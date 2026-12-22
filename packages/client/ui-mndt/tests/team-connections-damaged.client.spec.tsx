@@ -218,7 +218,7 @@ describe("the composer: the author's keys cannot be opened (503 vault-unavailabl
     fireEvent.click(screen.getByRole('button', { name: 'Publier' }))
     const said = await screen.findByRole('alert')
     expect(post).toHaveBeenCalledTimes(1)
-    expect(said.textContent).toBe('Momentanément indisponible.')
+    expect(said.textContent).toBe('Tes connexions personnelles sont momentanément indisponibles. Réessaie dans un instant.')
     expect((box as HTMLTextAreaElement).value).toBe(TEXT)
     expect(said.textContent).not.toContain(TEXT)
   })

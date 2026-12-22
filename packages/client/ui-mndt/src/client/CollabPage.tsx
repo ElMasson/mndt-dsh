@@ -25,7 +25,7 @@ import { ChatRefusal } from './chat.ts'
 import type { AgentInput, ChatAgent, ChatChannel, ChatFace, ChatSkill, CoordinationChange, MountedConnector, OfferedModel, OpenEscalation, SkillWritten } from './chat.ts'
 import { chatEnglish } from './chatLocales.ts'
 import type { ChatKey, ChatTranslate } from './chatLocales.ts'
-import { ChannelAgents, ChannelList, ChannelThread, euros, reasonOf } from './ChannelView.tsx'
+import { ChannelAgents, ChannelList, ChannelThread, euros, MAX_MESSAGE_LENGTH, reasonOf } from './ChannelView.tsx'
 import { TeamShell } from './TeamShell.tsx'
 import { TeamContext } from './TeamContext.tsx'
 import { ADMIN_CEILING_EUR, TeamAgentForm, modelsOf } from './TeamAgentForm.tsx'
@@ -2046,6 +2046,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                         onOpen={where === undefined ? undefined : () => { setChatId(where.id); setView('chat') }}
                         onAnswer={state.canWrite ? async (text) => {
                           // Answered in place, as in the channel: a reply to the published question.
+                          if (text.length > MAX_MESSAGE_LENGTH) return tc('messageTooLong')
                           try {
                             await chat?.post(e.channelId, text, e.questionMessageId)
                             void loadCards()
