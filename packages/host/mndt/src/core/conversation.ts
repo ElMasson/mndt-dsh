@@ -585,10 +585,15 @@ export function revisionPrompt(first: string, draft: string, verifier: Agent, is
   ].join('\n')
 }
 
+/** The longest verifier answer read: beyond, unreadable (a verdict is one small object). */
+export const MAX_VERDICT_CHARS = 8_000
+
+/** The key of a verdict, however quoted or cased: a second one anywhere, even malformed, is a second verdict. */
+const OK_KEY = /["']ok["']\s*:/gi
+
 /**
- * Where the object opened at `from` closes: the `}` that balances it, braces inside
- * JSON strings not counted. Each `{` is tried on its own, so a stray `{` or `"` earlier
- * in the text never hides a sound object after it. Structure only.
+ * Where the object opened at `from` closes, in one pass: the `}` that balances it,
+ * braces inside JSON strings not counted. Structure only.
  * @param text - any text. @param from - the index of a `{`.
  * @returns the index of its closing `}`, or -1 when it never closes.
  */
@@ -614,79 +619,55 @@ function closingOf(text: string, from: number): number {
   return -1
 }
 
-/** One object of the text that carries a verdict: where it ends, and what it says. */
-interface Said {
-  readonly end: number
-  readonly ok: boolean
-  readonly issues: readonly string[]
-}
-
 /**
- * @param value - a parsed JSON value.
- * @returns the verdict it carries: `ok` exactly, a boolean, or `"true"` / `"false"` written as
- * strings (the same answer); any other key or value (`OK`, `"True"`) is not one: fail closed.
+ * Read a verifier's answer (C on #214, a rule rather than a choice between objects):
+ * - longer than MAX_VERDICT_CHARS: unreadable;
+ * - the key "ok" must appear ONCE in the whole text: one verdict. Twice or more (a
+ *   verdict and an example, a refusal and a quoted ok, a cut one and a whole one):
+ *   unreadable, never a pick;
+ * - the object that carries it (from the nearest `{` before the key, balanced in one
+ *   pass) must parse: `ok: true` is ok; `ok: false` with at least one remark is issues;
+ *   anything else (no remark, a cut object, another value) is unreadable.
+ * `"true"` / `"false"` written as strings are the same answer; `OK`, `"True"` are none.
+ * Linear in the text. Unreadable is never a pass: the turn asks once more, then says
+ * « non vérifiée ».
+ * @param text - the verifier's text.
+ * @returns the verdict.
  */
-function saidOf(value: unknown, end: number): Said | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+export function parseVerdict(text: string): Verdict {
+  if (text.length > MAX_VERDICT_CHARS) return { kind: 'unreadable' }
+  const keys = [...text.matchAll(OK_KEY)]
+  if (keys.length !== 1) return { kind: 'unreadable' }
+  const from = text.lastIndexOf('{', keys[0]?.index ?? -1)
+  if (from < 0) return { kind: 'unreadable' }
+  const end = closingOf(text, from)
+  if (end < 0) return { kind: 'unreadable' }
+  let value: unknown
+  try {
+    value = JSON.parse(text.slice(from, end + 1))
+  } catch {
+    return { kind: 'unreadable' }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { kind: 'unreadable' }
   const raw = (value as { ok?: unknown }).ok
   const ok = raw === 'true' ? true : raw === 'false' ? false : raw
-  if (typeof ok !== 'boolean') return undefined
+  if (ok === true) return { kind: 'ok' }
+  if (ok !== false) return { kind: 'unreadable' }
   const listed = (value as { issues?: unknown }).issues
-  const issues = !ok && Array.isArray(listed)
+  const issues = Array.isArray(listed)
     ? listed
       .filter((issue): issue is string => typeof issue === 'string' && issue.trim() !== '')
       // One line each: a remark never spans lines, so it cannot close the block
       // it is quoted in and speak outside it.
       .map(issue => issue.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, 400))
       .filter(issue => issue !== '')
+      .slice(0, 5)
     : []
-  return { end, ok, issues }
-}
-
-/**
- * @param text - any text. @returns every object of it that carries a verdict, and whether a `{`
- * opened after the last of them never closes (a verdict cut off).
- */
-function verdictsIn(text: string): { readonly said: readonly Said[]; readonly cutAfter: boolean } {
-  const said: Said[] = []
-  const unclosed: number[] = []
-  for (let at = text.indexOf('{'); at >= 0; at = text.indexOf('{', at + 1)) {
-    const end = closingOf(text, at)
-    if (end < 0) { unclosed.push(at); continue }
-    let value: unknown
-    try {
-      value = JSON.parse(text.slice(at, end + 1))
-    } catch {
-      continue
-    }
-    const one = saidOf(value, end)
-    if (one !== undefined) said.push(one)
-  }
-  const last = said.reduce((max, one) => Math.max(max, one.end), -1)
-  return { said, cutAfter: unclosed.some(at => at > last) }
-}
-
-/**
- * Read a verifier's answer: the JSON object it was asked for, wherever it stands in the
- * text (a sentence, a code fence, a stray brace or quote around it: the eleventh's
- * recette). Fails closed (C on #214):
- * - a `{` opened after the last verdict and never closed: a verdict cut off, unreadable;
- * - one `ok: false` anywhere: its remarks are the verdict (an `ok: true` quoted as an
- *   example never hides them); `ok: false` with no remark is unreadable;
- * - `ok: true` alone, as many times as it is said: ok.
- * Structure only, no judgement: anything else is « unreadable », and the draft goes out
- * unverified, said as such.
- * @param text - the verifier's text.
- * @returns the verdict.
- */
-export function parseVerdict(text: string): Verdict {
-  const { said, cutAfter } = verdictsIn(text)
-  if (said.length === 0 || cutAfter) return { kind: 'unreadable' }
-  const refused = said.filter(one => !one.ok)
-  if (refused.length === 0) return { kind: 'ok' }
-  const issues = [...new Set(refused.flatMap(one => one.issues))].slice(0, 5)
   return issues.length === 0 ? { kind: 'unreadable' } : { kind: 'issues', issues }
 }
+
+/** What the verifier is told when its first answer could not be read: once. */
+export const VERDICT_RETRY = 'Ta réponse précédente n’a pas pu être lue. Réponds seulement par l’objet JSON demandé, un seul, sans aucun texte autour.'
 
 /**
  * What an unreadable verdict looked like, for the operator: its shape, never its words.
@@ -694,9 +675,8 @@ export function parseVerdict(text: string): Verdict {
  * @returns one line.
  */
 export function verdictShape(text: string): string {
-  const { said, cutAfter } = verdictsIn(text)
-  const opened = (text.match(/\{/g) ?? []).length
-  return `${text.length} chars, ${opened} brace(s) opened, ${said.length} verdict object(s)${cutAfter ? ', one cut off after the last' : ''}`
+  const keys = text.length > MAX_VERDICT_CHARS ? -1 : [...text.matchAll(OK_KEY)].length
+  return keys < 0 ? `${text.length} chars, over the ${MAX_VERDICT_CHARS} read` : `${text.length} chars, the key "ok" ${keys} time(s)`
 }
 
 /** One worker's part of a « en parallèle puis synthèse » turn. */

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   MemoryStore,
   WorkbenchService,
+  MAX_VERDICT_CHARS,
   parseVerdict,
   verdictShape,
   spentThisMonth,
 } from '../src/core/index.ts'
-import type { Message, PriceGrid } from '../src/core/index.ts'
+import type { Message, PriceGrid, Verdict } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
 import { TurnScheduler } from '../src/turns.ts'
@@ -26,23 +27,29 @@ const noMissions: MissionRunner = {
 class ScriptedEngine implements TurnEngine {
   readonly seen: TurnInput[] = []
   verdict = '{"ok": true}'
+  /** The verifier's answer when asked once more (its first could not be read); the same by default. */
+  verdictAgain: string | undefined
   revision = 'réponse corrigée'
   /** Called before answering: to stop the turn. */
   before?: (input: TurnInput) => void
   async run(input: TurnInput): Promise<TurnOutput> {
     this.seen.push(input)
     this.before?.(input)
-    const role = input.turnId.endsWith('-v')
-      ? 'verifier'
-      : input.turnId.endsWith('-r')
-        ? 'revision'
-        : 'author'
+    const role = input.turnId.endsWith('-v2')
+      ? 'again'
+      : input.turnId.endsWith('-v')
+        ? 'verifier'
+        : input.turnId.endsWith('-r')
+          ? 'revision'
+          : 'author'
     const text =
-      role === 'verifier'
-        ? this.verdict
-        : role === 'revision'
-          ? this.revision
-          : 'premier brouillon'
+      role === 'again'
+        ? this.verdictAgain ?? this.verdict
+        : role === 'verifier'
+          ? this.verdict
+          : role === 'revision'
+            ? this.revision
+            : 'premier brouillon'
     return { text, tokens: { input: 1_000_000, output: 0 } }
   }
 }
@@ -274,6 +281,32 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
     expect(plain.asked?.turns?.[0]?.steps).toBeUndefined()
   })
 
+  it('asks the verifier once more when its verdict cannot be read; a readable second verdict counts, both calls paid (C on #214)', async () => {
+    const b = bench()
+    const { author, verifier, channel } = await team(b)
+    await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'author-verifier', author, verifier })
+    b.engine.verdict = 'Je dirais {"ok": true} mais {"ok": false'
+    b.engine.verdictAgain = '{"ok": true}'
+    const asked = await ask(b, channel, '@auteur fais le point')
+    const steps = asked.asked?.turns?.[0]?.steps ?? []
+    expect(steps.map(step => [step.role, step.verdict ?? null])).toEqual([['author', null], ['verifier', 'unreadable'], ['verifier', 'ok']])
+    expect(steps[1]?.notes).toEqual(['verdict illisible, redemandé une fois'])
+    expect(steps[1]?.eur).toBeGreaterThan(0)
+    expect(steps[2]?.eur).toBeGreaterThan(0)
+    const retry = b.engine.seen.find(input => input.turnId.endsWith('-v2'))?.prompt ?? ''
+    expect(retry).toContain('Réponds seulement par l’objet JSON demandé')
+    expect(asked.replies.map(m => [m.text, m.notice ?? null])).toEqual([['premier brouillon', null]])
+    // Twice unreadable: « non vérifiée », once more only (a bench of its own: each call here costs a month).
+    const c = bench()
+    const other = await team(c)
+    await c.call('POST', `/channels/${other.channel}/coordination`, 'owner', { mode: 'author-verifier', author: other.author, verifier: other.verifier })
+    c.engine.verdict = 'Je dirais {"ok": true} mais {"ok": false'
+    c.engine.verdictAgain = 'toujours pas'
+    const twice = await ask(c, other.channel, '@auteur encore')
+    expect((twice.asked?.turns?.[0]?.steps ?? []).filter(step => step.role === 'verifier').map(step => step.verdict)).toEqual(['unreadable', 'unreadable'])
+    expect(twice.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
+  })
+
   it('ends when the verifier leaves the channel', async () => {
     const b = bench()
     const { author, verifier, channel } = await team(b)
@@ -410,39 +443,63 @@ describe('reading a verdict: structure only', () => {
     expect(parseVerdict('{ cassé')).toEqual({ kind: 'unreadable' })
   })
 
-  it('finds the verdict among other braces, a sentence or a fence around it (recette of the eleventh)', () => {
-    expect(parseVerdict('Je vérifie {le brouillon}. Verdict : {"ok": true}')).toEqual({ kind: 'ok' })
-    expect(parseVerdict('Voici : {"ok": false, "issues": ["ajoute {la date}"]} Fin.'))
-      .toEqual({ kind: 'issues', issues: ['ajoute {la date}'] })
-    expect(parseVerdict('{"draft": 1} puis {"ok": false, "issues": ["a"]}')).toEqual({ kind: 'issues', issues: ['a'] })
-    // A stray brace or quote before the verdict never hides it (C on #214).
-    expect(parseVerdict('Je note la clé { ouverte. {"ok": true}')).toEqual({ kind: 'ok' })
-    expect(parseVerdict('Il a dit "bonjour. {"ok": true}')).toEqual({ kind: 'ok' })
-    expect(parseVerdict('```json\n{"ok": true}\n```')).toEqual({ kind: 'ok' })
+  // Every input of C's verdict2.ts and verdict3.ts (review of #214): one verdict, or nothing.
+  const cases: [string, string, Verdict][] = [
+    ['ok plain', '{"ok": true}', { kind: 'ok' }],
+    ['ok then nested neg', '{"ok": true, "x": {"ok": false, "issues": ["faux"]}}', { kind: 'unreadable' }],
+    ['neg cut before complete ok', '{"ok": false, "issues": ["Montant faux"\n\nExemple: {"ok": true}', { kind: 'unreadable' }],
+    ['neg cut (no close), then ok later', '{"ok": false, "issues": ["Montant faux"  puis {"ok": true}', { kind: 'unreadable' }],
+    ['neg cut at end', '{"ok": true}\n{"ok": false, "issues": ["x"', { kind: 'unreadable' }],
+    ['string quote orphan before ok', '"{"ok": true}', { kind: 'ok' }],
+    ['orphan quote then neg', 'dit "{"ok": false, "issues": ["bug"]}', { kind: 'issues', issues: ['bug'] }],
+    ['neg with brace in string cut', '{"ok": false, "issues": ["voir } ici"', { kind: 'unreadable' }],
+    ['neg closed brace in string then ok', '{"ok": false, "issues": ["voir } ici"]}\n{"ok": true}', { kind: 'unreadable' }],
+    ['ok as string', '{"ok": "true"}', { kind: 'ok' }],
+    ['ok True capital', '{"ok": "True"}', { kind: 'unreadable' }],
+    ['neg issues object', '{"ok": false, "issues": [{"a":"b"}]}', { kind: 'unreadable' }],
+    ['neg issues newline', '{"ok": false, "issues": ["a\\nb"]}', { kind: 'issues', issues: ['a b'] }],
+    ['stray { before neg', '{ voici {"ok": false, "issues": ["x"]}', { kind: 'issues', issues: ['x'] }],
+    ['stray } after ok', '{"ok": true}}}', { kind: 'ok' }],
+    ['stray { after ok', '{"ok": true}{', { kind: 'ok' }],
+    ['ok in code fence', '```json\n{"ok": true}\n```', { kind: 'ok' }],
+    ['ok with issues cut', '{"ok": true, "issues": ["a"', { kind: 'unreadable' }],
+    ['ok keys inside an array', '[{"ok": true}, {"ok": false}]', { kind: 'unreadable' }],
+    ['neg with ok in an issue', '{"ok": false, "issues": ["ok: true"]}', { kind: 'issues', issues: ['ok: true'] }],
+    ['neg escaped quote in issue', '{"ok": false, "issues": ["il dit \\"ok\\"", "x"]}', { kind: 'issues', issues: ['il dit "ok"', 'x'] }],
+    ['ok with unclosed escape cut', '{"ok": true, "x": "abc\\', { kind: 'unreadable' }],
+    ['neg then ok then neg cut', '{"ok": false, "issues": ["a"]} {"ok": true} {"ok": false, "issues": ["b"', { kind: 'unreadable' }],
+    ['neg unescaped quote + ok', '{"ok": false, "issues": ["la date "2026" est fausse"]}\n{"ok": true}', { kind: 'unreadable' }],
+    ['neg raw newline in issue + ok', '{"ok": false, "issues": ["ligne\ndeux"]}\n{"ok": true}', { kind: 'unreadable' }],
+    ['neg single quotes + ok', "{'ok': false, 'issues': ['x']}\n{\"ok\": true}", { kind: 'unreadable' }],
+    ['neg trailing comma + ok', '{"ok": false, "issues": ["x",]}\n{"ok": true}', { kind: 'unreadable' }],
+    ['neg unescaped quote alone', '{"ok": false, "issues": ["la date "2026" est fausse"]}', { kind: 'unreadable' }],
+    ['cut neg then ok example', '{"ok": false, "issues": ["Montant faux"\n\nExemple: {"ok": true}', { kind: 'unreadable' }],
+    ['OK upper case', '{"OK": true}', { kind: 'unreadable' }],
+    ['neg without remark', '{"ok": false}', { kind: 'unreadable' }],
+    ['stray brace before ok', 'Je note la clé { ouverte. {"ok": true}', { kind: 'ok' }],
+    ['prose with braces then ok', 'Je vérifie {le brouillon}. Verdict : {"ok": true}', { kind: 'ok' }],
+  ]
+
+  it.each(cases)('%s', (_name, text, expected) => {
+    expect(parseVerdict(text)).toEqual(expected)
   })
 
-  it('fails closed: a refusal is never hidden by a quoted ok, a cut verdict is unreadable (C on #214)', () => {
-    // A refusal followed by an ok quoted as an example: the refusal stands.
-    expect(parseVerdict('{"ok": false, "issues": ["a"]} … contient {"ok": true} à titre d\'exemple.')).toEqual({ kind: 'issues', issues: ['a'] })
-    // An ok given as an example, then the real verdict cut off: unreadable, never ok.
-    expect(parseVerdict('Exemple {"ok": true} ; réponse : {"ok": false, "issues": ["ajoute')).toEqual({ kind: 'unreadable' })
-    expect(parseVerdict('{"ok": true} puis {')).toEqual({ kind: 'unreadable' })
-    // A refusal without remarks: nothing to correct, unreadable.
-    expect(parseVerdict('{"ok":false}')).toEqual({ kind: 'unreadable' })
-    expect(parseVerdict('{"ok": false, "issues": []} {"ok": true}')).toEqual({ kind: 'unreadable' })
-    // Decided: the key is « ok », its value a boolean or "true"/"false"; « OK », "True" are no verdict.
-    expect(parseVerdict('{"ok": "true"}')).toEqual({ kind: 'ok' })
-    expect(parseVerdict('{"OK": true}')).toEqual({ kind: 'unreadable' })
-    expect(parseVerdict('{"ok": "True"}')).toEqual({ kind: 'unreadable' })
-    expect(parseVerdict('{"verdict": "bien"}')).toEqual({ kind: 'unreadable' })
-    expect(parseVerdict('{"ok": "peut-être"}')).toEqual({ kind: 'unreadable' })
-    // Two refusals: their remarks together, five at most.
-    expect(parseVerdict('{"ok": false, "issues": ["a"]} {"ok": false, "issues": ["b", "a"]}')).toEqual({ kind: 'issues', issues: ['a', 'b'] })
+  it('reads in one pass, bounded: 140 KB of braces is unreadable at once, a full 8 KB answer in milliseconds', () => {
+    const huge = '{"a": '.repeat(Math.ceil(140_000 / 6))
+    let at = Date.now()
+    expect(parseVerdict(huge)).toEqual({ kind: 'unreadable' })
+    expect(Date.now() - at).toBeLessThan(50)
+    const bounded = `${'{ '.repeat(3_900)}{"ok": true}`
+    expect(bounded.length).toBeLessThanOrEqual(MAX_VERDICT_CHARS)
+    at = Date.now()
+    expect(parseVerdict(bounded)).toEqual({ kind: 'ok' })
+    expect(parseVerdict('{ "ok" '.repeat(1_000))).toEqual({ kind: 'unreadable' })
+    expect(Date.now() - at).toBeLessThan(200)
   })
 
   it('says an unreadable verdict by its shape, never its words', () => {
-    const shape = verdictShape('secret {"ok": "peut-être"} {cassé')
-    expect(shape).toBe('33 chars, 2 brace(s) opened, 0 verdict object(s), one cut off after the last')
+    const shape = verdictShape('secret {"ok": "peut-être"} {"ok": true}')
+    expect(shape).toBe('39 chars, the key "ok" 2 time(s)')
     expect(shape).not.toContain('secret')
   })
 })

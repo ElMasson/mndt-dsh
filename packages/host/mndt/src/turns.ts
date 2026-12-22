@@ -48,6 +48,7 @@ import {
   helpReadingPrompt,
   parseHelpReading,
   parseVerdict,
+  VERDICT_RETRY,
   verdictShape,
   reasonKind,
   dateLine,
@@ -1323,19 +1324,35 @@ export class TurnScheduler {
           if ('skipped' in checked) {
             steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [checked.skipped] })
           } else {
-            const verdict = parseVerdict(checked.output.text)
-            if (verdict.kind === 'unreadable') {
-              notice = 'unverified-unreadable'
-              // Its shape alone: the operator can tell a cut answer from a prose one, never reading it.
-              const shape = verdictShape(checked.output.text)
-              this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable (${shape}): the draft published unverified`)
+            let verdict = parseVerdict(checked.output.text)
+            const said = (answer: typeof checked, read: typeof verdict, notes?: readonly string[]) => {
+              (steps ??= []).push({
+                role: 'verifier', agentId: verifier.id, ...playedFields(answer), verdict: read.kind,
+                ...(read.kind === 'issues' ? { notes: read.issues } : notes === undefined ? {} : { notes }),
+                ...(answer.output.tokens === undefined ? {} : { tokens: answer.output.tokens }),
+                ...(answer.eur === undefined ? {} : { eur: answer.eur }),
+              })
             }
-            steps.push({
-              role: 'verifier', agentId: verifier.id, ...playedFields(checked), verdict: verdict.kind,
-              ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),
-              ...(checked.output.tokens === undefined ? {} : { tokens: checked.output.tokens }),
-              ...(checked.eur === undefined ? {} : { eur: checked.eur }),
-            })
+            if (verdict.kind === 'unreadable') {
+              // Its shape alone: the operator can tell a cut answer from a prose one, never reading it.
+              this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable (${verdictShape(checked.output.text)}): asked once more`)
+              said(checked, verdict, ['verdict illisible, redemandé une fois'])
+              // Once more, the object alone (C on #214); its cost is the turn's, as its own step.
+              const again = await call(verifier, 'v2', `${checking}\n\n${VERDICT_RETRY}`, 'none').catch((error: unknown) => {
+                if (!(error instanceof Refusal) && !(error instanceof RouteUnreachable)) throw error
+                return undefined
+              })
+              if (again !== undefined) {
+                verdict = parseVerdict(again.output.text)
+                said(again, verdict)
+              }
+              if (verdict.kind === 'unreadable') {
+                notice = 'unverified-unreadable'
+                this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable twice${again === undefined ? '' : ` (${verdictShape(again.output.text)})`}: the draft published unverified`)
+              }
+            } else {
+              said(checked, verdict)
+            }
             // The author's own ceiling, again, before it pays for a correction.
             const authorRefusal = verdict.kind === 'issues'
               ? ceilingRefusal(agent, prices,
