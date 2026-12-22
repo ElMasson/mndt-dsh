@@ -3,7 +3,7 @@
  * B5 over the wire (C, 09/12): a real HTTP server on 127.0.0.1, and the faces the page receives from
  * the real plugin (index.ts), never a face built by the test.
  */
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatRefusal } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
@@ -60,7 +60,8 @@ const core = (
     }
   }
   if (seen.method === 'GET' && seen.path === '/mndt-api/channels')
-    return { status: 200, body: { channels: [lane, direct] } }
+    // The core's final shape (integ, api.ts writesOn): a direct is served with every gesture false.
+    return { status: 200, body: { channels: [lane, { ...direct, can: { context: false, coordination: false } }] } }
   if (seen.method === 'GET' && seen.path === '/mndt-api/agents')
     return { status: 200, body: { agents: [] } }
   if (seen.method === 'GET' && seen.path === '/mndt-api/approvals?state=all')
@@ -69,6 +70,8 @@ const core = (
     seen.method === 'GET' &&
     seen.path.startsWith('/mndt-api/channels/lane_1/messages')
   )
+    return { status: 200, body: { messages: [], cursor: at } }
+  if (seen.method === 'GET' && seen.path.startsWith('/mndt-api/channels/chn_d/messages'))
     return { status: 200, body: { messages: [], cursor: at } }
   if (!directsServed) return undefined
   if (seen.method === 'GET' && seen.path === '/mndt-api/directs/limits')
@@ -135,6 +138,18 @@ describe('the page with the faces index.ts gives it', { timeout: 20_000 }, () =>
       within(await within(rail).findByTestId('rail-directs', {}, { timeout: 5000 })).getByRole('button')
         .textContent,
     ).toContain('Sophie')
+  })
+
+  it('a direct served with `can` false (the core\'s shape): no context, no coordination, no gesture to write them', async () => {
+    const { api, chat } = pluginFaces()
+    render(<CollabPage api={api} chat={chat} tc={chatFrench} team={{ names }} />)
+    const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+    const directs = await within(rail).findByTestId('rail-directs', {}, { timeout: 5000 })
+    fireEvent.click(within(directs).getByRole('button'))
+    expect(await screen.findByTestId('chat-empty', {}, { timeout: 5000 })).toBeTruthy()
+    expect(screen.queryByRole('complementary', { name: 'Contexte du canal' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Modifier/u })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'L\'écrire' })).toBeNull()
   })
 
   it('a 404 on GET /directs/limits: no section, and the direct served anyway appears nowhere', async () => {
