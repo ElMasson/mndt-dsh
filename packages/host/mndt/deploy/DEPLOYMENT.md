@@ -822,3 +822,12 @@ Si Secret Manager ne répond pas, les connexions restent enregistrées mais inut
   - Après la révocation, Secret Manager répond `unauthorized`. Le workbench oublie alors les clés déjà lues dans les 5 minutes, à sa lecture suivante.
 - Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser par `create-tenant.sh`, avant toute écriture, quelle que soit sa forme (`NOM=`, `NOM:`, `NOM` seul). Au démarrage, le workbench la refuse aussi, mais seulement sous la forme `NOM=` : l'adresse de Secret Manager est figée, https://api.scaleway.com.
 - `model.env` ne doit poser ni `NODE_TLS_REJECT_UNAUTHORIZED` (sauf `1`), ni `NODE_EXTRA_CA_CERTS`, ni de `NODE_OPTIONS` autre que celui de l'image. `create-tenant.sh` les refuse ; s'ils sont ajoutés après coup, le workbench refuse d'ouvrir le coffre et le journal nomme la variable (`vault reader refused: …`).
+
+## Administration → Connecteurs (treizieme, lot 1) : ferme par defaut
+
+Les routes `/admin/connectors` repondent 404 tant que l'environnement du workbench ne porte pas les deux variables suivantes :
+
+- `MNDT_CONNECTORS_ADMIN=1` ;
+- `MNDT_CONNECTORS_DENY=<adresses ou plages, separees par des virgules>` : les adresses de l'instance elle-meme, la meme valeur que l'`EGRESS_DENY` du conteneur de sortie. Vide ou mal ecrite, les routes restent fermees et le journal web le dit.
+
+A ne pas activer avant le lot 2 : un connecteur ajoute est range, sonde et regle, mais aucun agent ne peut encore s'en servir. `create-tenant.sh` ne pose pas ces variables. L'image precedente lit et conserve un `state.json` qui porte des connecteurs.

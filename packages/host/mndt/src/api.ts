@@ -52,6 +52,8 @@ import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } f
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
 import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, TooManyConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
+import { connectorsRoute, isConnectorsPath } from './connectors-admin/index.ts'
+import type { ConnectorsAdmin } from './connectors-admin/index.ts'
 
 /** One request as the handler sees it. */
 export interface MndtApiRequest {
@@ -175,6 +177,8 @@ export interface MndtApiOptions {
    * key read from Secret Manager. Absent: /me/connections and /connections answer 404.
    */
   readonly connections?: PersonalConnections
+  /** Administration → Connecteurs, when the deployment opens it. Absent: /admin/connectors answers 404. */
+  readonly connectorsAdmin?: ConnectorsAdmin
   /** Agent turns of mentions; without it, a mention queues a turn nobody runs. */
   readonly turns?: TurnScheduler
   /** Runs a task by hand (POST /schedules/:id/run). */
@@ -2803,6 +2807,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         })
       }
 
+      if (options.connectorsAdmin !== undefined && isConnectorsPath(path)) {
+        const denied = await authorise(identity, 'rights.write')
+        if (denied?.status === 403) return respond(403, { ...(denied.body as Record<string, unknown>), code: 'not-allowed' })
+        if (denied !== undefined) return denied
+        const answer = await connectorsRoute(options.connectorsAdmin, { ...request, path }, identity)
+        if (answer !== undefined) return answer
+      }
+
       if (request.method === 'GET' && path === '/models') {
         // The models an agent may be given, for the agent form: the priced routes only.
         return respond(200, { models: options.models === undefined ? [] : await options.models() })
@@ -3097,7 +3109,7 @@ export function startMndtApi(options: MndtListenOptions): Server {
   return createServer((request: IncomingMessage, response: ServerResponse) => {
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://localhost')
-      const body = request.method === 'POST' ? await readBody(request) : undefined
+      const body = request.method === 'POST' || request.method === 'PATCH' ? await readBody(request) : undefined
       const result = await handle({
         method: request.method ?? 'GET',
         path: url.pathname,

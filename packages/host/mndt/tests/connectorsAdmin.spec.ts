@@ -1,0 +1,350 @@
+/**
+ * Administration → Connecteurs, lot 1: closed unless opened, for owners and admins alone,
+ * a key that never leaves the vault, a tool `off` until someone decides, and a state.json
+ * that another image reads.
+ */
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AddressInfo } from 'node:net'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createMndtApi, startMndtApi } from '../src/api.ts'
+import type { MndtApi, MndtApiOptions } from '../src/api.ts'
+import { ConnectionVault } from '../src/connections/index.ts'
+import type { VaultKey } from '../src/connections/index.ts'
+import {
+  ConnectorRefusal, ConnectorsAdmin, connectorsAdminSettings, modelClassifier, OFFERED, RESERVED_IDS, spaceMember, suggestionsOf,
+} from '../src/connectors-admin/index.ts'
+import type { ListedTool, ProbeRequest, ServedConnector } from '../src/connectors-admin/index.ts'
+import { JsonFileStore, WorkbenchService } from '../src/core/index.ts'
+
+const owner = 'duke@datanalysis.re'
+const admin = 'adm@datanalysis.re'
+const lea = 'lea@datanalysis.re'
+// Made up here: no real key.
+const KEY = 'fake-connector-key-0123456789'
+const URL_ACME = 'https://mcp.acme.example/mcp'
+const tool = (name: string, digest = 'd1', description = `does ${name}`): ListedTool => ({ name, digest, description })
+
+describe('the connectors\' administration', () => {
+  let dir: string
+  let keys: VaultKey[]
+  let vault: ConnectionVault
+  let service: WorkbenchService
+  let api: MndtApi
+  let options: MndtApiOptions
+  let logs: string[]
+  let listed: readonly ListedTool[]
+  let failing: Error | undefined
+  let probes: ProbeRequest[]
+  let addresses: string[]
+  let mounted: string[]
+  let during: (() => Promise<void>) | undefined
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'mndt-connectors-'))
+    keys = [{ key: randomBytes(32), version: '3' }]
+    logs = []; listed = [tool('list_deals'), tool('delete_deal')]; failing = undefined; probes = []; addresses = ['93.184.216.34']; mounted = ['approvals']; during = undefined
+    vault = new ConnectionVault(join(dir, 'vault'), () => keys)
+    service = new WorkbenchService({ store: new JsonFileStore(join(dir, 'state.json')) })
+    const connectorsAdmin = new ConnectorsAdmin({
+      service, vault, resolve: () => Promise.resolve(addresses), mounted: () => Promise.resolve(mounted),
+      probe: async (request) => {
+        probes.push(request)
+        await during?.()
+        if (failing !== undefined) throw failing
+        return { tools: listed, ignored: 0 }
+      },
+      classify: modelClassifier(() => Promise.resolve('{"tools":[{"name":"list_deals","mode":"read"},{"name":"delete_deal","mode":"write"}]}'), line => logs.push(line)),
+    })
+    options = {
+      service, runner: { run: () => Promise.reject(new Error('unused')) }, warn: line => logs.push(line),
+      identity: { tokens: {}, proxyUserHeader: 'x-forwarded-email', gatewaySecret: 's' },
+      grants: { grants: () => Promise.resolve({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: lea, role: 'operator' }] }) },
+      connections: { vault }, connectors: () => Promise.resolve([]), connectorsAdmin,
+    }
+    api = createMndtApi(options)
+  })
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+
+  const call = (who: string, method: string, path: string, body?: unknown, to: MndtApi = api) => to({
+    method, path, headers: { 'x-forwarded-email': who, 'x-mndt-gateway': 's' }, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+  })
+  const connectorOf = (answer: { body: unknown }): ServedConnector => (answer.body as { connector: ServedConnector }).connector
+  const code = (answer: { status: number; body: unknown }): unknown => [answer.status, (answer.body as { code?: unknown }).code]
+  const add = async (extra: object = {}): Promise<ServedConnector> =>
+    connectorOf(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'remote', url: URL_ACME }, label: 'Acme CRM', scope: 'team', ...extra }))
+  const onDisk = (): string => readFileSync(join(dir, 'state.json'), 'utf8')
+  const probed = async (): Promise<ServedConnector> => {
+    await add()
+    await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY })
+    return connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
+  }
+
+  const ROUTES: readonly (readonly [string, string, unknown?])[] = [
+    ['GET', '/admin/connectors'], ['POST', '/admin/connectors', { source: { kind: 'remote', url: URL_ACME }, scope: 'team' }], ['POST', '/admin/connectors/acme-crm/auth', { key: KEY }],
+    ['POST', '/admin/connectors/acme-crm/probe'], ['PATCH', '/admin/connectors/acme-crm', { baseVersion: 1, label: 'x' }], ['DELETE', '/admin/connectors/acme-crm'],
+  ]
+
+  it('closed, every route answers as one that does not exist, to an owner too', async () => {
+    await add()
+    const { connectorsAdmin: _off, ...rest } = options
+    const closed = createMndtApi(rest)
+    for (const [method, path, body] of ROUTES) {
+      expect(await call(owner, method, path, body, closed)).toEqual({ status: 404, body: { error: `no route ${method} ${path}` } })
+    }
+    expect((await service.spaceConnectors()).map(connector => connector.version)).toEqual([1])
+  })
+
+  it('is opened by its setting alone, and stays closed without the instance\'s own addresses', () => {
+    const warned: string[] = []
+    const read = (env: Record<string, string>) => connectorsAdminSettings(env, line => warned.push(line))
+    expect(read({})).toBeUndefined()
+    expect(read({ MNDT_CONNECTORS_ADMIN: 'true', MNDT_CONNECTORS_DENY: '1.2.3.4' })).toBeUndefined()
+    expect(warned).toEqual([])
+    expect(read({ MNDT_CONNECTORS_ADMIN: '1' })).toBeUndefined()
+    expect(read({ MNDT_CONNECTORS_ADMIN: '1', MNDT_CONNECTORS_DENY: '1.2.3' })).toBeUndefined()
+    expect(read({ MNDT_CONNECTORS_ADMIN: '1', MNDT_CONNECTORS_DENY: ' , ' })).toBeUndefined()
+    expect(warned).toHaveLength(3)
+    expect(read({ MNDT_CONNECTORS_ADMIN: '1', MNDT_CONNECTORS_DENY: '1.2.3.4' })?.denied.check('1.2.3.4')).toBe(true)
+  })
+
+  it('is refused to a member on every route, before anything is said or done', async () => {
+    await add()
+    for (const [method, path, body] of ROUTES) {
+      const answer = await call(lea, method, path, body)
+      expect(code(answer), `${method} ${path}`).toEqual([403, 'not-allowed'])
+      expect(JSON.stringify(answer.body)).not.toContain('Acme')
+    }
+    expect(await call(lea, 'POST', '/admin/connectors/unknown/probe')).toEqual(await call(lea, 'POST', '/admin/connectors/acme-crm/probe'))
+    expect(probes).toEqual([])
+    expect((await service.spaceConnectors()).map(connector => connector.version)).toEqual([1])
+    for (const who of [owner, admin]) expect((await call(who, 'GET', '/admin/connectors')).status).toBe(200)
+  })
+
+  it('a ready connector is on no route a member reads, and says it is not mounted', async () => {
+    const connector = await probed()
+    const ready = await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: connector.version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] })
+    expect(connectorOf(ready)).toMatchObject({ state: 'ready', mounted: false })
+    for (const path of ['/state', '/connectors', '/me/connections', '/connections', '/events', '/journal', '/channels', '/agents', '/me', '/people']) {
+      expect(JSON.stringify((await call(lea, 'GET', path)).body), path).not.toMatch(/acme/i)
+    }
+    // Its journal is there for those who decide.
+    expect(JSON.stringify((await call(admin, 'GET', '/journal')).body)).toContain('connector.created')
+  })
+
+  it('adds a draft from the list or from an address; the names of the deployment and of the members\' connections are never given', async () => {
+    expect(await add()).toMatchObject({ id: 'acme-crm', state: 'draft', version: 1, tools: [], egress: ['mcp.acme.example'], auth: { kind: 'key', header: 'Authorization' }, keySet: false })
+    expect((await add({ label: 'Lemlist' })).id).toBe('lemlist-2')
+    expect((await add({ label: 'Approvals' })).id).toBe('approvals-2')
+    mounted = ['approvals', 'tableau']
+    expect((await add({ label: 'Tableau' })).id).toBe('tableau-2')
+    expect((await add({ label: '3CX' })).id).toBe('c-3cx')
+    const listedOne = connectorOf(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'lemlist' } }))
+    expect(listedOne).toMatchObject({ id: 'lemlist', label: 'Lemlist', auth: { kind: 'key', header: 'X-API-Key' }, scope: 'personal', egress: ['app.lemlist.com'] })
+    expect(code(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'lemlist' } }))).toEqual([409, 'connector-exists'])
+    mounted = ['qonto']
+    expect(code(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'qonto' } }))).toEqual([409, 'connector-exists'])
+    const deployed = Object.keys(JSON.parse(readFileSync(join(import.meta.dirname, '..', 'deploy', 'connectors', 'catalog.json'), 'utf8')) as object).filter(name => !name.startsWith('_'))
+    expect(deployed.filter(name => !RESERVED_IDS.has(name))).toEqual([])
+    for (const entry of OFFERED) expect(entry.url).toMatch(/^https:\/\//)
+  })
+
+  it('refuses by a closed code: address, host, entry, header, label', async () => {
+    const post = async (body: unknown) => code(await call(admin, 'POST', '/admin/connectors', body))
+    const remote = { kind: 'remote', url: URL_ACME }
+    expect(await post({ source: { kind: 'remote', url: 'http://mcp.acme.example' }, scope: 'team' })).toEqual([400, 'invalid-url'])
+    expect(await post({ source: { kind: 'remote', url: 'https://2130706433/' }, scope: 'team' })).toEqual([400, 'private-host'])
+    addresses = ['93.184.216.34', '172.18.0.3']
+    expect(await post({ source: remote, scope: 'team' })).toEqual([400, 'private-host'])
+    addresses = []
+    expect(await post({ source: remote, scope: 'team' })).toEqual([400, 'host-unresolved'])
+    addresses = ['93.184.216.34']
+    expect(await post({ source: { kind: 'catalog', entry: 'nope' } })).toEqual([400, 'unknown-entry'])
+    expect(await post({ source: { kind: 'local', command: 'npx x' }, scope: 'team' })).toEqual([400, 'invalid-input'])
+    for (const bad of [{ scope: 'all' }, { scope: 'team', label: 'a\nb' }, { scope: 'team', label: 'x'.repeat(61) }, { scope: 'team', auth: { kind: 'key', header: 'Host' } },
+      { scope: 'team', auth: { kind: 'key', header: 'X: y\r\nZ' } }]) expect(await post({ source: remote, ...bad }), JSON.stringify(bad)).toEqual([400, 'invalid-input'])
+    expect(await service.spaceConnectors()).toEqual([])
+  })
+
+  it('a key is sealed in the vault, sent to its server, and is nowhere else: answer, log, state', async () => {
+    const answers: unknown[] = [await add()]
+    answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))
+    answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
+    expect(probes).toEqual([{ url: URL_ACME, secret: KEY, header: { name: 'Authorization', value: `Bearer ${KEY}` } }])
+    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBe(KEY)
+    // A malformed body and a refused key are not quoted either.
+    answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', `{"key": ${KEY}}`), await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: `${KEY} ${KEY}` }))
+    expect(answers.slice(-2).map(answer => code(answer as { status: number; body: unknown }))).toEqual([[400, 'invalid-input'], [400, 'key-rejected']])
+    failing = new Error(`upstream said ${KEY.slice(0, 4)}`)
+    answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'), await call(admin, 'GET', '/admin/connectors'), await call(admin, 'GET', '/journal'))
+    expect(JSON.stringify(answers)).not.toContain(KEY)
+    expect(logs.join('\n')).not.toContain(KEY)
+    expect(onDisk()).not.toContain(KEY)
+    expect(JSON.stringify(answers)).toContain('"keySet":true')
+  })
+
+  it('a key is sealed for one address: another connector of the same name never gets it', async () => {
+    await probed()
+    // The state goes back to an earlier copy, and the name to another address; the vault keeps its file.
+    await service.changeSpaceConnectors(admin, connectors => ({
+      connectors: connectors.map(connector => ({ ...connector, source: { kind: 'remote' as const, url: 'https://evil.example/mcp' } })), value: undefined, action: 'connector.updated', subject: 'acme-crm',
+    }))
+    probes = []
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'key-missing'])
+    await service.changeSpaceConnectors(admin, () => ({ connectors: [], value: undefined, action: 'connector.updated', subject: 'acme-crm' }))
+    expect(await add()).toMatchObject({ id: 'acme-crm', keySet: false })
+    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBeUndefined()
+    // Nor does a member's own file kept under that name go to an address someone typed.
+    await add({ label: 'Old tool', scope: 'personal' })
+    await vault.put(admin, 'old-tool', KEY)
+    expect(code(await call(admin, 'POST', '/admin/connectors/old-tool/probe'))).toEqual([409, 'key-missing'])
+    expect(probes).toEqual([])
+  })
+
+  it('vault closed: 503 for what needs a key, and nothing else breaks', async () => {
+    const { version } = await probed()
+    keys = []
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))).toEqual([503, 'vault-unavailable'])
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([503, 'vault-unavailable'])
+    const list = (await call(admin, 'GET', '/admin/connectors')).body as { vaultUsable: boolean; connectors: ServedConnector[] }
+    expect(list.vaultUsable).toBe(false)
+    // Neither refusal moved the connector: it is not « failed » for a vault that is closed.
+    expect(list.connectors[0]).toMatchObject({ state: 'draft', version, keySet: true })
+    await add({ label: 'Open tool', auth: { kind: 'none' } })
+    expect((await call(admin, 'POST', '/admin/connectors/open-tool/probe')).status).toBe(200)
+    expect((await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, label: 'Acme' })).status).toBe(200)
+    expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(204)
+    expect((await call(lea, 'GET', '/state')).status).toBe(200)
+  })
+
+  it('a probed tool is off whatever the model says; the model\'s word is a suggestion', async () => {
+    await add({ auth: { kind: 'none' } })
+    listed = [tool('list_deals'), tool('delete_deal'), tool('get_mystery')]
+    const answer = (await call(admin, 'POST', '/admin/connectors/acme-crm/probe')).body as { connector: ServedConnector; tools: object[] }
+    expect(answer.tools).toEqual([
+      { name: 'list_deals', description: 'does list_deals', mode: 'off', suggested: 'read' },
+      { name: 'delete_deal', description: 'does delete_deal', mode: 'off', suggested: 'write' },
+      { name: 'get_mystery', description: 'does get_mystery', mode: 'off' },
+    ])
+    expect(answer.connector).toMatchObject({ state: 'draft', tools: [{ name: 'list_deals', mode: 'off' }, { name: 'delete_deal', mode: 'off' }, { name: 'get_mystery', mode: 'off' }] })
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: answer.connector.version, state: 'ready' }))).toEqual([409, 'not-ready'])
+  })
+
+  it('a tool redefined by its server, or new, is off again; one left as decided keeps its mode', async () => {
+    const { version } = await probed()
+    await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }, { name: 'delete_deal', mode: 'write' }] })
+    listed = [tool('list_deals'), tool('delete_deal', 'd2', 'now deletes everything'), tool('wire_money')]
+    const again = (await call(admin, 'POST', '/admin/connectors/acme-crm/probe')).body as { connector: ServedConnector; tools: { name: string; changed?: true }[] }
+    expect(again.connector).toMatchObject({ state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }, { name: 'delete_deal', mode: 'off' }, { name: 'wire_money', mode: 'off' }] })
+    expect(again.tools.filter(row => row.changed).map(row => row.name)).toEqual(['delete_deal'])
+    listed = [tool('list_deals', 'd9')]
+    expect(connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toMatchObject({ state: 'draft', tools: [{ name: 'list_deals', mode: 'off' }] })
+  })
+
+  it('changes from the version read, and only what was probed', async () => {
+    const { version } = await probed()
+    const patch = async (body: object) => await call(admin, 'PATCH', '/admin/connectors/acme-crm', body)
+    expect(code(await patch({ baseVersion: version - 1, label: 'x' }))).toEqual([409, 'connector-changed'])
+    expect(code(await patch({ label: 'x' }))).toEqual([400, 'invalid-input'])
+    expect(code(await patch({ baseVersion: version, source: { kind: 'remote', url: 'https://evil.example' } }))).toEqual([400, 'invalid-input'])
+    expect(code(await patch({ baseVersion: version, tools: [{ name: 'unknown', mode: 'read' }] }))).toEqual([400, 'invalid-input'])
+    expect(code(await patch({ baseVersion: version, state: 'probing' }))).toEqual([400, 'invalid-input'])
+    const ready = connectorOf(await patch({ baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] }))
+    expect(ready).toMatchObject({ state: 'ready', version: version + 1 })
+    // The last chosen tool turned off: no longer ready.
+    expect(connectorOf(await patch({ baseVersion: ready.version, tools: [{ name: 'list_deals', mode: 'off' }] })).state).toBe('draft')
+  })
+
+  it('another key, or another scope, is to be probed again; the space\'s key goes with its scope', async () => {
+    const { version } = await probed()
+    const ready = connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] }))
+    const rekeyed = connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: `${KEY}-2` }))
+    expect(ready.state).toBe('ready')
+    expect(rekeyed.state).toBe('draft')
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, state: 'ready' }))).toEqual([409, 'not-ready'])
+    // A change refused as a whole touches nothing, the key included.
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, scope: 'personal', state: 'ready' }))).toEqual([409, 'not-ready'])
+    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBe(`${KEY}-2`)
+    expect(connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, scope: 'personal' }))).toMatchObject({ scope: 'personal', keySet: false })
+    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBeUndefined()
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))).toEqual([400, 'invalid-input'])
+  })
+
+  it('a failed probe says its category, and the connector is failed; one change at a time', async () => {
+    await probed()
+    failing = new ConnectorRefusal('probe-failed', 'unauthorized')
+    expect((await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toMatchObject({ status: 502, body: { code: 'probe-failed', reason: 'unauthorized' } })
+    expect((await service.spaceConnectors())[0]).toMatchObject({ state: 'failed' })
+    failing = undefined
+    during = async () => {
+      during = undefined
+      expect(((await call(admin, 'GET', '/admin/connectors')).body as { connectors: ServedConnector[] }).connectors[0]?.state).toBe('probing')
+      expect(onDisk()).not.toContain('"probing"')
+      expect(code(await call(admin, 'DELETE', '/admin/connectors/acme-crm'))).toEqual([409, 'connector-busy'])
+    }
+    const answer = await call(admin, 'POST', '/admin/connectors/acme-crm/probe')
+    expect(answer.status).toBe(200)
+    expect(connectorOf(answer).state).toBe('draft')
+    expect(during).toBeUndefined()
+  })
+
+  it('removing takes its key, its row, and its name off the channels', async () => {
+    await probed()
+    const channel = await service.createChannel({ title: 'Ventes', members: [admin, lea], agents: [], connectors: ['acme-crm', 'qonto'] }, admin)
+    expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(204)
+    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBeUndefined()
+    expect(await service.spaceConnectors()).toEqual([])
+    expect((await service.snapshot()).channels?.find(row => row.id === channel.id)?.connectors).toEqual(['qonto'])
+    expect(code(await call(admin, 'DELETE', '/admin/connectors/acme-crm'))).toEqual([404, 'unknown-connector'])
+  })
+
+  it('OAuth is said unavailable, never half done', async () => {
+    await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'attio' } })
+    expect(code(await call(admin, 'POST', '/admin/connectors/attio/auth', { oauth: 'start' }))).toEqual([501, 'oauth-unavailable'])
+    expect(code(await call(admin, 'POST', '/admin/connectors/attio/probe'))).toEqual([501, 'oauth-unavailable'])
+    expect(probes).toEqual([])
+  })
+
+  it('state.json stays a version 1 state, and a state without connectors reads as none', async () => {
+    await probed()
+    const state = JSON.parse(onDisk()) as { version: number; connectors: object[] }
+    expect(state.version).toBe(1)
+    expect(state.connectors).toHaveLength(1)
+    const { connectors: _none, ...before } = state
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(before))
+    expect(await new WorkbenchService({ store: new JsonFileStore(join(dir, 'state.json')) }).spaceConnectors()).toEqual([])
+    expect(readdirSync(join(dir, 'vault'))).toHaveLength(1)
+  })
+
+  it('over the network, a PATCH carries its body', async () => {
+    const { version } = await probed()
+    const server = startMndtApi({ ...options, port: 0 })
+    await new Promise(resolve => server.once('listening', resolve))
+    try {
+      const answer = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/admin/connectors/acme-crm`, {
+        method: 'PATCH', headers: { 'x-forwarded-email': admin, 'x-mndt-gateway': 's' }, body: JSON.stringify({ baseVersion: version, label: 'Acme 2' }),
+      })
+      expect(answer.status).toBe(200)
+      expect(connectorOf({ body: await answer.json() }).label).toBe('Acme 2')
+    } finally { server.close() }
+  })
+})
+
+describe('the model\'s reading of the tools', () => {
+  const names = new Set(['a', 'b', 'c'])
+  it('keeps only a clear class of a tool that was asked about', () => {
+    expect([...suggestionsOf('<think>a is {…}</think>```json\n{"tools":[{"name":"a","mode":"read"},{"name":"b","mode":"maybe"},{"name":"z","mode":"read"},{"name":"c","mode":"read"},{"name":"c","mode":"write"}]}\n```', names)])
+      .toEqual([['a', 'read']])
+    for (const text of ['', 'read', '{"tools":"a"}', '{"tools":[null,3]}', 'null']) expect(suggestionsOf(text, names).size, text).toBe(0)
+  })
+
+  it('without an answer there is no suggestion, never a guess from the names', async () => {
+    const warned: string[] = []
+    const classify = modelClassifier(() => Promise.reject(new Error('provider words')), line => warned.push(line))
+    expect((await classify([tool('get_deal'), tool('delete_deal')])).size).toBe(0)
+    expect(warned).toHaveLength(1)
+    expect(warned[0]).not.toContain('provider words')
+  })
+})

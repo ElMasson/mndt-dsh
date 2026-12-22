@@ -1,0 +1,12 @@
+/** Administration → Connecteurs: the connectors an owner or an admin adds to their space. */
+export { ConnectorsAdmin, RESERVED_IDS, spaceMember } from './admin.ts'
+export type { ConnectorsAdminOptions, ConnectorsList, ProbedConnector, ProbedTool, ServedConnector } from './admin.ts'
+export { OFFERED, offeredEntry } from './catalog.ts'
+export { hostModel, modelClassifier, suggestionsOf } from './classify.ts'
+export type { AskModel, ToolClassifier } from './classify.ts'
+export { checkedUrl, deniedList, isPublicAddress, publicAddressOf } from './host-guard.ts'
+export { mcpProbe } from './probe.ts'
+export type { Dial, ListedTool, ProbeRequest, ToolsProbe } from './probe.ts'
+export { connectorRefusal, connectorsRoute, isConnectorsPath } from './routes.ts'
+export { connectorsAdminSettings } from './settings.ts'
+export * from './types.ts'

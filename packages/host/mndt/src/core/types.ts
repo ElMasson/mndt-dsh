@@ -6,6 +6,7 @@
  * team wants carried forward. Everything is serialisable, so one shape travels
  * over HTTP, through a page, and into a file.
  */
+import type { SpaceConnector } from '../connectors-admin/types.ts'
 import type { Schedule, ScheduleProposal } from './schedule.ts'
 
 /** The work a mission performs. */
@@ -857,6 +858,11 @@ export interface WorkbenchState {
   /** The space's library of reusable skills (a SKILL.md each), attached to agents by people. */
   readonly skills?: readonly Skill[]
   readonly messages?: readonly Message[]
+  /**
+   * The connectors its admins added (connectors-admin): no secret in it. An image that
+   * does not know them reads the state all the same, and keeps them when it writes.
+   */
+  readonly connectors?: readonly SpaceConnector[]
   /** The scheduled tasks (core/schedule.ts): approved from a propose_schedule card. */
   readonly schedules?: readonly Schedule[]
   /**

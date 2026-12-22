@@ -221,6 +221,8 @@ export function canReadEvent(
       return true
     // Role changes asked through the members routes: for those who administer rights.
     case 'member':
+    // The connectors the space's admins add: theirs alone.
+    case 'connector':
       return reader.decider
     // A member's own connection: theirs to read alone, never an admin's (the team's grid says who, not when nor what).
     case 'connection':
