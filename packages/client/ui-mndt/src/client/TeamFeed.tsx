@@ -124,13 +124,15 @@ function WebTurn(props: {
   }
   if (turn.status !== 'done') {
     const word = turn.status === 'failed' ? 'webTurnFailed' : turn.status === 'refused' ? 'webTurnRefused' : 'webTurnCancelled'
+    // Read once; an empty or blank cause is no cause: the line ends on its word, never on « : ».
+    const why = turnEndWords(turn, t)?.trim()
     const line = (
       <p className="mw-turn-failed" data-testid="chat-turn" data-status={turn.status}>
         <Icon name="AlertTriangle" size={14} />
         <span>
           {t(word)}
-          {turnEndWords(turn, t) === undefined ? undefined : (
-            <>{' : '}<span data-testid="chat-turn-reason">{turnEndWords(turn, t)}</span></>
+          {why === undefined || why === '' ? undefined : (
+            <>{' : '}<span data-testid="chat-turn-reason">{why}</span></>
           )}
           {turn.eur === undefined ? '' : ` · ${euros(turn.eur)}`}
         </span>

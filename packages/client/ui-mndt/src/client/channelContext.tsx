@@ -57,6 +57,21 @@ export function contextOf(channel: ChatChannel): ChannelContext | undefined {
 }
 
 /**
+ * What the reader may write on a channel, as the core serves it (`can`, contrat-contexte-get, A3).
+ * @param channel - a channel as served.
+ * @returns both answers, or undefined when `can` is absent or malformed (an older core: the screen
+ * then asks without writing). No gesture is ever deduced from a role.
+ */
+export function channelWritesOf(
+  channel: ChatChannel,
+): { readonly context: boolean; readonly coordination: boolean } | undefined {
+  const raw: unknown = channel.can
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const { context, coordination } = raw as Record<string, unknown>
+  return typeof context === 'boolean' && typeof coordination === 'boolean' ? { context, coordination } : undefined
+}
+
+/**
  * A context proposed on a card, read strictly: a present field the page cannot read makes the
  * proposal unreadable (the card then offers « Refuser » only), never a shorter text.
  * @param raw - the card's `proposal`. @returns the proposal, or undefined.

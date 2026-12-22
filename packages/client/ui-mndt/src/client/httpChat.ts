@@ -107,6 +107,21 @@ export function createHttpChat(
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/context`, change)).channel,
     setCoordination: async (channelId, change) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/coordination`, change)).channel,
+    // These writes have no read of their own: an empty body is sent. The core checks the rights, then
+    // the body, before any write (api.ts:811-861): 400 = served and allowed, 403 refused, 404 not served.
+    // Only for a core that does not say them in GET /channels (`can`, A3, twelfth): an older one.
+    channelWrites: async (channelId) => {
+      const writable = async (what: 'context' | 'coordination'): Promise<boolean> => {
+        try {
+          await post<unknown>(`/channels/${id(channelId)}/${what}`, {})
+          return false
+        } catch (failure) {
+          return failure instanceof ChatRefusal && failure.status === 400
+        }
+      }
+      const [context, coordination] = await Promise.all([writable('context'), writable('coordination')])
+      return { context, coordination }
+    },
     setConnectors: async (channelId, servers) =>
       (await post<{ channel: ChatChannel }>(`/channels/${id(channelId)}/connectors`, { connectors: servers })).channel,
     createAgent: async input => (await post<{ agent: ChatAgent }>('/agents', input)).agent,

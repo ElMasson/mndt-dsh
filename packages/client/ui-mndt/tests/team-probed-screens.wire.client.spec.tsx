@@ -43,6 +43,8 @@ const TASK = {
 let wire: Wire
 let served = true
 let role: 'owner' | 'operator' = 'owner'
+/** What GET /channels says the reader may write (A3, contrat-contexte-get); undefined: an older core. */
+let can: unknown = undefined
 
 const core = (
   seen: WireRequest,
@@ -65,7 +67,7 @@ const core = (
     }
   }
   if (seen.method === 'GET' && seen.path === '/mndt-api/channels')
-    return { status: 200, body: { channels: [general] } }
+    return { status: 200, body: { channels: [{ ...general, ...(can === undefined ? {} : { can }) }] } }
   if (seen.method === 'GET' && seen.path === '/mndt-api/agents')
     return { status: 200, body: { agents: [] } }
   if (seen.method === 'GET' && seen.path === '/mndt-api/approvals?state=all')
@@ -120,6 +122,7 @@ const core = (
 beforeEach(async () => {
   served = true
   role = 'owner'
+  can = undefined
   wire = await openWire(core)
   vi.stubGlobal('fetch', wire.fetch)
 })
@@ -291,3 +294,51 @@ describe(
     })
   },
 )
+
+describe('asked once (C on 47db04ad39)', { timeout: 20_000 }, () => {
+  it('a new `team` object at each render of the host asks the core nothing again', async () => {
+    const { api, chat } = pluginFaces()
+    const page = (): React.JSX.Element => <CollabPage api={api} chat={chat} tc={chatFrench} team={{ names: {}, owner: true }} />
+    const { rerender } = render(page())
+    await openContext()
+    await waitFor(() => { expect(wire.sent('POST', '/mndt-api/channels/chn_g/coordination')).toHaveLength(1) }, { timeout: 5000 })
+    await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1) }, { timeout: 5000 })
+    for (let i = 0; i < 3; i += 1) rerender(page())
+    await new Promise((settle) => { setTimeout(settle, 300) })
+    expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1)
+    expect(wire.sent('POST', '/mndt-api/channels/chn_g/context')).toHaveLength(1)
+    expect(wire.sent('POST', '/mndt-api/channels/chn_g/coordination')).toHaveLength(1)
+  })
+})
+
+describe('the writes said by GET /channels (A3, contrat-contexte-get)', { timeout: 20_000 }, () => {
+  const probes = (): number =>
+    wire.sent('POST', '/mndt-api/channels/chn_g/context').length
+    + wire.sent('POST', '/mndt-api/channels/chn_g/coordination').length
+  it('`can` both true: the context and the coordination are offered, nothing is asked', async () => {
+    can = { context: true, coordination: true }
+    await draw()
+    const context = await openContext()
+    await waitFor(() => { expect(within(context).queryAllByRole('button').length).toBeGreaterThan(0) }, { timeout: 5000 })
+    const coordination = await screen.findByTestId('coordination-read', {}, { timeout: 5000 })
+    expect(within(coordination.parentElement!).getByRole('button', { name: 'Modifier' })).toBeTruthy()
+    expect(probes()).toBe(0)
+  })
+  it('`can` both false, for an owner: no gesture, nothing asked, nothing deduced from the role', async () => {
+    can = { context: false, coordination: false }
+    await draw()
+    const context = await openContext()
+    await waitFor(() => { expect(wire.sent('GET', '/mndt-api/schedules')).toHaveLength(1) }, { timeout: 5000 })
+    await new Promise((settle) => { setTimeout(settle, 300) })
+    expect(within(context).queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByTestId('coordination-read')).toBeNull()
+    expect(probes()).toBe(0)
+  })
+  it('`can` malformed: the older way, asked without writing', async () => {
+    can = { context: 'yes', coordination: true }
+    await draw()
+    await openContext()
+    await waitFor(() => { expect(probes()).toBe(2) }, { timeout: 5000 })
+    expect(wire.sent('POST', '/mndt-api/channels/chn_g/context').map(r => r.body)).toEqual([{}])
+  })
+})

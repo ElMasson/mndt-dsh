@@ -16,6 +16,7 @@ import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { AgentsSpaceScreen, agentsSpaceOf, isAgentsKind } from './agentsSpace.tsx'
+import { channelWritesOf } from './channelContext.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -672,6 +673,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       void loadChat()
       return tc('proposeContextStale')
     }
+    // A role changed since its proposal (409, contrat-roles-coeur §3): the roles are read again above,
+    // and the card then offers « Refuser » only.
+    if (outcome.code === 'role-changed') return tc('roleProposalStale')
     // Decided meanwhile (the core settles a connection card itself): fixed words, the cards read again.
     if (outcome.code === 'decided') {
       void loadCards()
@@ -743,12 +747,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   // The face always has the method (httpChat, every one forwarded): whether the core serves the tasks
-  // is asked, for the owner too; a 404, a refusal or an unreadable body leaves them out (C, 11/12).
+  // is asked, for the owner too; a 404 or a refusal leaves them out. A body that is not a list reads as
+  // served with no task (httpChat gives []): no task is listed, and nobody but the owner sees the tile.
   // undefined while asked: the legacy feed's redirection waits for the answer.
   const [schedulesServed, setSchedulesServed] = useState<boolean | undefined>(undefined)
   const [readsTasks, setReadsTasks] = useState(false)
+  // Asked once per face: a new `team` object at each render of the host asks nothing again.
+  const teamOn = team !== undefined
   useEffect(() => {
-    if (team === undefined || chat?.schedules === undefined) return
+    if (!teamOn || chat?.schedules === undefined) return
     let live = true
     void chat.schedules({}).then(
       (rows) => {
@@ -759,39 +766,44 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       () => { if (live) { setSchedulesServed(false); setReadsTasks(false) } },
     )
     return () => { live = false }
-  }, [chat, team])
+  }, [chat, teamOn])
   // The owner's screen also carries the missions and automations (the page's api): it stays theirs;
   // the tasks in it are shown only where the core served them. Anyone else: their readable tasks.
   const scheduledOn = team?.owner === true || (schedulesServed === true && readsTasks)
-  // The open channel's writes that have no read of their own (its context, its coordination): probed
-  // without writing. The core checks the rights, then the body, before any write: an empty body answers
-  // 400 where the route is served and the reader may (403 refused, 404 not served). Owners and admins
-  // only (rights.write), the only ones the gestures are for; for anyone else nothing is asked.
+  // The open channel's writes (its context, its coordination). The core says them in the channel it
+  // serves (`can`, contrat-contexte-get, A3): read there, nothing asked, no gesture deduced from a role.
+  // An older core (no `can`, or a malformed one): asked of the face without writing (channelWrites),
+  // owners and admins only (rights.write), the only ones the gestures are for; anyone else is asked
+  // nothing. Once per channel and face: going back to a channel, or a new `team` object from the host,
+  // asks nothing again; nothing is asked before the channel is read.
+  const openChannel = chatChannels?.find(c => c.id === chatId)
+  const writesSaid = openChannel === undefined ? undefined : channelWritesOf(openChannel)
+  const writesUnsaid = openChannel !== undefined && writesSaid === undefined
   const [channelWrites, setChannelWrites] = useState<
     { readonly id: string; readonly context: boolean; readonly coordination: boolean } | undefined
   >(undefined)
+  const writesAsked = useRef(new WeakMap<object, Map<string, { readonly context: boolean; readonly coordination: boolean }>>())
+  const admin = state?.canAdmin === true
   useEffect(() => {
-    if (team === undefined || chat === undefined || chatId === undefined || state?.canAdmin !== true) return
-    let live = true
-    const probe = async (write: (() => Promise<unknown>) | undefined): Promise<boolean> => {
-      if (write === undefined) return false
-      try {
-        await write()
-        return false
-      } catch (failure) {
-        return failure instanceof ChatRefusal && failure.status === 400
-      }
+    if (!teamOn || !writesUnsaid || chat?.channelWrites === undefined || chatId === undefined || !admin) return
+    const known = writesAsked.current.get(chat) ?? new Map<string, { readonly context: boolean; readonly coordination: boolean }>()
+    writesAsked.current.set(chat, known)
+    const held = known.get(chatId)
+    if (held !== undefined) {
+      setChannelWrites({ id: chatId, ...held })
+      return
     }
-    const context = chat.setContext === undefined ? undefined : () => chat.setContext?.(chatId, {} as never) ?? Promise.resolve()
-    const coordination = chat.setCoordination === undefined
-      ? undefined
-      : () => chat.setCoordination?.(chatId, {} as never) ?? Promise.resolve()
-    void Promise.all([probe(context), probe(coordination)]).then(([contextOn, coordinationOn]) => {
-      if (live) setChannelWrites({ id: chatId, context: contextOn, coordination: coordinationOn })
-    })
+    let live = true
+    void chat.channelWrites(chatId).then(
+      (writes) => {
+        known.set(chatId, writes)
+        if (live) setChannelWrites({ id: chatId, ...writes })
+      },
+      () => { if (live) setChannelWrites({ id: chatId, context: false, coordination: false }) },
+    )
     return () => { live = false }
-  }, [chat, team, chatId, state?.canAdmin])
-  const writesHere = state?.canAdmin === true && channelWrites?.id === chatId ? channelWrites : undefined
+  }, [chat, teamOn, chatId, admin, writesUnsaid])
+  const writesHere = writesSaid ?? (admin && channelWrites?.id === chatId ? channelWrites : undefined)
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true

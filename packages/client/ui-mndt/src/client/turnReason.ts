@@ -51,6 +51,6 @@ export function turnEndWords(
   if (kind !== undefined) return sentence !== '' ? sentence : t(KINDS.get(kind) ?? 'endUnknown')
   // Without one, a refused or cancelled turn keeps the host's sentence it always carried;
   // a failed one is older, its reason possibly raw: never shown.
-  if (turn.status !== 'failed') return turn.reason
+  if (turn.status !== 'failed') return sentence === '' ? undefined : sentence
   return t('endUnknown')
 }
