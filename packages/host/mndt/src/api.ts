@@ -509,6 +509,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * the context is what its agents are told, the coordination what runs, and both reach each turn.
    * @param identity - the reader. @returns their gestures; none when the role table cannot be read.
    */
+  /**
+   * @param channel - a channel. @param writes - the reader's gestures (channelWrites).
+   * @returns them on this channel: a direct has no context nor coordination (its POST routes refuse them).
+   */
+  const writesOn = (channel: Channel, writes: { readonly context: boolean; readonly coordination: boolean }) =>
+    (channel.kind === 'direct' ? { context: false, coordination: false } : writes)
   const channelWrites = async (identity: string): Promise<{ readonly context: boolean; readonly coordination: boolean }> => {
     const table = await grants.grants()
     const may = table.ok && can(table.grants, identity, 'rights.write').allowed
@@ -777,7 +783,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     // ---- channels
     if (request.method === 'GET' && parts.length === 1) {
       const writes = await channelWrites(identity)
-      return respond(200, { channels: (await service.channelsOf(identity)).map(channel => ({ ...channel, can: writes })) })
+      const listed = await service.channelsOf(identity)
+      return respond(200, { channels: listed.map(channel => ({ ...channel, can: writesOn(channel, writes) })) })
     }
     if (request.method === 'POST' && parts.length === 1) {
       const denied = await authorise(identity, 'workflows.write')
@@ -802,7 +809,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     const activities = (await service.snapshot()).machineActivity
     const served = (message: Message): ServedMessage => servedMessage(message, identity, activities)
 
-    if (request.method === 'GET' && parts.length === 2) return respond(200, { channel: { ...channel, can: await channelWrites(identity) } })
+    if (request.method === 'GET' && parts.length === 2) return respond(200, { channel: { ...channel, can: writesOn(channel, await channelWrites(identity)) } })
 
     if (request.method === 'GET' && parts.length === 3 && parts[2] === 'messages') {
       const limit = Number(request.query?.limit ?? 200)

@@ -10,6 +10,10 @@ import type { Channel } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
 import { MemoryRefusal } from '../src/memory/base.ts'
+import { ConnectionVault } from '../src/connections/index.ts'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const owner = 'duke@datanalysis.re'
 const admin = 'jadmin@datanalysis.re'
@@ -158,6 +162,7 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
       identity: { proxyUserHeader: 'x-forwarded-email', gatewaySecret: SECRET },
       grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: viewer, role: 'viewer' }] }) },
       machines: { baseUrl: 'http://127.0.0.1:9', token: 'tok', timeoutMs: 300 },
+      connections: { vault: new ConnectionVault(mkdtempSync(join(tmpdir(), 'mndt-vault-')), () => []) },
     } as never)
     const ask = async (method: string, path: string, email: string, shell: boolean, query?: Record<string, string>) => {
       const headers: Record<string, string> = {
@@ -233,5 +238,25 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
     expect(stranger.status).toBe(403)
     // A viewer gets past the right: the sidecar (nowhere here) is asked, and unreachable.
     expect((await ask('POST', '/me/machine/start', viewer, false)).status).toBe(502)
+  })
+
+  it('no session value in a direct\'s answers nor the connections\' (C on the integration)', async () => {
+    const { read, service } = await team()
+    const agent = (await service.snapshot()).agents?.[0]
+    const general = (await service.channelsOf(owner)).find(one => one.kind === 'team')
+    expect(general?.agents).toContain(agent?.id)
+    const direct = await service.openDirect([owner], viewer, () => true)
+    const asked = await service.postMessage(direct.channel.id, viewer, '@qwen une question')
+    await service.updateTurn(asked.id, asked.turns?.[0]?.id ?? '', { status: 'done', sessionId: 'ses_secret_direct' })
+    expect(JSON.stringify(await service.snapshot())).toContain('ses_secret_direct')
+    const answers = [
+      await read('/channels', viewer, false),
+      await read(`/channels/${direct.channel.id}`, viewer, false),
+      await read(`/channels/${direct.channel.id}/messages`, viewer, false),
+      await read('/me/connections', viewer, false),
+    ].map(body => JSON.stringify(body))
+    expect(answers[2]).toContain('une question')
+    expect(answers[3]).toContain('qonto')
+    for (const text of answers) expect(text).not.toContain('ses_secret_direct')
   })
 })

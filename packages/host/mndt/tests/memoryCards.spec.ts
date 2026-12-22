@@ -293,6 +293,9 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   })
 
 
+  // A channel's card rejected by a decider: propose_memory of a group note, in the test above. A card that
+  // MOVES a channel's note no longer exists (#215: only a personal note moves, not-personal otherwise), so the
+  // decider's rejection of a moving card is that of an abandoned personal one, below.
   it('a card that moves a note, left pending, is rejected by a decider who never reads it (C on #213)', async () => {
     const lane = await service.laneOf(operator)
     run((await service.postMessage(lane.id, operator, '@compta retiens et déplace')).id, lane.id)

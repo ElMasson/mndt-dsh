@@ -339,6 +339,17 @@ describe('messages directs (contract B5)', () => {
     expect(await listed('owner')).not.toContain(card.id)
   })
 
+  it('a direct serves no gesture on its context nor its coordination, whoever reads it (C on the integration)', async () => {
+    const { call, channels } = bench()
+    const direct = (await call('POST', '/directs', 'owner', { members: [viewer] })).body.channel as Channel
+    const served = (await channels('owner')).find(one => one.id === direct.id) as Channel & { can?: unknown }
+    expect(served.can).toEqual({ context: false, coordination: false })
+    expect(((await call('GET', `/channels/${direct.id}`, 'owner')).body.channel as { can?: unknown }).can).toEqual({ context: false, coordination: false })
+    // A team channel keeps the owner's gestures.
+    const team = (await call('POST', '/channels', 'owner', { name: 'equipe', members: [viewer] })).body.channel as Channel
+    expect(((await call('GET', `/channels/${team.id}`, 'owner')).body.channel as { can?: unknown }).can).toEqual({ context: true, coordination: true })
+  })
+
   it('a malformed members field says invalid-members (C on #213, S-7)', async () => {
     const { call } = bench()
     expect((await call('POST', '/directs', 'operator', { members: 'smarion@datanalysis.re' })).body).toMatchObject({ code: 'invalid-members' })
