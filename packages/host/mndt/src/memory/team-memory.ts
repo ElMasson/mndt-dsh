@@ -279,7 +279,7 @@ export class TeamMemory {
     // block that holds the same notes is the same text (the model servers' prefix cache).
     const ordered = [...rows].sort((a, b) =>
       (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    return { notes: ordered.map(row => ({ kind: row.kind, scope: row.scope.kind, text: row.text })) }
+    return { notes: ordered.map(row => ({ id: row.id, kind: row.kind, scope: row.scope.kind, text: row.text })) }
   }
 
   /**

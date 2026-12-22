@@ -44,7 +44,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   let build: () => Call
   let channel: Channel
   let agentId: string
-  let run: (messageId: string) => void
+  let run: (messageId: string, channelId?: string) => void
   beforeAll(async () => {
     db = await startMemoryBase()
     expect(db.migrate().status).toBe(0)
@@ -70,7 +70,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     call = build()
     agentId = ((await call('POST', '/agents', 'owner', { handle: 'compta', name: 'Compta', provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash', eurPerMonth: 5 })).body.agent as { id: string }).id
     channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer, admin] })).body.channel as Channel
-    run = (messageId) => { running = { turnId: 'run_1', channelId: channel.id, messageId, agent: { id: agentId, handle: 'compta' } } }
+    run = (messageId, channelId = channel.id) => { running = { turnId: 'run_1', channelId, messageId, agent: { id: agentId, handle: 'compta' } } }
     const asked = await service.postMessage(channel.id, operator, '@compta retiens ça')
     run(asked.id)
   }, 120_000)
@@ -138,12 +138,62 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   })
 
   it('a note moves by a card its author approves: the old one no longer read, the new one where it goes', async () => {
-    const mine = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
-    const move = (await propose({ noteId: mine.id, scope: 'group' }, 'propose_memory_scope')).body.approval as Card
+    const card = (await propose({ kind: 'fact', text: 'Le canal relance le lundi.', scope: 'group' })).body.approval as Card
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    const kept = (await texts('operator')).find(note => note.text === 'Le canal relance le lundi.') as unknown as { id: string }
+    // The turn reads this channel's note: its author's card moves it to their own notes.
+    const move = (await propose({ noteId: kept.id, scope: 'person' }, 'propose_memory_scope')).body.approval as Card
     expect(await cardOf('viewer', move.id)).toMatchObject({ canApprove: false })
     expect((await call('POST', `/approvals/${move.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
-    expect((await texts('viewer')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ scope: { kind: 'group' }, createdBy: operator })
-    expect((await texts('operator')).filter(note => note.text === 'Je préfère les relances le lundi.')).toHaveLength(1)
+    expect((await texts('viewer')).find(note => note.text === 'Le canal relance le lundi.')).toBeUndefined()
+    expect((await texts('operator')).filter(note => note.text === 'Le canal relance le lundi.')).toMatchObject([{ scope: { kind: 'person' }, createdBy: operator }])
+  })
+
+  it('a scope card names a note this turn reads, somewhere else, never a lane (recette of the eleventh, 22/12)', async () => {
+    const field = async (asked: Record<string, unknown>) => {
+      const answer = await propose(asked, 'propose_memory_scope')
+      return [answer.status, answer.body.code, answer.body.field]
+    }
+    // An id the turn was never served (invented), and a personal note a team channel's turn does not read.
+    expect(await field({ noteId: 'mem_invente', scope: 'group' })).toEqual([400, 'memory-card-invalid', 'note-unreadable'])
+    const mine = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
+    expect(await field({ noteId: mine.id, scope: 'group' })).toEqual([400, 'memory-card-invalid', 'note-unreadable'])
+    // A channel's note « moved » to that very channel: nothing to move.
+    const group = (await propose({ kind: 'fact', text: 'Déjà dans le canal.', scope: 'group' })).body.approval as Card
+    expect((await call('POST', `/approvals/${group.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    const there = (await texts('operator')).find(note => note.text === 'Déjà dans le canal.') as unknown as { id: string }
+    expect(await field({ noteId: there.id, scope: 'group' })).toEqual([400, 'memory-card-invalid', 'same-scope'])
+    // From a lane, « group » is the lane itself: refused, the way to a channel said.
+    const lane = await service.laneOf(operator)
+    run((await service.postMessage(lane.id, operator, '@compta partage ma note avec #test')).id, lane.id)
+    try {
+      const refused = await propose({ noteId: mine.id, scope: 'group' }, 'propose_memory_scope')
+      expect([refused.status, refused.body.field]).toEqual([400, 'lane-target'])
+      expect(String(refused.body.error)).toContain('Mémoire')
+    } finally {
+      run((await service.postMessage(channel.id, operator, '@compta retiens ça')).id)
+    }
+  })
+
+  it('its author shares a personal note with a channel (« Partager avec un canal », ticket 8)', async () => {
+    const mine = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
+    const share = (who: string, id: string, scope: unknown) => call('POST', `/memory/${id}/scope`, who, { scope })
+    const lane = await service.laneOf(operator)
+    const outside = (await call('POST', '/channels', 'owner', { name: 'direction', members: [admin] })).body.channel as Channel
+    expect((await share('operator', mine.id, { kind: 'person', id: operator })).body).toMatchObject({ code: 'invalid' })
+    expect((await share('viewer', mine.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'not-found' })
+    expect((await share('operator', mine.id, { kind: 'group', id: 'chn_absent' })).body).toMatchObject({ code: 'unknown-channel' })
+    expect((await share('operator', mine.id, { kind: 'group', id: lane.id })).body).toMatchObject({ code: 'unknown-channel' })
+    expect((await share('operator', mine.id, { kind: 'group', id: outside.id })).body).toMatchObject({ code: 'not-a-member' })
+    expect((await texts('viewer')).find(note => note.text === 'Je préfère les relances le lundi.')).toBeUndefined()
+    const shared = await share('operator', mine.id, { kind: 'group', id: channel.id })
+    expect(shared.status).toBe(200)
+    expect(shared.body.note).toMatchObject({ scope: { kind: 'group', id: channel.id }, createdBy: operator })
+    expect((await texts('viewer')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ scope: { kind: 'group' } })
+    const now = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
+    expect((await share('operator', now.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'same-scope' })
+    // Not its author: a member who reads it now does not move it.
+    expect((await share('viewer', now.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'not-author' })
   })
 
   it('two approvals at once: one decision, one note (the card\'s transition first, the note\'s id the card\'s)', async () => {
