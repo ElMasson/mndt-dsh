@@ -19,8 +19,11 @@ describe('the end of a turn without the core\'s category', () => {
 })
 
 describe('the copy names no engine (ε, C on #211)', () => {
-  it('no visible string of the mndt copy contains « DSH » or « DeepSeek »', () => {
-    const named = [en, fr, chatEn, chatFr]
+  it('no string of the mndt locales (en, fr, chat en, chat fr) contains « DSH » or « DeepSeek »', () => {
+    const copies = [en, fr, chatEn, chatFr]
+    // Not vacuous: every copy read has keys.
+    for (const copy of copies) expect(Object.keys(copy).length).toBeGreaterThan(0)
+    const named = copies
       .flatMap(copy => Object.entries(copy))
       .filter(([, text]) => /\bDSH\b|deepseek/iu.test(text))
       .map(([key]) => key)

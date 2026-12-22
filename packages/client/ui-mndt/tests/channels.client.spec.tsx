@@ -429,6 +429,8 @@ describe('the cause of a turn, said in the page\'s words first', () => {
     // An older turn without the core's category: never the provider's raw text, « unexpected ending ».
     expect(first!.textContent).toBe('unexpected ending')
     // A refused turn without a category: its status line alone, never the reason as carried.
+    const refusedLine = document.querySelector('[data-testid="chat-turn"][data-status="refused"]')
+    expect(refusedLine?.textContent).toBe('The agent\'s turn was refused')
     expect(document.body.textContent).not.toContain('Plafond mensuel atteint')
   })
 

@@ -695,7 +695,7 @@ export function createMockChat(
                 ...t,
                 status: 'refused' as const,
                 reason: 'Plafond mensuel atteint',
-                // As the core puts it (turns.ts, ceilingRefusal): a category, so its sentence is shown.
+                // As the core puts it (packages/host/mndt/src/turns.ts, ceilingRefusal): a category, so its sentence is shown.
                 reasonKind: 'refused',
               }
             }

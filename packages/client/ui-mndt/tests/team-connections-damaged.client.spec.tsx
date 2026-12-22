@@ -377,7 +377,6 @@ describe('a role changed since its proposal (409 role-changed, contrat-roles-coe
     ['too-many-skills', 'Un agent lit trois compétences au plus.'],
     ['skill-changed', 'Cette compétence a été modifiée entre-temps : relisez-la avant de la changer.'],
   ] as const) {
-    const said_ = said
     it(`the core's 409 ${code}: fixed words, never the core's sentence`, async () => {
       const lane: ChatChannel = {
         id: 'lane_1',
@@ -446,9 +445,9 @@ describe('a role changed since its proposal (409 role-changed, contrat-roles-coe
       fireEvent.click(
         await within(shown).findByRole('button', { name: 'Pas maintenant' }),
       )
-      const said = await within(shown).findByRole('alert', {}, { timeout: 5000 })
+      const alert = await within(shown).findByRole('alert', {}, { timeout: 5000 })
       expect(decide).toHaveBeenCalledTimes(1)
-      expect(said.textContent).toBe(said_)
+      expect(alert.textContent).toBe(said)
     }, 20_000)
   }
 })
