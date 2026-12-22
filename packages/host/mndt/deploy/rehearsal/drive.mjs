@@ -51,6 +51,15 @@ const teamLang = await page.evaluate(() => document.documentElement.lang)
 await page.screenshot({ path: `${shots}/team.png` })
 check('team-page', team?.ok() === true && /Équipe/.test(teamTitle) && teamLang.startsWith('fr'), `status ${team?.status()}, title « ${teamTitle} », lang « ${teamLang} »`)
 check('team-no-mux', !sockets.some(s => /remote\.mux/.test(s.url)), `${sockets.length} WebSocket(s) on the team page`)
+// Messages directs and Rôles des agents (B5, B6): the screens show only once the core serves
+// GET /directs/limits and GET /roles; seen on the page, then in Réglages, and photographed.
+const directsHead = await page.locator('[data-testid="rail-directs-head"]').count()
+await page.locator('button.mw-link', { hasText: /^(Réglages|Settings)$/ }).first().click({ timeout: 10000 }).catch(() => undefined)
+await sleep(1500)
+const rolesTile = await page.locator('[data-testid="settings-roles"]').count()
+await page.screenshot({ path: `${shots}/team-settings.png` })
+check('screens-directs-roles', directsHead === 1 && rolesTile === 1,
+  `« Messages directs » in the rail ${directsHead}, « Rôles des agents » in Réglages ${rolesTile}`)
 // The owner's DSH, under /dsh/ (the « Mode avancé »).
 const landing = await page.goto(`${BASE}/dsh/`, { waitUntil: 'domcontentloaded', timeout: 90000 })
 // The space loads over remote.mux: at least 10 s, then until a frame came and
