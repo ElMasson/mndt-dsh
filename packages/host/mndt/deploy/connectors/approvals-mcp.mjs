@@ -160,6 +160,10 @@ async function listedTools() {
 
 /** The memory's cards: offered only where the space has a memory base. */
 const MEMORY_CARDS = new Set(['propose_memory', 'propose_memory_scope'])
+// A card's id is never given to the model (recette, 22/12: it wrote « apr_… » to Stéphane): it cannot write it.
+const ID_ONLY_FOR_TOOLS = ' Never ask a person for an id.'
+// The tools that need a card's id (list, read, decide) get it, with the rule beside it.
+const IDS_FOR_TOOLS_ONLY = 'Ids (apr_…) are for your tools only: never write one in your answer, never ask a person for one.'
 
 /**
  * @param offered - the tools this space is offered. @param mounted - its mounted connectors, if known.
@@ -292,7 +296,7 @@ const tools = [
   },
   {
     name: 'propose_memory_scope',
-    description: 'Propose moving a note; its author approves. Moves nothing.',
+    description: 'Propose moving a note served this turn (its [id]); its author approves. Moves nothing.',
     inputSchema: {
       type: 'object',
       properties: { noteId: { type: 'string' }, scope: { type: 'string', enum: ['person', 'group', 'agent', 'company'] }, minRole: { type: 'string' } },
@@ -366,7 +370,7 @@ async function run(name, args) {
       method: 'POST',
       body: JSON.stringify({ kind: args.kind, title: args.title, payload }),
     })
-    return `pending approval ${body.approval.id} (${body.approval.kind}): ${body.approval.title}. A person must decide it; nothing was executed.`
+    return `pending approval (${body.approval.kind}): ${body.approval.title}. A person must decide it; nothing was executed.${ID_ONLY_FOR_TOOLS}`
   }
   if (name === 'propose_agent') {
     const proposal = {}
@@ -377,14 +381,14 @@ async function run(name, args) {
       method: 'POST',
       body: JSON.stringify({ kind: 'propose_agent', ...(args.title === undefined ? {} : { title: args.title }), payload: {}, proposal }),
     })
-    return `pending approval ${body.approval.id} (propose_agent): ${body.approval.title}. An owner or an admin must approve it; no agent was created.`
+    return `pending approval (propose_agent): ${body.approval.title}. An owner or an admin must approve it; no agent was created.${ID_ONLY_FOR_TOOLS}`
   }
   if (name === 'propose_context') {
     const body = await call('/approvals', {
       method: 'POST',
       body: JSON.stringify({ kind: 'propose_context', payload: {}, contextProposal: { text: args.text, baseVersion: args.baseVersion } }),
     })
-    return `pending approval ${body.approval.id} (propose_context): ${body.approval.title}. An owner or an admin must approve it; the context did not change.`
+    return `pending approval (propose_context): ${body.approval.title}. An owner or an admin must approve it; the context did not change.${ID_ONLY_FOR_TOOLS}`
   }
   if (name === 'propose_schedule') {
     const schedule = {}
@@ -395,7 +399,7 @@ async function run(name, args) {
       method: 'POST',
       body: JSON.stringify({ kind: 'propose_schedule', payload: {}, schedule }),
     })
-    return `pending approval ${body.approval.id} (propose_schedule): ${body.approval.title}. An owner or an admin must approve it; nothing is scheduled yet.`
+    return `pending approval (propose_schedule): ${body.approval.title}. An owner or an admin must approve it; nothing is scheduled yet.${ID_ONLY_FOR_TOOLS}`
   }
   if (name === 'propose_memory' || name === 'propose_memory_scope') {
     const memory = {}
@@ -403,14 +407,14 @@ async function run(name, args) {
       if (args[key] !== undefined) memory[key] = args[key]
     }
     const body = await call('/approvals', { method: 'POST', body: JSON.stringify({ kind: name, payload: {}, memory }) })
-    return `pending approval ${body.approval.id} (${name}): ${body.approval.title}. A person must approve it; the memory did not change.`
+    return `pending approval (${name}): ${body.approval.title}. A person must approve it; the memory did not change.${ID_ONLY_FOR_TOOLS}`
   }
   if (name === 'propose_connection') {
     const body = await call('/approvals', {
       method: 'POST',
       body: JSON.stringify({ kind: 'propose_connection', payload: {}, connectionProposal: { connector: args.connector, action: args.action } }),
     })
-    return `pending approval ${body.approval.id} (propose_connection): ${body.approval.title}. The person does it from their settings; never ask them for a key in the conversation.`
+    return `pending approval (propose_connection): ${body.approval.title}. The person does it from their settings; never ask them for a key in the conversation.${ID_ONLY_FOR_TOOLS}`
   }
   if (name === 'ask_peers') {
     const body = await call('/help', {
@@ -422,20 +426,20 @@ async function run(name, args) {
   if (name === 'list_pending_approvals') {
     const body = await call('/approvals?state=pending')
     if (body.approvals.length === 0) return 'No decision is waiting.'
-    return body.approvals.map(row => `${row.id} ${row.kind} ${row.title} (asked by ${row.requestedBy})`).join('\n')
+    return [...body.approvals.map(row => `${row.id} ${row.kind} ${row.title} (asked by ${row.requestedBy})`), IDS_FOR_TOOLS_ONLY].join('\n')
   }
   if (name === 'read_approval') {
     const body = await call('/approvals?state=all')
     const row = body.approvals.find(item => item.id === args.id)
     if (row === undefined) return `No approval ${String(args.id)}.`
-    return JSON.stringify(row)
+    return `${JSON.stringify(row)}\n${IDS_FOR_TOOLS_ONLY}`
   }
   if (name === 'decide_approval' && MAY_DECIDE) {
     const body = await call(`/approvals/${encodeURIComponent(String(args.id))}/decide`, {
       method: 'POST',
       body: JSON.stringify({ decision: args.decision, ...(args.reason === undefined ? {} : { reason: args.reason }) }),
     })
-    return `approval ${body.approval.id} is now ${body.approval.state}`
+    return `approval ${body.approval.id} is now ${body.approval.state}. ${IDS_FOR_TOOLS_ONLY}`
   }
   throw new ToolRefusal(`unknown tool ${name}`)
 }

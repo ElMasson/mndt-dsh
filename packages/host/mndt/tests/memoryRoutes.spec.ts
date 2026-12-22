@@ -2,7 +2,7 @@
  * The memory routes on a space with a base (memory phase 1): unavailable is
  * said, never empty, and never a fallback to state.json; state.json's notes are
  * copied once at the start; each person reads what the base's rules give them;
- * a note moves by a card only (no route); an owner erases any note, out of the
+ * a note moves by a card, or by its author to a channel (POST /memory/:id/scope); an owner erases any note, out of the
  * base and out of state.json, and it never comes back. Against the production
  * image (tests/support/memory-db.ts); skipped, and said, without Docker.
  */
@@ -148,9 +148,10 @@ describe.skipIf(unavailable !== undefined)('the memory routes on a base', { time
     expect([owners.eraseRetentionDays, viewers.eraseRetentionDays]).toEqual([7, 7])
   })
 
-  it('a note moves by a card only: with a base, the route that moved one is gone', async () => {
+  it('with a base, the old route\'s shapes are gone: a note goes to a channel only, by its author (memoryCards.spec.ts)', async () => {
     const company = (await notes('owner', { scope: 'company' }))[0]
-    expect((await api({ method: 'POST', path: `/memory/${company?.id}/scope`, body: JSON.stringify({ scope: 'user' }), ...as('owner') })).status).toBe(404)
+    const old = await api({ method: 'POST', path: `/memory/${company?.id}/scope`, body: JSON.stringify({ scope: 'user' }), ...as('owner') })
+    expect([old.status, (old.body as { code?: string }).code]).toEqual([400, 'invalid'])
   })
 
   it('an erasure: an owner\'s alone, of any note (another\'s personal one), out of the base and out of state.json, and never back after a restart', async () => {

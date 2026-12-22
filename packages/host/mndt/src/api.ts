@@ -34,6 +34,7 @@ import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
+import { agentReader } from './memory/agent-reader.ts'
 import { addDomain, DOMAINS_SENTENCES, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
 import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, REFUSED_SENTENCES, writerFor } from './memory/cards.ts'
@@ -1675,7 +1676,33 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (error instanceof MemoryCardRefusal) return respond(400, { error: CARD_REFUSALS[error.code], code: 'memory-card-invalid', field: error.code })
             throw error
           }
-
+          if (memoryScopeProposal !== undefined) {
+            const invalid = (field: 'note-unreadable' | 'same-scope' | 'lane-target' | 'not-personal' | 'author-only') =>
+              respond(400, { error: CARD_REFUSALS[field], code: 'memory-card-invalid', field })
+            const here = await service.channel(thread.channelId)
+            if (here === undefined) return respond(400, { error: `a ${kind} card is asked from a channel turn` })
+            // A lane is no channel to share with: the scope « group » of a lane turn is the lane itself (recette, 22/12).
+            if (memoryScopeProposal.scope.kind === 'group' && here.kind === 'solo') return invalid('lane-target')
+            const available = memoryBase(options.memory)
+            if ('refused' in available) return available.refused
+            // The note as THIS turn's reader may read it (agent-reader.ts): a note it cannot read is refused, never carded.
+            // Readable is the rule (not « served in this turn's block »: the block holds a few notes only).
+            const table = await grants.grants()
+            const domainsOf = await domainsOfMembers()
+            const turnReader = agentReader(thread.agent, here, person => (table.ok ? roleOf(table.grants, person) : undefined), domainsOf)
+            let read
+            try {
+              read = await available.base.note(turnReader, memoryScopeProposal.noteId)
+            } catch (error) {
+              return memoryRefusal(error, 'a scope card\'s note')
+            }
+            if (read === undefined) return invalid('note-unreadable')
+            if (read.scope.kind !== 'person') return invalid('not-personal')
+            // The one author check of a note-moving card (C on #213): its requester must be the note's
+            // author, who alone decides it; never a card about someone else's note.
+            if (read.createdBy !== (asker ?? '')) return invalid('author-only')
+            if (read.scope.kind === memoryScopeProposal.scope.kind && read.scope.id === memoryScopeProposal.scope.id) return invalid('same-scope')
+          }
         }
         // A connection card (contract of 04/12, §4): the turn's actor's own account, filed in their lane.
         let connectionProposal: ConnectionProposal | undefined
@@ -1938,9 +1965,43 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         return respond(200, { mission: updated })
       }
 
-      // With a base, a note moves by a card (memory PR 3), never by this route (C on #189).
+      // With a base, an agent moves a note by a card (memory PR 3, C on #189); its AUTHOR shares it with a
+      // channel directly (ticket 8, « Partager avec un canal » in Mémoire): the author is who approves such a
+      // card anyway (author-only), so the gesture asks nobody else. A channel's group only, never a lane.
       if (request.method === 'POST' && /^\/memory\/[^/]+\/scope$/.test(path) && options.memory !== undefined) {
-        return respond(404, { error: `no route ${request.method} ${path}` })
+        const memory = options.memory
+        let input: Record<string, unknown>
+        try {
+          input = parseBody(request.body)
+        } catch {
+          return respond(400, { error: 'scope is { kind: "group", id: <canal> }', code: 'invalid' })
+        }
+        const target = typeof input.scope === 'object' && input.scope !== null ? input.scope as Record<string, unknown> : {}
+        if (target.kind !== 'group' || typeof target.id !== 'string' || target.id === '') {
+          return respond(400, { error: 'scope is { kind: "group", id: <canal> }', code: 'invalid' })
+        }
+        const available = memoryBase(memory)
+        if ('refused' in available) return available.refused
+        const id = path.split('/')[2] ?? ''
+        try {
+          const reader = await memoryReaderOf(memory, identity)
+          const note = await available.base.note(reader, id)
+          if (note === undefined) return respond(404, { error: 'note introuvable', code: 'not-found' })
+          if (note.createdBy !== reader.actor) return respond(403, { error: 'seul l’auteur d’une note la partage', code: 'not-author' })
+          // A personal note alone is shared this way: a company note's audience (minRole, domains) and a
+          // channel's note stay where they are, never widened by their author alone (C on #215).
+          if (note.scope.kind !== 'person') return respond(403, { error: 'seule une note personnelle se partage ainsi', code: 'not-personal' })
+          const channel = await service.channel(target.id)
+          if (channel === undefined || channel.kind === 'solo') return respond(404, { error: 'ce canal n’existe pas', code: 'unknown-channel' })
+          if (!channel.members.some(member => member.trim().toLowerCase() === reader.actor)) {
+            return respond(403, { error: 'tu n’es pas membre de ce canal', code: 'not-a-member' })
+          }
+          const moved = await available.base.replace(reader, id, { id: newNoteId(), scope: { kind: 'group', id: channel.id } })
+          if (moved === undefined) return respond(404, { error: 'note introuvable', code: 'not-found' })
+          return respond(200, { note: servedNote(moved) })
+        } catch (error) {
+          return memoryRefusal(error, 'a share with a channel')
+        }
       }
 
       // The erasure, an owner's (RGPD): any note, its whole chain, in the base and out of state.json.
