@@ -363,6 +363,8 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-memory-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--mw-line); border-radius: 16px; background: var(--mw-card); font-size: 14px; }
 :where(.mw-app) .mw-memory-card { position: relative; }
 /* A note's « … », visible without hover (C on the recipe of 22/12: it was found by keyboard alone). */
+/* A row of gestures (Partager, Effacer, Annuler…): apart, never read as one word. */
+:where(.mw-app) .mw-ctx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 :where(.mw-app) .mw-note-menu { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 :where(.mw-app) .mw-note-more {
   position: absolute; top: 6px; right: 8px; min-width: 28px; height: 28px; padding: 0 6px; border: 1px solid var(--mw-line);

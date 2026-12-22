@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatAgent, ChatChannel } from '../src/client/chat.ts'
+import type { ChatAgent, ChatChannel, ChatMessage } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import { ChannelThread } from '../src/client/ChannelView.tsx'
 import type { ThreadCard } from '../src/client/ChannelView.tsx'
@@ -296,7 +296,9 @@ describe('a note to move shows its text, read as the reader may read it (beta, t
   })
 
   it('in a channel, under the message that asked it: read through the face too (the WebMessage path)', async () => {
-    const asked = { id: 'msg_1', channelId: channel.id, author: { kind: 'human', email: you }, text: 'Déplace-la', mentions: [], createdAt: at, updatedAt: at }
+    const asked: ChatMessage = {
+      id: 'msg_1', channelId: channel.id, author: { kind: 'human', email: you }, text: 'Déplace-la', mentions: [], createdAt: at, updatedAt: at,
+    }
     const chat = createMockChat({ you, agents: [agent], channels: [channel], memory: [note], messages: [asked] }, () => Date.parse(at))
     const memory = vi.spyOn(chat, 'memory' as never)
     cleanup()
