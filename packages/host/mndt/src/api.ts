@@ -8,7 +8,7 @@
  */
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, isMissionKind, ContextRefusal, CoordinationRefusal, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
+import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, DIRECT_CARDS, DIRECT_MEMORY_SCOPES, DirectRefusal, needsApproval, isMissionKind, ContextRefusal, CoordinationRefusal, MAX_DIRECT_MEMBERS, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
 import { checkedScheduleProposal, instanceTimeZone, nextRuns, runsThisMonth, ScheduleRefusal, wallClock } from './core/index.ts'
 import type { Message, Schedule, ScheduleDestination, ScheduleProposal, ServedMessage } from './core/index.ts'
 import type {
@@ -470,7 +470,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // The channels whose cards nobody among their members may decide: they
       // rise to a decider (the cards alone, see visibility.ts).
       ...(decider
-        ? { channelsWithoutDecider: new Set(all.filter(channel => !channel.members.some(decides)).map(channel => channel.id)) }
+        // A direct is its people's alone: its cards never rise to a decider outside it.
+        ? { channelsWithoutDecider: new Set(all.filter(channel => channel.kind !== 'direct' && !channel.members.some(decides)).map(channel => channel.id)) }
         : {}),
       // On a team instance, missions and briefs are read by role (visibility.ts).
       ...(teamInstance
@@ -564,6 +565,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       if (!isRefusal(error)) return respond(500, { error: failure(error, 'internal error', `internal error on ${request.method} ${path}`) })
       const reason = failure(error, 'internal error', `internal error on ${request.method} ${path}`)
       if (error instanceof CoordinationRefusal) return respond(400, { error: reason, code: error.code })
+      if (error instanceof DirectRefusal) return respond(error.code === 'not-allowed' ? 403 : 400, { error: reason, code: error.code })
       if (error instanceof ContextRefusal) return respond(error.code === 'context-changed' ? 409 : 400, { error: reason, code: error.code })
       // One status per skill refusal, whichever route meets it (POST /agents, /agents/:id, /agents/:id/skills).
       if (error instanceof SkillRefusal) return respond(skillRefusalStatus(error.code), { error: reason, code: error.code })
@@ -880,6 +882,20 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       return respond(200, { message: served(message) })
     }
 
+    // A direct has no title, context, coordination nor settings (contract B5, §1).
+    if (channel.kind === 'direct' && request.method === 'POST' && parts.length === 3
+      && ['context', 'coordination', 'members', 'agents', 'connectors'].includes(parts[2] ?? '')) {
+      return respond(403, { error: 'a direct has no settings: open another to widen it', code: 'not-allowed' })
+    }
+
+    if (request.method === 'POST' && parts.length === 3 && parts[2] === 'leave') {
+      // Directs alone; the direct goes from the reader's channels, a system message says so.
+      if (channel.kind !== 'direct') return respond(403, { error: 'only a direct is left', code: 'not-allowed' })
+      const stopped = await service.leaveDirect(channel.id, identity)
+      for (const messageId of stopped) options.turns?.stop({ messageId })
+      return { status: 204, body: undefined }
+    }
+
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'context') {
       // What the channel's agents are told about it reaches every turn: owners
       // and admins only, as for its connectors and its coordination.
@@ -1035,6 +1051,38 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const org = options.org
         if (org === undefined) return respond(200, { name: '', slug: '' })
         return respond(200, { name: org.name, slug: org.slug, ...(org.env === undefined || org.env === '' ? {} : { env: org.env }) })
+      }
+
+      // ---- the agents' roles (contract B6): a catalogue per tenant, proposed by card. Until the
+      // propose_role card and the core's application of a role (§3, §5) land, the catalogue is
+      // served empty and no template is offered: a role shown but not applied would mislead.
+      if (request.method === 'GET' && path === '/roles') return respond(200, { roles: [] })
+      if (request.method === 'GET' && path === '/roles/templates') return respond(200, { templates: [] })
+      if (request.method === 'POST' && /^\/roles\/templates\/[^/]+\/propose$/.test(path)) {
+        const denied = await authorise(identity, 'rights.write')
+        if (denied !== undefined) return respond(403, { error: 'proposing a role is for those who administer rights', code: 'not-allowed' })
+        return respond(404, { error: 'no such role template', code: 'not-in-catalog' })
+      }
+
+      // ---- messages directs (contract B5): the limit is also the screen's probe.
+      if (request.method === 'GET' && path === '/directs/limits') return respond(200, { maxMembers: MAX_DIRECT_MEMBERS })
+      if (request.method === 'POST' && path === '/directs') {
+        const table = await grants.grants()
+        if (!table.ok) return unreadableGrants(table.reason)
+        // Anyone of the team opens a direct; a person the role table does not name cannot.
+        if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team', code: 'not-allowed' })
+        const raw = parseBody(request.body)
+        if (!Array.isArray(raw.members) || raw.members.some((member: unknown) => typeof member !== 'string')) {
+          return respond(400, { error: 'members is a list of e-mail addresses', code: 'invalid-members' })
+        }
+        try {
+          const opened = await service.openDirect(raw.members as string[], identity,
+            email => roleOf(table.grants, email.trim().toLowerCase()) !== undefined)
+          return respond(opened.created ? 201 : 200, { channel: opened.channel })
+        } catch (error) {
+          if (error instanceof DirectRefusal) return respond(error.code === 'not-allowed' ? 403 : 400, { error: `direct refused: ${error.code}`, code: error.code })
+          throw error
+        }
       }
 
       if (request.method === 'GET' && path === '/people') {
@@ -1524,8 +1572,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (denied !== undefined) return denied
         }
         const kind = input.kind
-        if (kind !== 'send-email' && kind !== 'publish' && kind !== 'spend' && kind !== 'delete' && kind !== 'propose_agent' && kind !== 'propose_context'
-          && kind !== 'propose_schedule' && kind !== 'propose_memory' && kind !== 'propose_memory_scope' && kind !== 'propose_connection') {
+        // The one list of actions (APPROVAL_ACTIONS): a new kind is known here and in DIRECT_CARDS at once.
+        if (typeof kind !== 'string' || !needsApproval(kind)) {
           return respond(400, { error: `unknown approval kind: ${String(kind)}` })
         }
         // A propose_agent card carries the agent to create: the fields of POST /agents,
@@ -1556,6 +1604,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const run = request.headers?.['x-mndt-run']
         const turn = options.turns?.current()
         const thread = turn !== undefined && run !== undefined && run === turn.turnId ? turn : undefined
+        // A direct holds only the cards DIRECT_CARDS allows (C on #213): refused here, and again at approval.
+        if (thread !== undefined && DIRECT_CARDS[kind] === 'refused' && (await service.channel(thread.channelId))?.kind === 'direct') {
+          return respond(400, { error: 'cette carte ne se propose pas dans un message direct : propose-la dans un canal ou une lane', code: 'not-in-direct' })
+        }
         // A propose_context card carries the new text and the version it was
         // written from; its channel is the running turn's, never what a request says.
         const rawContext = typeof input.contextProposal === 'object' && input.contextProposal !== null ? input.contextProposal as Record<string, unknown> : undefined
@@ -1605,6 +1657,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         let memoryProposal: MemoryProposal | undefined
         let memoryScopeProposal: MemoryScopeProposal | undefined
         if (kind === 'propose_memory' || kind === 'propose_memory_scope') {
+          // From a direct: its people's notes and this direct's alone, never the company's nor an agent's (C on #213).
+          const askedScope = typeof input.memory === 'object' && input.memory !== null ? (input.memory as Record<string, unknown>).scope : undefined
+          if (thread !== undefined && typeof askedScope === 'string' && !DIRECT_MEMORY_SCOPES.has(askedScope)
+            && (await service.channel(thread.channelId))?.kind === 'direct') {
+            return respond(400, { error: 'depuis un message direct, une note reste personnelle ou de cette conversation', code: 'not-in-direct' })
+          }
           if (options.memory === undefined) return respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' })
           if (thread === undefined) return respond(400, { error: `a ${kind} card is asked from a channel turn` })
           const asked = ((await service.messages(thread.channelId)).find(m => m.id === thread.messageId))?.author
@@ -1617,6 +1675,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (error instanceof MemoryCardRefusal) return respond(400, { error: CARD_REFUSALS[error.code], code: 'memory-card-invalid', field: error.code })
             throw error
           }
+
         }
         // A connection card (contract of 04/12, §4): the turn's actor's own account, filed in their lane.
         let connectionProposal: ConnectionProposal | undefined
@@ -1697,7 +1756,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // channel who may decide, or by any decider when no member of its channel
         // may (visibility.ts). Unreadable reads as absent, never as forbidden.
         const card = (await service.snapshot()).approvals.find(candidate => candidate.id === id)
-        if (card === undefined || !canReadApproval(await readerOf(identity), card)) return respond(404, { error: `no approval ${id}` })
+        // A card that moves a note is its author's alone (visibility.ts); left pending, a decider
+        // (rights.write) may still reject it, never read the note it names (C on #213).
+        const decides = async (): Promise<boolean> => {
+          const table = await grants.grants()
+          return table.ok && can(table.grants, identity, 'rights.write').allowed
+        }
+        const abandoned = card?.kind === 'propose_memory_scope' && parseBody(request.body).decision === 'rejected' && await decides()
+        if (card === undefined || (!abandoned && !canReadApproval(await readerOf(identity), card))) return respond(404, { error: `no approval ${id}` })
         // A connection card (contract of 04/12, §4): never approved by a decision (it is when the host sees the
         // connection made or removed); « Pas maintenant » by its requester alone, with no reason needed.
         if (card.kind === 'propose_connection') {
@@ -1744,7 +1810,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
               }
             }
             const readable = (state: WorkbenchState, approval: Approval): boolean =>
-              canReadApproval(readerIn(state, table, identity), approval)
+              abandoned || canReadApproval(readerIn(state, table, identity), approval)
             // The card's transition first, inside the state's own write (a card no longer pending is refused):
             // two approvals at once make one decision, then one note (C on #195). Approved, it is first
             // `writing`: decided, its note to write; replayed until it is written or the card pending again.

@@ -63,6 +63,7 @@ shell-ws
 skill-in-prompt
 still-serves
 team-no-mux
+screens-directs-roles
 team-page
 tools-after-restart
 tools-current

@@ -140,7 +140,9 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   it('a note moves by a card its author approves: the old one no longer read, the new one where it goes', async () => {
     const mine = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
     const move = (await propose({ noteId: mine.id, scope: 'group' }, 'propose_memory_scope')).body.approval as Card
-    expect(await cardOf('viewer', move.id)).toMatchObject({ canApprove: false })
+    // Its author's alone: neither a member of the channel nor a decider reads it (C on #213).
+    expect(await cardOf('viewer', move.id)).toBeUndefined()
+    expect(await cardOf('owner', move.id)).toBeUndefined()
     expect((await call('POST', `/approvals/${move.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
     expect((await texts('viewer')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ scope: { kind: 'group' }, createdBy: operator })
     expect((await texts('operator')).filter(note => note.text === 'Je préfère les relances le lundi.')).toHaveLength(1)
@@ -219,4 +221,18 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect((await call('POST', `/approvals/${group.id}/decide`, 'owner', { decision: 'rejected', reason: 'pas utile' })).body).toMatchObject({ approval: { state: 'rejected' } })
   })
 
+
+  it('a card that moves a note, left pending, is rejected by a decider who never reads it (C on #213)', async () => {
+    const kept = (await propose({ kind: 'preference', text: 'Une note à déplacer, oubliée.', scope: 'person' })).body.approval as Card
+    expect((await call('POST', `/approvals/${kept.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    const note = (await texts('operator')).find(one => one.text === 'Une note à déplacer, oubliée.') as unknown as { id: string }
+    const move = (await propose({ noteId: note.id, scope: 'group' }, 'propose_memory_scope')).body.approval as Card
+    expect(await cardOf('admin', move.id)).toBeUndefined()
+    // A viewer (no rights.write) gets nothing; the admin rejects it, and is never served the note's text.
+    expect((await call('POST', `/approvals/${move.id}/decide`, 'viewer', { decision: 'rejected', reason: 'abandonnée' })).status).toBe(404)
+    expect((await call('POST', `/approvals/${move.id}/decide`, 'admin', { decision: 'approved' }, SHOWS)).status).toBe(404)
+    const rejected = await call('POST', `/approvals/${move.id}/decide`, 'admin', { decision: 'rejected', reason: 'abandonnée' })
+    expect(rejected).toMatchObject({ status: 200, body: { approval: { state: 'rejected' } } })
+    expect(JSON.stringify(rejected.body)).not.toContain('Une note à déplacer, oubliée.')
+  })
 })
