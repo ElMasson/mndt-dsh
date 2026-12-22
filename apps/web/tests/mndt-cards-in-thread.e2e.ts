@@ -13,7 +13,7 @@ import { build } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const FIXTURE = fileURLToPath(
-  new URL('./fixtures/mndt-cards-in-thread', import.meta.url),
+  new URL('../../../packages/client/ui-mndt/tests/fixtures-cards-in-thread', import.meta.url),
 )
 const TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html',

@@ -1,11 +1,11 @@
 // The lane of the recette of 22/12: 3 decided cards, then 2 messages. Rendered by the screen's own
 // thread over the mock face; the e2e reads the order the browser lays out.
 import { createRoot } from 'react-dom/client'
-import type { ChatChannel, ChatMessage } from '../../../../../packages/client/ui-mndt/src/client/chat.ts'
-import { chatFrench } from '../../../../../packages/client/ui-mndt/src/client/chatLocales.ts'
-import { ChannelThread } from '../../../../../packages/client/ui-mndt/src/client/ChannelView.tsx'
-import type { ThreadCard } from '../../../../../packages/client/ui-mndt/src/client/ChannelView.tsx'
-import { createMockChat } from '../../../../../packages/client/ui-mndt/src/client/mockChat.ts'
+import type { ChatChannel, ChatMessage } from '../../src/client/chat.ts'
+import { chatFrench } from '../../src/client/chatLocales.ts'
+import { ChannelThread } from '../../src/client/ChannelView.tsx'
+import type { ThreadCard } from '../../src/client/ChannelView.tsx'
+import { createMockChat } from '../../src/client/mockChat.ts'
 
 const you = 'stephane@datanalysis.re'
 const duke = 'duke@datanalysis.re'
