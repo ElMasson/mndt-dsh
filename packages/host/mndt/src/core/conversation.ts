@@ -666,12 +666,15 @@ export function parseVerdict(text: string): Verdict {
 }
 
 /**
- * Whether a first answer said something negative (« false » in any case, or a remark in
- * `issues`): its rewriting can then only be issues or unreadable, never ok (C on #214).
+ * Whether a first answer carries anything negative: « false » in any case, or the key
+ * `issues` with anything but `[]` or `null` (a string, a number, an object, a list with
+ * anything in it, however quoted). Its rewriting can then only be issues or unreadable,
+ * never ok (C on #214). A reserve written in prose alone is not seen here: the verifier,
+ * asked to carry any reserve over as `ok: false`, is trusted with it (coordination, 22/12).
  * @param text - the first answer.
  */
 export function saidNegative(text: string): boolean {
-  return /false/i.test(text) || /issues["']?\s*:\s*\[\s*["']/i.test(text)
+  return /false/i.test(text) || /["']?issues["']?\s*:(?!\s*(?:\[\s*\]|null\b))/i.test(text)
 }
 
 /**

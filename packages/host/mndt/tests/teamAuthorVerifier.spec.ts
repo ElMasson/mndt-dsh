@@ -4,6 +4,7 @@ import {
   WorkbenchService,
   MAX_VERDICT_CHARS,
   parseVerdict,
+  saidNegative,
   verdictShape,
   spentThisMonth,
 } from '../src/core/index.ts'
@@ -332,6 +333,14 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
     expect(verdicts.map(step => step.verdict)).toEqual(['unreadable', 'unreadable'])
     expect(verdicts[1]?.notes).toEqual(['réécrit en ok alors que la première réponse était négative : non retenu'])
     expect(asked.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
+    // Remarks that are not a list of strings (C on #214, V1): the rewriting is not taken either.
+    const c = bench()
+    const other = await team(c)
+    await c.call('POST', `/channels/${other.channel}/coordination`, 'owner', { mode: 'author-verifier', author: other.author, verifier: other.verifier })
+    c.engine.verdict = '{"ok": true, "issues": "date fausse"}'
+    c.engine.verdictAgain = '{"ok": true}'
+    const again = await ask(c, other.channel, '@auteur fais le point')
+    expect((again.asked?.turns?.[0]?.steps ?? []).filter(step => step.role === 'verifier').map(step => step.verdict)).toEqual(['unreadable', 'unreadable'])
   })
 
   it('ends when the verifier leaves the channel', async () => {
@@ -529,6 +538,16 @@ describe('reading a verdict: structure only', () => {
       expect([blank, parseVerdict(`{"ok": false, "issues": ["Montant faux"], "ok"${pad}: true, "issues"${pad}: []}`)]).toEqual([blank, U])
     }
     expect(parseVerdict(`{"ok"${' '.repeat(40)}: true}`)).toEqual(OK)
+  })
+
+  it('a first answer with issues other than [] or null is negative: its rewriting never ok (C on #214, V1)', () => {
+    for (const text of ['{"ok": true, "issues": "date fausse"}', '{"ok": true, "issues": [1]}', '{"ok": true, "issues": {"a": 1}}',
+      "{'ok': true, 'issues': ['x']}", '{"ok": true, "issues": 3}', '{"ok": true, issues: "x"}', '{"ok": False}']) {
+      expect([text, saidNegative(text)]).toEqual([text, true])
+    }
+    for (const text of ['{"ok": true}', '{"ok": true, "issues": []}', '{"ok": true, "issues": null}', 'Tout est correct.']) {
+      expect([text, saidNegative(text)]).toEqual([text, false])
+    }
   })
 
   it('over the bound is unreadable', () => {
