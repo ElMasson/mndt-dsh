@@ -60,6 +60,8 @@ export interface TraceView {
     readonly masked: boolean
     readonly code: string
     readonly label?: string
+    /** The tool in course, when the core says it (not masked): named by the screen, the label only a fallback. */
+    readonly tool?: { readonly connector: string; readonly name: string }
     readonly sinceMs?: number
   }
 }
@@ -157,6 +159,9 @@ export function traceOf(raw: unknown): TraceView | undefined {
   const now = record(body.current)
   const nowCode = text(now?.code)
   const nowLabel = text(now?.label)
+  const nowTool = record(now?.tool)
+  const nowConnector = text(nowTool?.connector)
+  const nowName = text(nowTool?.name)
   const sinceMs = count(now?.sinceMs)
   const status = text(body.status)
   const finishedAt = text(body.finishedAt)
@@ -169,14 +174,20 @@ export function traceOf(raw: unknown): TraceView | undefined {
     ...(now === undefined
       ? {}
       : {
-        current: {
-          masked:
-              now.masked === true ||
-              (nowCode !== undefined && MASKED.has(nowCode)),
-          code: nowCode ?? '',
-          ...(nowLabel === undefined ? {} : { label: nowLabel }),
-          ...(sinceMs === undefined ? {} : { sinceMs }),
-        },
+        // A masked step in course keeps nothing but its code, whatever else it carries.
+        current: now.masked === true || (nowCode !== undefined && MASKED.has(nowCode))
+          ? {
+            masked: true,
+            code: nowCode === 'step-unchecked' ? 'step-unchecked' : 'step-restricted',
+            ...(sinceMs === undefined ? {} : { sinceMs }),
+          }
+          : {
+            masked: false,
+            code: nowCode ?? '',
+            ...(nowLabel === undefined ? {} : { label: nowLabel }),
+            ...(nowConnector === undefined || nowName === undefined ? {} : { tool: { connector: nowConnector, name: nowName } }),
+            ...(sinceMs === undefined ? {} : { sinceMs }),
+          },
       }),
   }
 }

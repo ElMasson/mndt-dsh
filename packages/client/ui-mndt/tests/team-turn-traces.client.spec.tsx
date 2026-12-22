@@ -12,7 +12,7 @@ import { chatFrench } from '../src/client/chatLocales.ts'
 import { ChannelThread } from '../src/client/ChannelView.tsx'
 import { createMockChat } from '../src/client/mockChat.ts'
 import { createHttpChat } from '../src/client/httpChat.ts'
-import { traceOf } from '../src/client/turnTrace.tsx'
+import { stepName, traceOf } from '../src/client/turnTrace.tsx'
 
 afterEach(cleanup)
 
@@ -306,5 +306,43 @@ describe('the routes, as the core serves them (§C, §D)', () => {
   it('a 404 of the trace comes back as a refusal with its code, so the screen draws no line', async () => {
     const http = createHttpChat(async () => new Response(JSON.stringify({ error: 'no', code: 'trace-not-found' }), { status: 404 }))
     await expect(http.turnTrace?.('c', 'm', 't')).rejects.toMatchObject({ status: 404, code: 'trace-not-found' })
+  })
+})
+
+describe('the step in course: its tool named by the screen, the label only a fallback (decision 23/12)', () => {
+  const body = (current: Record<string, unknown>): unknown => ({ turnId: 'trn_1', status: 'running', kept: true, steps: [], current })
+
+  it('with its tool: the screen names it, whatever the label says', () => {
+    const read = traceOf(body({ type: 'tool-call', sinceMs: 3000, code: 'tool', label: 'core words', tool: { connector: 'qonto', name: 'list_transactions' } }))
+    expect(read?.current).toEqual({ masked: false, code: 'tool', label: 'core words', tool: { connector: 'qonto', name: 'list_transactions' }, sinceMs: 3000 })
+    expect(stepName(read!.current!, chatFrench)).toBe('Qonto : list_transactions')
+  })
+
+  it('without its tool: the label, as a fallback', () => {
+    const read = traceOf(body({ type: 'tool-call', sinceMs: 3000, code: 'tool', label: 'Qonto : list_transactions' }))
+    expect(read?.current?.tool).toBeUndefined()
+    expect(stepName(read!.current!, chatFrench)).toBe('Qonto : list_transactions')
+  })
+
+  it('a tool half given is no tool: the label, as a fallback', () => {
+    const read = traceOf(body({ code: 'tool', label: 'Repli', tool: { connector: 'qonto' } }))
+    expect(read?.current?.tool).toBeUndefined()
+    expect(stepName(read!.current!, chatFrench)).toBe('Repli')
+  })
+
+  it('masked: nothing but its code, even when a tool or a label comes with it', () => {
+    for (const code of ['step-restricted', 'step-unchecked'] as const) {
+      const read = traceOf(body({ type: 'tool-call', sinceMs: 1000, masked: true, code, label: 'MUST NOT', tool: { connector: 'secret', name: 'x' } }))
+      expect(read?.current).toEqual({ masked: true, code, sinceMs: 1000 })
+    }
+  })
+
+  it('on screen: the tool in course, named from its code and tool', async () => {
+    const channel = channelOf('team')
+    const traces = { trn_1: body({ type: 'tool-call', sinceMs: 4000, code: 'tool', label: 'core words', tool: { connector: 'dolibarr', name: 'get_invoices' } }) }
+    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceSteps: 1, finishedAt: undefined })], traces)
+    fireEvent.click(screen.getByRole('button', { name: /Réflexion en cours/u }))
+    expect((await screen.findByTestId('trace-current')).textContent).toBe('En cours : Dolibarr : get_invoices · 4 s')
+    expect(document.body.textContent).not.toContain('core words')
   })
 })
