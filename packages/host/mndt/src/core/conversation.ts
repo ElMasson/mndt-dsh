@@ -666,15 +666,25 @@ export function parseVerdict(text: string): Verdict {
 }
 
 /**
- * Whether a first answer carries anything negative: « false » in any case, or the key
- * `issues` with anything but `[]` or `null` (a string, a number, an object, a list with
- * anything in it, however quoted). Its rewriting can then only be issues or unreadable,
+ * Whether a first answer carries anything negative: « false » in any case, a key written
+ * escaped (\u…), or the key `issues` (quoted in any way, or bare after `{` or `,`) with
+ * anything but `[]`, `null` or an empty string. Its rewriting can then only be issues or unreadable,
  * never ok (C on #214). A reserve written in prose alone is not seen here: the verifier,
  * asked to carry any reserve over as `ok: false`, is trusted with it (coordination, 22/12).
  * @param text - the first answer.
  */
 export function saidNegative(text: string): boolean {
-  return /false/i.test(text) || /["']?issues["']?\s*:(?!\s*(?:\[\s*\]|null\b))/i.test(text)
+  if (/false/i.test(text)) return true
+  // A key written escaped (\u…): never trusted to become ok.
+  if (/\\u[0-9a-f]{4}/i.test(text)) return true
+  // No remark: [], null, or an empty string.
+  const none = String.raw`(?!\s*(?:\[\s*\]|null\b|""|''))`
+  // The key issues, quoted in any way (straight, single, back, typographic quotes, a blank inside),
+  // its opening quote after a start, a blank, `{`, `,` or `[`; or bare after `{` or `,`. In prose
+  // (« Points d'issues : aucun. ») it is not a key.
+  const quoted = new RegExp(String.raw`(?:^|[\s{,\[])["'\x60“”‘’«]\s*issues\s*["'\x60“”‘’»]\s*:` + none, 'im')
+  const bare = new RegExp(String.raw`[{,]\s*issues\s*:` + none, 'i')
+  return quoted.test(text) || bare.test(text)
 }
 
 /**
