@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
@@ -64,6 +64,125 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     // Refused before anything is written: the price grid above was not put back.
     expect(existsSync(join(live, 'prices.json'))).toBe(false)
   })
+
+  it('mounts the vault\'s reader in the workbench alone, only when its file exists; without it, nothing of the vault is rendered', () => {
+    const root = rootWithEntra()
+    const args = ['datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re']
+    const composeFile = join(root, 'opt/mndt/datanalysis/docker-compose.yml')
+    type Service = { environment?: Record<string, string>; volumes?: string[] }
+    const services = (): Record<string, Service> => (load(readFileSync(composeFile, 'utf8')) as { services: Record<string, Service> }).services
+    const run = (...more: string[]) => spawnSync('bash', [script, ...args, ...more, '--no-docker'], { env: { ...process.env, MNDT_ROOT: root }, encoding: 'utf8' })
+    // Without the file: as before, no line of the vault, not even a comment, and said.
+    const off = run()
+    expect(off.status).toBe(0)
+    expect(off.stdout).toContain('personal connections off')
+    const bare = readFileSync(composeFile, 'utf8')
+    expect(bare).not.toMatch(/VAULT|vault-reader|PERSONAL_CONNECTIONS/)
+    expect(services().workbench?.environment).not.toHaveProperty('MNDT_VAULT_READER_FILE')
+    // --enforce-personal-connections needs the file: refused before anything is written.
+    const lonely = run('--enforce-personal-connections')
+    expect([lonely.status, lonely.stderr]).toEqual([1, expect.stringContaining('needs /etc/mndt/datanalysis/vault-reader.env')])
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // A reader others may read is refused, nothing written.
+    const reader = join(root, 'etc/mndt/datanalysis/vault-reader.env')
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o644 })
+    chmodSync(reader, 0o644)
+    const exposed = run()
+    expect([exposed.status, exposed.stderr]).toEqual([1, expect.stringContaining('readable beyond its owner')])
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // A link, or anything but a plain file, is refused, nothing written.
+    rmSync(reader)
+    const target = join(root, 'elsewhere.env')
+    writeFileSync(target, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
+    symlinkSync(target, reader)
+    expect([run().status, run().stderr]).toEqual([1, expect.stringContaining('is not a plain file')])
+    rmSync(reader)
+    mkdirSync(reader)
+    expect([run().status, run().stderr]).toEqual([1, expect.stringContaining('is not a plain file')])
+    rmSync(reader, { recursive: true })
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // A reader that names the API's origin is refused before anything is written (C on #209, V3).
+    writeFileSync(reader, `SCW_SECRET_KEY=x\nMNDT_VAULT_API=http://fakesm:8000\n${'# padding\n'.repeat(16_000)}`, { mode: 0o600 })
+    const named = run()
+    expect([named.status, named.stderr]).toEqual([1, expect.stringContaining('names MNDT_VAULT_API, which is never read from it')])
+    expect(named.stderr).not.toContain('fakesm')
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    rmSync(reader)
+    // Mode 600, owned by who renders: mounted read-only in the workbench alone, outside /state and /etc, with its variables.
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
+    const on = run()
+    expect(on.status).toBe(0)
+    // Rendered twice, the same compose, byte for byte.
+    const once = readFileSync(composeFile, 'utf8')
+    expect(run().status).toBe(0)
+    expect(readFileSync(composeFile, 'utf8')).toBe(once)
+    expect(on.stdout).toContain('personal connections on')
+    const rendered = services()
+    expect(rendered.workbench?.environment).toMatchObject({ MNDT_VAULT_READER_FILE: '/run/secrets/mndt-vault-reader', MNDT_PERSONAL_CONNECTIONS: '0' })
+    expect(rendered.workbench?.volumes).toContain('/etc/mndt/datanalysis/vault-reader.env:/run/secrets/mndt-vault-reader:ro')
+    for (const [name, service] of Object.entries(rendered)) {
+      if (name === 'workbench') continue
+      expect((service.volumes ?? []).filter(volume => volume.includes('vault-reader'))).toEqual([])
+    }
+    expect(readFileSync(composeFile, 'utf8')).not.toContain('#__VAULT__')
+    // The file's content is never copied anywhere the script writes.
+    expect(readFileSync(composeFile, 'utf8')).not.toContain('SCW_SECRET_KEY')
+    // Enforced on request only.
+    expect(run('--enforce-personal-connections').status).toBe(0)
+    expect(services().workbench?.environment?.MNDT_PERSONAL_CONNECTIONS).toBe('1')
+    // The file removed: back to the eleventh's compose, byte for byte, and the loss said loudly
+    // (a member holding a connection cannot post until it is back).
+    rmSync(reader)
+    const lost = run()
+    expect(lost.status).toBe(0)
+    expect(lost.stdout).toContain('WARNING personal connections now OFF')
+    expect(lost.stdout).toContain('503 vault-unavailable')
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // Off and still off: said plainly, without the warning.
+    const still = run()
+    expect(still.stdout).toContain('personal connections off')
+    expect(still.stdout).not.toContain('WARNING')
+    // A reader not owned by who renders (here a `stat` that says so): refused; as root, « not owned by root ».
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
+    const fakeBin = mkdtempSync(join(tmpdir(), 'mndt-fakebin-'))
+    writeFileSync(join(fakeBin, 'stat'), '#!/bin/sh\nfor a in "$@"; do [ "$a" = "%u" ] && { echo 4242; exit 0; }; done\nexec /usr/bin/stat "$@"\n', { mode: 0o755 })
+    writeFileSync(join(fakeBin, 'id'), '#!/bin/sh\n[ "$1" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n', { mode: 0o755 })
+    const withFake = (bin: string) => spawnSync('bash', [script, ...args, '--no-docker'],
+      { env: { ...process.env, MNDT_ROOT: root, PATH: `${bin}:${process.env.PATH ?? ''}` }, encoding: 'utf8' })
+    const notMine = withFake(fakeBin)
+    expect([notMine.status, notMine.stderr]).toEqual([1, expect.stringContaining('is not owned by root (chown root:root it)')])
+    rmSync(join(fakeBin, 'id'))
+    const notTheirs = withFake(fakeBin)
+    expect([notTheirs.status, notTheirs.stderr]).toEqual([1, expect.stringContaining('who runs this (chown it)')])
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    rmSync(reader)
+    // model.env never sets what would point the vault's reader elsewhere or weaken TLS: named, never its value.
+    const modelEnv = join(root, 'data/mndt/datanalysis/live/model.env')
+    const before = readFileSync(modelEnv, 'utf8')
+    for (const name of ['MNDT_REHEARSAL', 'MNDT_VAULT_REHEARSAL_API', 'NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED']) {
+      writeFileSync(modelEnv, `${before}\n${name}=secret-value-${name}\n`)
+      const refused = run()
+      expect([refused.status, refused.stderr]).toEqual([1, expect.stringContaining(`sets ${name}, which the workbench may not take`)])
+      expect(refused.stderr).not.toContain('secret-value')
+    }
+    // Every form Compose's env_file reads (C on #209), and two that are not the name.
+    for (const line of ['NODE_OPTIONS: --x', 'NODE_OPTIONS', 'NODE_OPTIONS # a comment', 'export NODE_OPTIONS=--x', '  NODE_OPTIONS = --x', '\tNODE_OPTIONS=--x', 'NODE_OPTIONS=--x\r']) {
+      writeFileSync(modelEnv, `${before}\n${line}\n`)
+      expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 1])
+    }
+    // A big model.env, the name early: still refused (grep never exits early in a pipe under pipefail).
+    writeFileSync(modelEnv, `${before}\nNODE_OPTIONS=--x\n${'# padding\n'.repeat(16_000)}`)
+    expect(readFileSync(modelEnv).length).toBeGreaterThan(64 * 1024)
+    for (let tries = 0; tries < 5; tries += 1) expect(run().status).toBe(1)
+    for (const line of ['#NODE_OPTIONS=--x', 'NODE_OPTIONS_X=1', '# NODE_OPTIONS: x']) {
+      writeFileSync(modelEnv, `${before}\n${line}\n`)
+      expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 0])
+    }
+    writeFileSync(modelEnv, before)
+    expect(run().status).toBe(0)
+    // Not a rehearsal, where model.env cannot say otherwise (environment wins over env_file).
+    expect(services().workbench?.environment?.MNDT_REHEARSAL).toBe('0')
+  }, 240_000)
 
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {
     const root = rootWithEntra()

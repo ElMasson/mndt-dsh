@@ -79,7 +79,7 @@ describe('the page with the faces index.ts gives it', { timeout: 20_000 }, () =>
   const settings = async (): Promise<void> => {
     const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
     fireEvent.click(await within(rail).findByRole('button', { name: 'Réglages' }, { timeout: 5000 }))
-    await screen.findByTestId('team-settings')
+    await screen.findByTestId('team-settings', {}, { timeout: 5000 })
   }
 
   it('served: the tile, the role, and a template proposed over the wire once', async () => {

@@ -44,8 +44,10 @@ describe('why a failed turn ended', () => {
     expect(failed('', 'raw')).toBe('fin inattendue')
   })
 
-  it('a refused or cancelled turn keeps the host\'s own sentence', () => {
-    expect(turnEndWords({ status: 'refused', reason: 'plafond mensuel atteint' }, chatFrench)).toBe('plafond mensuel atteint')
+  it('a refused or cancelled turn without a category: never its reason, its status line says it (C on #211)', () => {
+    expect(turnEndWords({ status: 'refused', reason: 'plafond mensuel atteint' }, chatFrench)).toBeUndefined()
+    // With the core's category (#157), its sentence is shown.
+    expect(turnEndWords({ status: 'refused', reason: 'plafond mensuel atteint', reasonKind: 'refused' }, chatFrench)).toBe('plafond mensuel atteint')
     expect(turnEndWords({ status: 'cancelled' }, chatFrench)).toBeUndefined()
   })
 })

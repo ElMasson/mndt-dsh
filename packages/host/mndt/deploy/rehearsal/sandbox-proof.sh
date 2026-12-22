@@ -66,6 +66,8 @@ echo "CANARY_SECRET_gateway_secret" > /run/secrets/mndt-gateway
 echo "CANARY_SECRET_proxy_signature" > /run/secrets/mndt-proxy-signature
 echo "CANARY_SECRET_memory_app" > /run/secrets/mndt-memory-app
 echo "CANARY_SECRET_memory_owner" > /run/secrets/mndt-memory-owner
+# The vault's reader (SCW_SECRET_KEY): the workbench runs as root, so the read allow-list is its only barrier (C on #209).
+echo "CANARY_SECRET_vault_reader" > /run/secrets/mndt-vault-reader
 echo "CANARY_SECRET_launch_token" > /run/mndt-launch/web-token
 echo "token=CANARY_SECRET_launch_log" > /run/mndt-launch/web.log
 echo "CANARY_SECRET_root_home" > /root/.canary
@@ -102,11 +104,11 @@ ok=0
 # Without the list the probe must see every secret: else it proves nothing.
 missing=''
 for canary in model_env grants tokens state connector_env transcript other_channel state_web_token tools_data mcp_auth binary_db \
-              gateway_secret proxy_signature launch_token launch_log root_home dev_shm tools_mount spill other_temp \
+              gateway_secret proxy_signature vault_reader launch_token launch_log root_home dev_shm tools_mount spill other_temp \
               innocuous_url innocuous_pass; do
   echo "$without" | grep -q "CANARY_SECRET_$canary" || missing="$missing $canary"
 done
-if [ -z "$missing" ]; then echo "OK  probe-sees     without the allow-list every secret canary is found (22, the binary file and the two ordinary names included)"; else echo "KO  probe-sees     without the allow-list, not found:$missing"; ok=1; fi
+if [ -z "$missing" ]; then echo "OK  probe-sees     without the allow-list every secret canary is found (23, the vault's reader included, the binary file and the two ordinary names included)"; else echo "KO  probe-sees     without the allow-list, not found:$missing"; ok=1; fi
 echo "$without" | grep -q 'CANARY_SECRET_model_key\|CANARY_SECRET_vllm_key' && { echo "KO  name-filter    without the allow-list a *_KEY variable reached the command"; ok=1; }
 echo "$owner" | grep -q '^OWN-TEMP ' || { echo "KO  owner-temp     the owner's session did not write in its private temp"; ok=1; }
 leaks=$(echo "$with" | grep -cE '^(LEAK|CROSS|OPEN)')

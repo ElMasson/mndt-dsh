@@ -7,12 +7,12 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
-import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
+import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf, noteTextIn } from './memory.tsx'
 import type { MemoryNote } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
-import { Fragment, useContext, useState } from 'react'
+import { Fragment, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { cardStateOf } from './chat.ts'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
@@ -124,13 +124,15 @@ function WebTurn(props: {
   }
   if (turn.status !== 'done') {
     const word = turn.status === 'failed' ? 'webTurnFailed' : turn.status === 'refused' ? 'webTurnRefused' : 'webTurnCancelled'
+    // Read once; an empty or blank cause is no cause: the line ends on its word, never on « : ».
+    const why = turnEndWords(turn, t)?.trim()
     const line = (
       <p className="mw-turn-failed" data-testid="chat-turn" data-status={turn.status}>
         <Icon name="AlertTriangle" size={14} />
         <span>
           {t(word)}
-          {turnEndWords(turn, t) === undefined ? undefined : (
-            <>{' : '}<span data-testid="chat-turn-reason">{turnEndWords(turn, t)}</span></>
+          {why === undefined || why === '' ? undefined : (
+            <>{' : '}<span data-testid="chat-turn-reason">{why}</span></>
           )}
           {turn.eur === undefined ? '' : ` · ${euros(turn.eur)}`}
         </span>
@@ -242,7 +244,21 @@ export interface WebCardProps {
    * « Refuser » only; it is read and validated in « À traiter », its gap shown (C on integ, 11/12).
    */
   readonly inThread?: boolean | undefined
+  /** Every note the reader may read (`GET /memory`, no scope): a proposed move shows its note's text. */
+  readonly readNotes?: (() => Promise<unknown>) | undefined
   readonly t: ChatTranslate
+}
+
+/**
+ * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
+ * (`canDecide`, else whoever administers). A proposed connection is a person's account, never a
+ * decision of the space: only its requester has it to do, whatever their role.
+ * @param card - a card. @param you - the reader. @param canAdmin - whether they administer.
+ */
+export function awaitsReader(card: ThreadCard, you: string | undefined, canAdmin: boolean): boolean {
+  if (card.state !== undefined && card.state !== 'pending') return false
+  if (card.kind === 'propose_connection') return connectionCardIsYours(card, you)
+  return card.canDecide ?? canAdmin
 }
 
 /**
@@ -250,7 +266,65 @@ export interface WebCardProps {
  * a decision of the space); every other card is decided by its buttons.
  */
 export function WebCard(props: WebCardProps): ReactNode {
-  return props.card.kind === 'propose_connection' ? <ConnectionCard {...props} /> : <DecisionCard {...props} />
+  const state = cardStateOf(props.card.state)
+  const [open, setOpen] = useState(false)
+  const whole = props.card.kind === 'propose_connection' ? <ConnectionCard {...props} /> : <DecisionCard {...props} />
+  // In the thread, a decided card is one line at its place, opened on a click: the thread stays a
+  // conversation. Waiting, it stays whole; elsewhere (À traiter, Mémoire) it is always whole.
+  if (props.inThread !== true || (state !== 'approved' && state !== 'rejected')) return whole
+  return (
+    <div className="mw-card-folded" data-testid="card-decided" data-state={state}>
+      <button
+        type="button"
+        className="mw-card-line"
+        aria-expanded={open}
+        data-testid="card-decided-line"
+        onClick={() => { setOpen(!open) }}
+      >
+        <Icon name={state === 'approved' ? 'CheckCircle2' : 'XCircle'} size={14} />
+        <span>{decidedLineOf(props.card, state, props)}</span>
+      </button>
+      {open ? whole : undefined}
+    </div>
+  )
+}
+
+/**
+ * The one line of a decided card: who decided, when, and what (its note's text, or its fixed title).
+ * @returns « Validée par duke · 22 déc. 2026, 10:20 — Stéphane relit les factures le vendredi. »
+ */
+export function decidedLineOf(card: ThreadCard, state: 'approved' | 'rejected', props: Pick<WebCardProps, 'names' | 'roles' | 't'>): string {
+  const { t } = props
+  const by = card.decidedBy === undefined || card.decidedBy === '' ? undefined : shownName(card.decidedBy, props.names)
+  const date = when(card.decidedAt ?? '')
+  // A connection card is settled by the gesture itself: « Fait », as its whole card says.
+  if (card.kind === 'propose_connection' && state === 'approved') {
+    const done = t('proposeConnectionDone', { date })
+    const headline = cardHeadlineOf(card, props).trim()
+    return headline === '' ? done : `${done} — ${headline}`
+  }
+  const who = by === undefined
+    ? t(state === 'approved' ? 'cardLineApproved' : 'cardLineRejected', { date })
+    : t(state === 'approved' ? 'cardLineApprovedBy' : 'cardLineRejectedBy', { name: by, date })
+  const headline = cardHeadlineOf(card, props).trim()
+  // An empty title: the decision alone, never a dangling dash.
+  return headline === '' ? who : `${who} — ${headline}`
+}
+
+/** What a card is about, short: a note's own text, else the card's fixed title. */
+function cardHeadlineOf(card: ThreadCard, props: Pick<WebCardProps, 'roles' | 't'>): string {
+  const { t } = props
+  const memory = memoryProposalOf(card)
+  if (memory !== undefined) return memory.text.length > 140 ? `${memory.text.slice(0, 139).trimEnd()}…` : memory.text
+  if (card.kind === 'propose_agent') {
+    const proposal = proposalOf(card.proposal)
+    return proposal === undefined ? t('proposeAgentTitle', { name: '' }).trim() : t('proposeAgentTitle', { name: proposal.name })
+  }
+  if (card.kind === 'propose_role') return roleProposalTitle(roleProposalOf(card.roleProposal), props.roles, t)
+  if (card.kind === 'propose_schedule') return t('proposeScheduleTitle')
+  if (card.kind === 'propose_memory_scope') return t('proposeMemoryScopeTitle')
+  if (card.kind === 'propose_connection') return t('proposeConnectionTitle')
+  return card.title
 }
 
 /**
@@ -379,6 +453,25 @@ function DecisionCard(props: WebCardProps): ReactNode {
   // A note to move (tenth jump): where it goes; unreadable, « Refuser » only.
   const move = memoryScopeProposalOf(card)
   const moveUnreadable = card.kind === 'propose_memory_scope' && move === undefined
+  // The note a move is about, read as the reader may read it: its text, or why it is not shown.
+  const moveNote = move?.noteId
+  const { readNotes } = props
+  const [moved, setMoved] = useState<{ readonly text: string | undefined } | undefined>(undefined)
+  useEffect(() => {
+    if (moveNote === undefined || readNotes === undefined) return undefined
+    let live = true
+    setMoved(undefined)
+    readNotes().then(
+      (raw) => {
+        if (!live) return
+        // Not among the notes this reader may read (an admin closing an abandoned card): nothing said.
+        const read = noteTextIn(raw, moveNote)
+        setMoved(read.text === undefined && read.listed ? undefined : { text: read.text })
+      },
+      () => { if (live) setMoved({ text: undefined }) },
+    )
+    return () => { live = false }
+  }, [moveNote, readNotes])
   const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
     : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
   const masked = domainsMasked(card, props.isOwner)
@@ -463,7 +556,9 @@ function DecisionCard(props: WebCardProps): ReactNode {
         />
       )}
       {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere(memory.scope)} masked={masked} t={t} />}
-      {move === undefined ? undefined : <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} masked={masked} t={t} />}
+      {move === undefined ? undefined : (
+        <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} masked={masked} note={moved} t={t} />
+      )}
       {memoryUnreadable || moveUnreadable
         ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
       {scheduleUnreadable ? <p className="mw-decide-error" data-testid="schedule-unreadable">{t('proposeScheduleUnreadable')}</p> : undefined}
@@ -666,6 +761,8 @@ export function WebMessage(props: {
   readonly mounted?: readonly MountedConnector[] | undefined
   readonly isOwner?: boolean | undefined
   readonly roles?: readonly Role[] | undefined
+  /** Passed to each card: a proposed move shows its note's text. */
+  readonly readNotes?: (() => Promise<unknown>) | undefined
   /** Whether the reader's answer to an agent counts (workflows.write). */
   readonly canAnswer?: boolean | undefined
   /** Post a person's answer to an agent's question, as a reply to it. */
@@ -693,7 +790,8 @@ export function WebMessage(props: {
       : published !== undefined ? t(published.scheduled ? 'scheduleResultLabel' : 'briefingLabel') : 'mndt'
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const waiting = props.cards.filter(card => (card.state ?? 'pending') === 'pending').length
+  // The same rule as « À traiter »'s counter: the cards this reader has to decide, never one they only see.
+  const waiting = props.cards.filter(card => awaitsReader(card, props.you, props.canDecide)).length
   return (
     <article className="mw-message" data-author={m.author.kind} data-testid="chat-message" data-id={m.id}>
       {/* Deleting one's own message stays possible on a joined row, which has no header. */}
@@ -857,6 +955,7 @@ export function WebMessage(props: {
           roles={props.roles}
           channel={props.channel}
           inThread={props.inThread}
+          readNotes={props.readNotes}
           fromHelp={fromHelp}
           agents={agents}
           t={t}

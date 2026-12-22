@@ -69,6 +69,9 @@ export function canReadApproval(reader: Reader, approval: Approval): boolean {
   // A card for someone's personal note: theirs alone, never a channel's nor a decider's from outside
   // (its text is personal data; C on #195). It is filed in their lane.
   if (approval.memoryProposal?.scope.kind === 'person') return approval.memoryProposal.scope.id === reader.identity.trim().toLowerCase()
+  // A card that moves a note moves a personal note (only those move: #215), so it is its
+  // author's alone, the person who asked it, never a channel's nor a decider's (C on #213).
+  if (approval.memoryScopeProposal !== undefined) return approval.requestedBy.trim().toLowerCase() === reader.identity.trim().toLowerCase()
   if (approval.channelId !== undefined) {
     if (reader.channels.has(approval.channelId)) return true
     // A card nobody in its channel may decide rises to the deciders: the card,

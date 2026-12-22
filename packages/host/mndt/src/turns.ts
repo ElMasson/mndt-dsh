@@ -47,7 +47,11 @@ import {
   helpPeerPrompt,
   helpReadingPrompt,
   parseHelpReading,
+  MAX_VERDICT_CHARS,
   parseVerdict,
+  saidNegative,
+  verdictRetryPrompt,
+  verdictShape,
   reasonKind,
   dateLine,
   instanceTimeZone,
@@ -1322,14 +1326,58 @@ export class TurnScheduler {
           if ('skipped' in checked) {
             steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [checked.skipped] })
           } else {
-            const verdict = parseVerdict(checked.output.text)
-            if (verdict.kind === 'unreadable') notice = 'unverified-unreadable'
-            steps.push({
-              role: 'verifier', agentId: verifier.id, ...playedFields(checked), verdict: verdict.kind,
-              ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),
-              ...(checked.output.tokens === undefined ? {} : { tokens: checked.output.tokens }),
-              ...(checked.eur === undefined ? {} : { eur: checked.eur }),
-            })
+            let verdict = parseVerdict(checked.output.text)
+            const said = (answer: typeof checked, read: typeof verdict, notes?: readonly string[]) => {
+              (steps ??= []).push({
+                role: 'verifier', agentId: verifier.id, ...playedFields(answer), verdict: read.kind,
+                ...(read.kind === 'issues' ? { notes: read.issues } : notes === undefined ? {} : { notes }),
+                ...(answer.output.tokens === undefined ? {} : { tokens: answer.output.tokens }),
+                ...(answer.eur === undefined ? {} : { eur: answer.eur }),
+              })
+            }
+            if (verdict.kind === 'unreadable') {
+              // Its shape alone: the operator can tell a cut answer from a prose one, never reading it.
+              this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable (${verdictShape(checked.output.text)}): asked once more`)
+              said(checked, verdict, [checked.output.text.length > MAX_VERDICT_CHARS ? 'verdict trop long, non relu' : 'verdict illisible, redemandé une fois'])
+              // Its own ceiling again, with what this turn already paid it (C on #214).
+              const ceiling = ceilingRefusal(verifier, prices,
+                spentThisMonth((await service.snapshot()).messages ?? [], verifier.id, new Date().toISOString()) + (checked.eur ?? 0))
+              if (ceiling !== undefined) {
+                notice = 'unverified-ceiling'
+                this.#log(`mndt: turn ${turn.id}: its verifier was not asked again: ${ceiling}`)
+              } else if (checked.output.text.length > MAX_VERDICT_CHARS) {
+                // Too long to give back whole: the verifier would rewrite a part of it. Unreadable at once.
+                notice = 'unverified-unreadable'
+                this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} is over ${MAX_VERDICT_CHARS} chars: not asked again, the draft published unverified`)
+              } else {
+                // Its first answer given back to be rewritten, with the rule that any reserve is a false.
+                // saidNegative is the net: a first answer with « false » or any `issues` but [] or null
+                // never comes back as ok. A reserve said in prose only is the verifier's to carry over:
+                // chosen on purpose (coordination, 22/12), so that a sound answer badly shaped is not
+                // « verdict illisible » again, the recette's very fault.
+                const negative = saidNegative(checked.output.text)
+                const again = await call(verifier, 'v2', verdictRetryPrompt(checking, checked.output.text, randomUUID().slice(0, 8)), 'none')
+                  .catch((error: unknown) => {
+                    if (!(error instanceof Refusal) && !(error instanceof RouteUnreachable)) throw error
+                    const failed = turnFailure(error, this.#log, `turn ${turn.id}: its verifier was not asked again`)
+                    notice = failed.kind === 'route-unreachable' ? 'unverified-route-unreachable' : 'unverified-ceiling'
+                    return undefined
+                  })
+                if (again !== undefined) {
+                  const reread = parseVerdict(again.output.text)
+                  verdict = negative && reread.kind === 'ok' ? { kind: 'unreadable' } : reread
+                  said(again, verdict, negative && reread.kind === 'ok' ? ['réécrit en ok alors que la première réponse était négative : non retenu'] : undefined)
+                  // Measured in the twelfth: how often an ok comes from a rewriting (never its text).
+                  if (verdict.kind === 'ok') this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} is ok from its rewriting`)
+                  if (verdict.kind === 'unreadable') {
+                    notice = 'unverified-unreadable'
+                    this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable twice (${verdictShape(again.output.text)}): the draft published unverified`)
+                  }
+                }
+              }
+            } else {
+              said(checked, verdict)
+            }
             // The author's own ceiling, again, before it pays for a correction.
             const authorRefusal = verdict.kind === 'issues'
               ? ceilingRefusal(agent, prices,

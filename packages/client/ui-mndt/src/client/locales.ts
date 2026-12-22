@@ -326,7 +326,7 @@ export const en = {
   'shell.agents-none': 'No agent in this organization.',
   'shell.lane-missing': 'Your private lane is not available yet in this environment.',
   'shell.advanced': 'Advanced mode',
-  'shell.advanced-hint': 'Opens the full DSH interface: sessions, workspaces and tools. Reserved to the owner.',
+  'shell.advanced-hint': 'Opens the full interface: sessions, workspaces and tools. Reserved to the owner.',
   'shell.legacy-feed': 'Team feed (missions and briefs)',
   'shell.views': 'Views',
   'shell.denied': 'Access not authorised: this address is not a member of the workspace.',
@@ -360,7 +360,7 @@ export const en = {
   'ui.roles-par-fichier': 'The roles of this workspace are managed in the role file, by the owner.',
   'ui.roles-poste-seul': 'This station has a single owner: there is no role to change here.',
   'ui.autorite-sans-reponse': 'The team authority did not answer within 10 s: the role is unchanged.',
-  'ui.roles-illisibles': 'The role table cannot be read: {reason}',
+  'ui.roles-illisibles': 'The role table cannot be read.',
   'ui.adresse-ascii': 'The address must be a plain e-mail address, without accents or spaces.',
 } as const
 
@@ -692,7 +692,7 @@ export const fr: Record<MndtKey, string> = {
   'shell.agents-none': 'Aucun agent dans cette organisation.',
   'shell.lane-missing': 'Votre lane privée n\'est pas encore disponible dans cet environnement.',
   'shell.advanced': 'Mode avancé',
-  'shell.advanced-hint': 'Ouvre l\'interface DSH complète : sessions, espaces et outils. Réservé au propriétaire.',
+  'shell.advanced-hint': 'Ouvre l\'interface complète : sessions, espaces et outils. Réservé au propriétaire.',
   'shell.legacy-feed': 'Fil de l\'équipe (missions et briefs)',
   'shell.views': 'Vues',
   'shell.denied': 'Accès non autorisé : cette adresse n\'est pas membre de l\'espace.',
@@ -726,7 +726,7 @@ export const fr: Record<MndtKey, string> = {
   'ui.roles-par-fichier': 'Les rôles de cet espace se gèrent dans le fichier des rôles, par l\'owner.',
   'ui.roles-poste-seul': 'Ce poste n\'a qu\'un owner : il n\'y a pas de rôle à changer ici.',
   'ui.autorite-sans-reponse': 'L\'autorité d\'équipe n\'a pas répondu en 10 s : le rôle est inchangé.',
-  'ui.roles-illisibles': 'La table des rôles est illisible : {reason}',
+  'ui.roles-illisibles': 'La table des rôles est illisible.',
   'ui.adresse-ascii': 'L\'adresse doit être une adresse e-mail simple, sans accent ni espace.',
 }
 

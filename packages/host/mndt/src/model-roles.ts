@@ -188,7 +188,8 @@ export function playedOn(
  */
 export function stepRole(suffix: string): StepRole {
   if (suffix === '' || suffix === 'r') return 'author'
-  if (suffix === 'v') return 'verifier'
+  // v2: the verifier asked once more when its verdict could not be read (C on #214).
+  if (suffix === 'v' || suffix === 'v2') return 'verifier'
   if (suffix === 's') return 'synthesis'
   if (suffix === 'cf' || suffix === 'cs') return 'council'
   if (/^c[pc][a-d]$/.test(suffix)) return 'councilMember'

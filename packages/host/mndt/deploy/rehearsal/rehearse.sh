@@ -31,6 +31,8 @@ repo=$(cd "$deploy/../../../.." && pwd)
 project=mndt-rehearsal
 # The members' computers: their images, their settings, their cleanup.
 . "$here/machines-rehearsal.sh"
+# The vault of the personal connections: a stand-in for Secret Manager, its checks (step 10).
+. "$here/vault-rehearsal.sh"
 # The rehearsal root is written freely (model.env, grants.json, chmod -R): never
 # an existing instance. Only a new or empty folder under the temporary directory.
 tmp_base=$(cd "${TMPDIR:-/tmp}" && pwd -P)
@@ -65,11 +67,13 @@ unplant_live() {
 
 cleanup() {
   unplant_live
+  # The reader's copies of the vault measure (vault-rehearsal.sh), whatever stopped the run.
+  rm -f "$root/vault-reader.keep" "$root/vault-reader.next" 2>/dev/null
   if [ "${KEEP:-0}" = 1 ] && [ "${unplanted_live:-0}" = 1 ]; then
     docker restart $project-workbench >/dev/null 2>&1 && echo "kept stack: the probe's witnesses removed, the workbench restarted (its session index is in memory)"
   fi
   if [ "${KEEP:-0}" != 1 ]; then
-    docker rm -f $project-gateway $project-workbench $project-fakellm $project-signer >/dev/null 2>&1
+    docker rm -f $project-gateway $project-workbench $project-fakellm $project-signer $project-fakesm >/dev/null 2>&1
     docker network rm ${project}_front ${project}_ingress ${project}_outside >/dev/null 2>&1
     machines_cleanup
   fi
@@ -129,6 +133,7 @@ page_ready() {
 # port, so the proxy also joins an "outside" network that does); the gateway
 # listens only there and publishes nothing.
 signed_override() {
+  vault_tls_make || die vault-tls "the vault stand-in's certificate could not be made (openssl)"
   cat > "$root/compose.override.yml" <<YML
 networks:
   outside: {}
@@ -136,6 +141,12 @@ services:
   workbench:
     # Nothing leaves this machine: the managed endpoint answers nowhere.
     extra_hosts: ["api.scaleway.ai:127.0.0.1"]
+    # The vault's stand-in (vault-rehearsal.sh), named for a rehearsal only: never in a tenant's compose.
+    environment:
+      MNDT_REHEARSAL: "1"
+      MNDT_VAULT_REHEARSAL_API: https://fakesm:8443
+      NODE_EXTRA_CA_CERTS: /opt/vault-tls/cert.pem
+    volumes: ["$vault_tls/cert.pem:/opt/vault-tls/cert.pem:ro"]
   fakellm:
     image: node:22-bookworm-slim
     command: ["node", "/opt/fake/fake-llm.mjs"]
@@ -149,6 +160,7 @@ services:
     volumes: ["$here:/opt/rehearsal:ro", "$root/etc/mndt/datanalysis/proxy_signature_key:/run/secrets/mndt-proxy-signature:ro"]
     ports: ["127.0.0.1:18080:8080"]
     networks: [ingress, outside]
+$(vault_override_service)
 YML
 }
 # The attack of the security report, from the workbench (where an agent's
@@ -200,12 +212,33 @@ health() {
   done
   return 1
 }
-workbench_log() { echo "--- last lines of the shell log (/run/mndt-launch/web.log)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; }
+# When the workbench does not answer: the shell's log, and the container's own (its entrypoint's
+# words before any shell log), kept in the rehearsal's root; lines naming a token are left out.
+workbench_log() {
+  echo "--- last lines of the shell log (/run/mndt-launch/web.log)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null | grep -v 'token='
+  docker logs $project-workbench 2>&1 | grep -v 'token=' > "$root/workbench-container.log"
+  echo "--- last lines of the container's log (kept whole in $root/workbench-container.log), state $(docker inspect -f '{{.State.Status}} restarts {{.RestartCount}}' $project-workbench 2>/dev/null)"
+  tail -15 "$root/workbench-container.log"
+}
 
+# The tenant's own script, as on the instance, into the rehearsal's root (again at step 10).
+tenant_render() {
+  MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
+    --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker
+}
+# The rendered compose, at the rehearsal's paths and images (again at step 10).
+rehearsal_compose() {
+  sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+      -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
+      -e "s#image: mndt-workbench:local#image: $image#" \
+      -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
+      -e "s#TRUSTED_HOST: equipe.datanalysis.re#TRUSTED_HOST: 127.0.0.1:18080#" \
+      "$app/docker-compose.yml" > "$root/compose.yml"
+  machines_rehearsal_compose "$root/compose.yml"
+}
 step "1. tenant, keys, routes, roles (root $root)"
 printf 'secret' > "$root/root/entra_client_secret"
-MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
-  --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker || die tenant "create-tenant.sh failed"
+tenant_render || die tenant "create-tenant.sh failed"
 # As create-tenant.sh does as root on the instance (chown 999): the memory's three
 # passwords to the base's uid, read by the base (initdb) and by memory-migrate. The
 # rehearsal runs unprivileged: a root container of the base's own image does it.
@@ -237,13 +270,7 @@ MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/mod
 fake_scaleway
 # An admin who is not the owner: missions and automations stay closed to them.
 printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
-sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
-    -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
-    -e "s#image: mndt-workbench:local#image: $image#" \
-    -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
-    -e "s#TRUSTED_HOST: equipe.datanalysis.re#TRUSTED_HOST: 127.0.0.1:18080#" \
-    "$app/docker-compose.yml" > "$root/compose.yml"
-machines_rehearsal_compose "$root/compose.yml"
+rehearsal_compose
 # Nothing of the rehearsal on the host's own /data: every mount of the space is under the rehearsal's root.
 leak=$(grep -nE '^\s*- /data/' "$root/compose.yml" | head -3)
 [ -z "$leak" ] || die host-data "the rehearsal's compose mounts the host's /data: $leak"
@@ -574,5 +601,8 @@ step "9. the members' computers (runtime $REHEARSAL_RUNTIME): the sidecar, its p
 bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?
 connector_secrets_check "$data" $project-workbench || machined=1
 
-[ "$granted" = 0 ] && [ "$machined" = 0 ] && [ "$proved" = 0 ] && [ "$page" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$seeded" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$imaged" = 0 ] && [ "$live" = 0 ]
+step "10. the vault of the personal connections: off without its reader, then on, Secret Manager stood in for"
+vault_checks; vaulted=$?
+
+[ "$vaulted" = 0 ] && [ "$granted" = 0 ] && [ "$machined" = 0 ] && [ "$proved" = 0 ] && [ "$page" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$seeded" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$imaged" = 0 ] && [ "$live" = 0 ]
 verdict=$?

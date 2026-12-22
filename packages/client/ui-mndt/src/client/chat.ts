@@ -71,6 +71,11 @@ export interface ChatChannel {
   readonly coordination?: unknown
   /** What the channel's agents read before answering (lot 3), read through `contextOf`. Members only. */
   readonly context?: unknown
+  /**
+   * What the reader may write on this channel (`{ context, coordination }`, contrat-contexte-get, A3),
+   * read through `channelWritesOf`. Absent or malformed: no write is offered (absence is refusal).
+   */
+  readonly can?: unknown
   /** The agents' space only (B7): whether it is paused, read through `pausedOf`; absent, no gesture. */
   readonly paused?: unknown
 }
@@ -333,6 +338,12 @@ export interface ChatFace {
   /** Erase a note for good (`DELETE /memory/:id`, owner). */
   eraseMemory?(id: string): Promise<void>
   /**
+   * Share the reader's own personal note with a channel they are a member of (`POST /memory/:id/scope`,
+   * `{ scope: { kind: 'group', id } }`): it becomes the channel's note. Refusals by code (not-personal,
+   * not-author, unknown-channel, not-a-member, not-found).
+   */
+  shareNote?(noteId: string, channelId: string): Promise<void>
+  /**
    * The reader's own connections (`GET /me/connections`, personal connectors), as served: read row
    * by row by connections.tsx. Never a value. Optional: the team page only.
    */
@@ -357,7 +368,8 @@ export interface ChatFace {
   /** Ask the core to put a `propose_role` card from a template in the reader's lane (creates nothing). */
   proposeRoleTemplate?(templateId: string): Promise<void>
   memory?(query: {
-    readonly scope: MemoryScope
+    /** Absent: every note the reader may read (the core's GET /memory without a scope). */
+    readonly scope?: MemoryScope
     readonly channelId?: string
     readonly agentId?: string
     readonly q?: string

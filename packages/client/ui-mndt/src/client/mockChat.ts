@@ -546,9 +546,25 @@ export function createMockChat(
       },
     }),
     ...(seed.memory === undefined ? {} : {
-      memory(query: { readonly scope: string; readonly q?: string }) {
+      shareNote(noteId: string, channelId: string) {
+        return settle(() => {
+          const note = memory.get(noteId)
+          if (note === undefined) throw new ChatRefusal('note introuvable', 404, 'not-found')
+          if (note.createdBy !== seed.you) throw new ChatRefusal('seul l’auteur d’une note la partage', 403, 'not-author')
+          if ((note.scope as { kind?: string } | undefined)?.kind !== 'person') {
+            throw new ChatRefusal('seule une note personnelle se partage ainsi', 403, 'not-personal')
+          }
+          const channel = channels.get(channelId)
+          if (channel === undefined || channel.kind === 'solo') throw new ChatRefusal('ce canal n’existe pas', 404, 'unknown-channel')
+          if (!channel.members.includes(seed.you)) throw new ChatRefusal('tu n’es pas membre de ce canal', 403, 'not-a-member')
+          memory.set(noteId, { ...note, scope: { kind: 'group', id: channelId } })
+        })
+      },
+      memory(query: { readonly scope?: string; readonly q?: string }) {
         return settle(() => ({
-          notes: [...memory.values()].filter(n => (n.scope as { kind?: string } | undefined)?.kind === query.scope
+          // No scope: every note, as the core serves them to a reader who may read them all.
+          notes: [...memory.values()].filter(n => (query.scope === undefined
+            || (n.scope as { kind?: string } | undefined)?.kind === query.scope)
             && (query.q === undefined || String(n.text).toLowerCase().includes(query.q.toLowerCase()))),
         }))
       },
@@ -695,6 +711,8 @@ export function createMockChat(
                 ...t,
                 status: 'refused' as const,
                 reason: 'Plafond mensuel atteint',
+                // As the core puts it (packages/host/mndt/src/turns.ts, ceilingRefusal): a category, so its sentence is shown.
+                reasonKind: 'refused',
               }
             }
             return {

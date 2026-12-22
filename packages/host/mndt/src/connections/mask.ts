@@ -28,13 +28,16 @@
  *
  * A key's alphabet takes in `! * ' ( ) ~`, which a URL carries raw. Known keys of fewer than 8
  * characters are not sought: the vault never keeps one (keyShape). A writer's known keys are
- * one per catalog connector at most (keysOf; more is refused here): the cost stays O(text × 5).
+ * {@link MAX_KNOWN_KEYS} at most, one per file they hold, the catalog's or not (keysOf; more is
+ * refused there and here): the cost stays O(text × MAX_KNOWN_KEYS).
  */
 
-import { CONNECTIONS } from './catalog.ts'
-
-/** The most keys a writer holds: one per catalog connector. */
-export const MAX_KNOWN_KEYS = CONNECTIONS.length
+/**
+ * The most keys a writer's message is masked for: one per connection file they hold, a
+ * connector out of the catalog included (one dropped from it since, or written by hand).
+ * A writer holding more files is refused (keysOf), never masked for a part of them.
+ */
+export const MAX_KNOWN_KEYS = 16
 
 /** What replaces a masked key. */
 export const MASKED = '[clé masquée]'
@@ -196,7 +199,7 @@ function findKey(text: Normalized, key: Uint8Array, found: { start: number; end:
  */
 function maskKnown(text: string, known: readonly string[]): { readonly text: string; readonly masked: number } {
   const keys = [...new Set(known.map(key => key.replace(/\s+/g, '')))].filter(key => key.length >= 8)
-  // One key per catalog connector at most (keysOf): the cost stays O(text × connectors).
+  // One key per file held, MAX_KNOWN_KEYS at most (keysOf): the cost stays O(text × MAX_KNOWN_KEYS).
   if (keys.length > MAX_KNOWN_KEYS) throw new Error(`mndt: ${keys.length} known keys given to the masking, ${MAX_KNOWN_KEYS} at most`)
   if (keys.length === 0) return { text, masked: 0 }
   const found: { start: number; end: number }[] = []

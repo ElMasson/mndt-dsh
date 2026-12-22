@@ -144,6 +144,9 @@ export function createHttpChat(
     createSkill: async markdown => writtenOf(await post<Record<string, unknown>>('/skills', { markdown })),
     updateSkill: async (slug, change) => writtenOf(await post<Record<string, unknown>>(`/skills/${id(slug)}`, change)),
     eraseMemory: async (noteId) => { await remove<unknown>(`/memory/${id(noteId)}`) },
+    shareNote: async (noteId, channelId) => {
+      await post<unknown>(`/memory/${id(noteId)}/scope`, { scope: { kind: 'group', id: channelId } })
+    },
     connections: async () => get<unknown>('/me/connections'),
     connectKey: async (connector, key) => { await post<unknown>(`/me/connections/${id(connector)}/key`, { key }) },
     disconnect: async (connector) => { await remove<unknown>(`/me/connections/${id(connector)}`) },
@@ -166,7 +169,9 @@ export function createHttpChat(
       const at = 'channelId' in query ? `?channelId=${id(query.channelId)}` : 'agentId' in query ? `?agentId=${id(query.agentId)}` : ''
       const body = await get<{ schedules?: unknown }>(`/schedules${at}`)
       const rows: unknown = body.schedules
-      return Array.isArray(rows) ? rows.map((row: unknown) => row) : []
+      // A body that is no list is not served (C, 11/12 and on #211): refused, never read as « no task ».
+      if (!Array.isArray(rows)) throw new ChatRefusal('the task list is not readable', 502, 'unreadable')
+      return rows.map((row: unknown) => row)
     },
     pauseSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/pause`, {}) },
     resumeSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/resume`, {}) },

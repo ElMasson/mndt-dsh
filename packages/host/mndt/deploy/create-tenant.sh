@@ -31,11 +31,20 @@
 #                              ranges the computers never reach (default: the public
 #                              address from the host's Scaleway metadata; without
 #                              either, nothing is rendered)
+#   --enforce-personal-connections
+#                              a turn leaves out a catalog connector its actor has
+#                              not connected (MNDT_PERSONAL_CONNECTIONS=1); only with
+#                              the vault's reader below, and only once each
+#                              connector's launcher takes its actor's key
 #   --no-docker                render and install the files, start nothing
+# The members' personal connections (« Mes connecteurs ») are on when
+# /etc/mndt/<slug>/vault-reader.env exists (root, mode 600: SCW_SECRET_KEY,
+# MNDT_VAULT_SECRET_ID, MNDT_VAULT_REGION=fr-par), put there by hand: it is
+# mounted read-only in the workbench alone. Without it, they stay off.
 # Environment: MNDT_ROOT prefixes every absolute path (tests render into a temporary root).
 set -euo pipefail
 
-usage() { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+usage() { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
 
 [ $# -ge 2 ] || usage
 slug=$1; domain=$2; shift 2
@@ -48,7 +57,7 @@ slug=$1; domain=$2; shift 2
 owner=''; email_domains=''; entra_tenant='5ed9c3e0-522a-46fa-978a-dd6bc245d710'
 client_id=''; client_secret_file=/etc/oauth2-proxy/client_secret; client_conf=/etc/oauth2-proxy/governance.cfg
 traefik_network=traefik; trusted_proxy=172.16.0.0/12; image=mndt-workbench:local; docker=1
-org_name=''; env_name=''
+org_name=''; env_name=''; enforce_personal=0
 machines_image=mndt-machines:local; pc_image=mndt-pc:local; egress_extra=''
 # The memory base's image: the production one, pinned by digest.
 memory_image=pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
@@ -68,6 +77,7 @@ while [ $# -gt 0 ]; do
     --egress-deny) egress_extra=$2; shift 2 ;;
     --org-name) org_name=$2; shift 2 ;;
     --env) env_name=$2; shift 2 ;;
+    --enforce-personal-connections) enforce_personal=1; shift ;;
     --no-docker) docker=0; shift ;;
     -h|--help) usage 0 ;;
     *) echo "unknown option: $1" >&2; usage ;;
@@ -102,6 +112,58 @@ memory_backups="/data/mndt/$slug/memory-backups"
 unset MNDT_EMAILS_UNPRIVILEGED
 if [ -z "$root" ] && [ "$(id -u)" != 0 ]; then
   echo "refused: run create-tenant.sh as root; nothing was written" >&2; exit 1
+fi
+
+# The vault of the members' personal connections: its reader's file, put by hand
+# (never written here), mounted read-only in the workbench alone when it exists.
+# Checked before anything is written: a file others may read would be refused by
+# the workbench anyway (« exposed »), so it is refused here, said plainly.
+vault_reader="$root$conf/vault-reader.env"
+vault=0
+if [ -e "$vault_reader" ] || [ -L "$vault_reader" ]; then
+  if [ -L "$vault_reader" ] || [ ! -f "$vault_reader" ]; then
+    echo "refused: $conf/vault-reader.env is not a plain file; nothing was written" >&2; exit 1
+  fi
+  if [ $(( 0$(stat -c %a "$vault_reader") & 077 )) != 0 ]; then
+    echo "refused: $conf/vault-reader.env is readable beyond its owner (chmod 600 it); nothing was written" >&2; exit 1
+  fi
+  # The API's origin is Scaleway's, fixed: a reader that names one (a rehearsal's, copied) is refused here,
+  # before anything is written, as the workbench would refuse it (C on #209). Its name only is read.
+  # grep reads the whole file (never -q in a pipe: under pipefail, an early exit makes tr fail with 141
+  # and the refusal is skipped; C on the integration).
+  if tr -d '\r' < "$vault_reader" | grep -E '^[[:space:]]*(export[[:space:]]+)?MNDT_VAULT_API[[:space:]]*([=:#]|$)' >/dev/null; then
+    echo "refused: $conf/vault-reader.env names MNDT_VAULT_API, which is never read from it (the origin is Scaleway's); remove that line; nothing was written" >&2; exit 1
+  fi
+  # Owned by who renders the tenant (root, in production): a file another account wrote could be changed behind it.
+  if [ "$(stat -c %u "$vault_reader")" != "$(id -u)" ]; then
+    if [ "$(id -u)" = 0 ]; then
+      echo "refused: $conf/vault-reader.env is not owned by root (chown root:root it); nothing was written" >&2; exit 1
+    fi
+    echo "refused: $conf/vault-reader.env is not owned by $(id -un), who runs this (chown it); nothing was written" >&2; exit 1
+  fi
+  vault=1
+fi
+# The vault was mounted and its reader's file is gone: said before anything is written,
+# since a member holding a connection then cannot post (503 vault-unavailable).
+vault_lost=0
+if [ "$vault" = 0 ] && [ -f "$root$app/docker-compose.yml" ] && grep -q 'mndt-vault-reader' "$root$app/docker-compose.yml"; then
+  vault_lost=1
+fi
+if [ "$enforce_personal" = 1 ] && [ "$vault" = 0 ]; then
+  echo "refused: --enforce-personal-connections needs $conf/vault-reader.env; nothing was written" >&2; exit 1
+fi
+
+# model.env reaches the workbench's environment whole (env_file): never a variable that would
+# point the vault's reader elsewhere or weaken TLS (C on #209). Named when refused, never its value.
+if [ -f "$root$data/model.env" ]; then
+  for name in MNDT_REHEARSAL MNDT_VAULT_REHEARSAL_API NODE_EXTRA_CA_CERTS NODE_OPTIONS NODE_TLS_REJECT_UNAUTHORIZED; do
+    # Every form Compose's env_file reads: NAME=…, NAME: …, NAME alone (taken from the host), after
+    # `export`, spaces or tabs, a trailing comment (NAME # …), CRLF line ends included; never a comment
+    # line (#NAME=) nor NAME_X.
+    if tr -d '\r' < "$root$data/model.env" | grep -E "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*([=:#]|\$)" >/dev/null; then
+      echo "refused: $data/model.env sets $name, which the workbench may not take from it (a rehearsal's or Node's own setting); remove that line; nothing was written" >&2; exit 1
+    fi
+  done
 fi
 
 # The space's models by role (roles.json), checked before anything is written, as
@@ -158,9 +220,9 @@ if [[ ! $egress_deny =~ ^[0-9a-fA-F.:/,]+$ ]]; then echo "--egress-deny: address
 # The options of the previous run, said when they differ, before writing: a rerun
 # without --org-name, --env or --image would otherwise apply the defaults in silence.
 options_file="$root$app/.create-tenant.options"
-options_now=$(printf 'owner=%s\nemail-domains=%s\nentra-tenant=%s\nclient-id=%s\ntraefik-network=%s\ntrusted-proxy=%s\nimage=%s\norg-name=%s\nenv=%s\nmachines-image=%s\npc-image=%s\negress-deny=%s\n' \
+options_now=$(printf 'owner=%s\nemail-domains=%s\nentra-tenant=%s\nclient-id=%s\ntraefik-network=%s\ntrusted-proxy=%s\nimage=%s\norg-name=%s\nenv=%s\nmachines-image=%s\npc-image=%s\negress-deny=%s\nenforce-personal-connections=%s\n' \
   "$owner" "$email_domains" "$entra_tenant" "${client_id:-(from $client_conf)}" "$traefik_network" "$trusted_proxy" "$image" "$org_name" "$env_name" \
-  "$machines_image" "$pc_image" "$egress_extra")
+  "$machines_image" "$pc_image" "$egress_extra" "$enforce_personal")
 if [ -f "$options_file" ]; then
   while IFS='=' read -r name before; do
     now=$(printf '%s\n' "$options_now" | sed -n "s/^$name=//p")
@@ -244,7 +306,12 @@ tools=(approvals-mcp.mjs mcp-proxy.mjs office365-mcp.mjs facts-mcp.mjs)
 # would ignore an option it does not know (« --discover ») and print a success.
 checks=(mcp-check.mjs)
 tools_code=$( { for tool in "${tools[@]}"; do cat "$here/connectors/$tool"; done; cat "$here/machine-mcp.mjs" "$here/workbench-entrypoint.sh"; } | sha256sum | cut -c1-16)
-render_with_proxy() { render "$1" | sed -e "s|__PROXY_CONF__|$proxy_conf|g"; }
+render_with_proxy() { render "$1" | sed -e "s|__PROXY_CONF__|$proxy_conf|g" | vault_lines; }
+# The lines of the vault's reader (marked « #__VAULT__ »): kept, their mark dropped,
+# when the reader's file exists; otherwise not rendered at all, as before it.
+vault_lines() {
+  if [ "$vault" = 1 ]; then sed -e 's| #__VAULT__$||' -e "s|__PERSONAL_CONNECTIONS__|$enforce_personal|g"; else sed -e '/#__VAULT__$/d'; fi
+}
 render() {
   sed -e "s|__SLUG__|$slug|g" -e "s|__DOMAIN__|$domain|g" -e "s|__OWNER__|$owner|g" \
       -e "s|__APP__|$app|g" -e "s|__CONF__|$conf|g" -e "s|__DATA__|$data|g" \
@@ -388,6 +455,15 @@ printf '%s\n' "$options_now" > "$options_file"
 echo "tenant $slug rendered: https://$domain (owner $owner, sign-in for the addresses of grants.json within $email_domains)"
 echo "  the members' computers: $machines_image starts $pc_image under gVisor (build-machines.sh); never reached: $egress_deny"
 echo "  register the redirect URI https://$domain/oauth2/callback on the Entra application"
+if [ "$vault" = 1 ]; then
+  echo "  personal connections on: $conf/vault-reader.env mounted read-only in the workbench (a turn $( [ "$enforce_personal" = 1 ] && echo 'leaves out a connector its actor has not connected' || echo "keeps the space's own account" ))"
+elif [ "$vault_lost" = 1 ]; then
+  echo "  WARNING personal connections now OFF: $conf/vault-reader.env is gone, the vault is no longer mounted."
+  echo "    Every member who holds a connection cannot post until it is back (503 vault-unavailable): put the file back"
+  echo "    (root, mode 600) and run this again, or remove their connections (DEPLOYMENT.md, « Coffre »)."
+else
+  echo "  personal connections off: no $conf/vault-reader.env (root, mode 600) to mount"
+fi
 echo "  fill in $data/model.env before the first agent turn"
 echo "  then, once the stack runs: tenant/seed-team.sh $slug --owner $owner"
 echo "  after each change of grants.json, as root (the proxy reloads the list without a restart):"

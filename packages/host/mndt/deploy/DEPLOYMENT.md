@@ -791,3 +791,34 @@ Puis, sur l'instance, avec les deux valeurs retenues dans `model.env` :
 
 `--print` montre le bloc sans l'écrire. On l'écrit (sans `--print`) une fois le
 résultat validé.
+
+## Coffre des connexions personnelles (douzième)
+
+« Mes connecteurs » ne s'allume que si l'instance a le lecteur du coffre :
+
+1. Dans la console Scaleway, projet `mndt-coffre` : le secret `mndt-datanalysis-vault-key` (32 octets, ou leur base64), et une application IAM qui ne peut que lire ses versions. Sa clé secrète n'est affichée qu'une fois.
+2. Sur l'instance, en root : `/etc/mndt/datanalysis/vault-reader.env`, mode 600, avec trois lignes `SCW_SECRET_KEY=…`, `MNDT_VAULT_SECRET_ID=…`, `MNDT_VAULT_REGION=fr-par`. `create-tenant.sh` refuse un fichier lisible par d'autres.
+3. Relancer `create-tenant.sh` avec les mêmes arguments : le fichier est monté en lecture seule dans le seul workbench (`/run/secrets/mndt-vault-reader`, hors de `/state` et de `/etc`), avec `MNDT_VAULT_READER_FILE`. `MNDT_PERSONAL_CONNECTIONS` vaut `0` : un tour garde le compte de l'espace tant que les lanceurs ne prennent pas la clé de leur acteur (`--enforce-personal-connections` le passe à `1`).
+4. Le journal du workbench dit `vault key loaded (version N)`. Sans le fichier, il dit `the personal connections are off`, et rien ne change par rapport à la onzième, **tant qu'aucun membre n'a de connexion**. Un membre qui en a déjà une ne peut plus poster (503 `vault-unavailable`) : voir « Coffre retiré ou Secret Manager muet » ci-dessous.
+
+Si Secret Manager ne répond pas, les connexions restent enregistrées mais inutilisables, et un message d'un membre qui en a une est refusé (503, `vault-unavailable`) : rien n'est gardé en clair. La lecture est retentée toutes les 5 minutes.
+
+**Coffre retiré ou Secret Manager muet : un membre qui a une connexion ne peut plus poster nulle part.**
+- L'API répond `503` avec le code `vault-unavailable` à chacun de ses messages, dans tous les canaux et dans sa lane. L'écran en fait une phrase.
+- Le journal du workbench dit pourquoi : `vault reader file absent`, `unreadable`, `malformed (…)` ou `readable by others`, ou bien `Secret Manager not reached (…)`. La valeur n'est jamais écrite.
+- `create-tenant.sh` relancé sans le fichier, alors que le coffre était monté, l'annonce par `WARNING personal connections now OFF`.
+- Deux sorties possibles :
+  1. remettre le fichier (root, mode 600), puis relancer `create-tenant.sh` ;
+  2. faire retirer leurs connexions par les membres (« Mes connecteurs », Déconnecter). Cela marche sans clé, et aussi pour un connecteur sorti du catalogue.
+
+**Modifier le fichier du lecteur : redémarrer le workbench ensuite.**
+- Le fichier est monté seul. Une rotation par renommage (éditeur, `mv`) n'est donc pas vue par le conteneur, qui garde l'ancien fichier. Mesuré en répétition (`vault-file-measured`) : après un `mv` d'un nouveau fichier, le workbench en marche lit toujours l'ancien ; il ne lit le nouveau qu'après `docker restart`. Une nouvelle clé ne prend donc effet qu'au redémarrage.
+- Après toute modification (nouvelle clé IAM, autre secret), lancer `docker compose -f /opt/mndt/datanalysis/docker-compose.yml restart workbench`.
+  - C'est le compose que rend `create-tenant.sh` (`/opt/mndt/<slug>/docker-compose.yml`, projet `mndt-<slug>`).
+  - Le conteneur s'appelle donc `mndt-datanalysis-workbench-1`, car le gabarit ne fixe pas son nom.
+- **Clé IAM suspecte : la révoquer d'abord chez Scaleway.**
+  - Désactiver ou supprimer la clé API de l'application IAM, dans la console, projet `mndt-coffre`.
+  - Ensuite seulement, toucher au fichier. Mesuré en répétition : un `rm` sur l'hôte ne coupe rien tant que le workbench tourne, il continue de lire l'ancien fichier. C'est le redémarrage suivant qui échoue : le workbench ne repart pas et mndt reste arrêté jusqu'à ce que le fichier soit remis. Pour changer de clé, écrire le nouveau fichier à la place de l'ancien (root, mode 600), puis redémarrer le workbench ; ne jamais redémarrer entre un `rm` et la remise du fichier.
+  - Après la révocation, Secret Manager répond `unauthorized`. Le workbench oublie alors les clés déjà lues dans les 5 minutes, à sa lecture suivante.
+- Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser par `create-tenant.sh`, avant toute écriture, quelle que soit sa forme (`NOM=`, `NOM:`, `NOM` seul). Au démarrage, le workbench la refuse aussi, mais seulement sous la forme `NOM=` : l'adresse de Secret Manager est figée, https://api.scaleway.com.
+- `model.env` ne doit poser ni `NODE_TLS_REJECT_UNAUTHORIZED` (sauf `1`), ni `NODE_EXTRA_CA_CERTS`, ni de `NODE_OPTIONS` autre que celui de l'image. `create-tenant.sh` les refuse ; s'ils sont ajoutés après coup, le workbench refuse d'ouvrir le coffre et le journal nomme la variable (`vault reader refused: …`).

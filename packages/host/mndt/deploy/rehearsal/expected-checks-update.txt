@@ -63,6 +63,7 @@ shell-ws
 skill-in-prompt
 still-serves
 team-no-mux
+screens-directs-roles
 team-page
 tools-after-restart
 tools-current
@@ -86,3 +87,11 @@ memory-notes-scopes
 memory-notes-once
 memory-dump-notes
 plugin-loaded
+vault-off-kept
+update-setup
+update-outage
+update-data-kept
+update-old-scope-card
+update-old-task-card
+update-old-task-runs
+update-rollback-measured

@@ -196,10 +196,13 @@ describe('the thread', () => {
         state: 'rejected', decidedBy: 'stephane@datanalysis.re', decidedAt, reason: 'pas avant la revue',
       },
     ]))
+    // Decided, each folds into one line in the thread (α); opened, the whole card says who and when.
+    await waitFor(() => { expect(screen.getAllByTestId('card-decided-line')).toHaveLength(2) })
+    for (const line of screen.getAllByTestId('card-decided-line')) fireEvent.click(line)
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(2) })
     const [approved, refused] = screen.getAllByTestId('chat-card')
     expect(within(approved!).getByTestId('chat-card-decision').textContent).toMatch(/^Approved by stephane · /u)
-    expect(within(refused!).getByTestId('chat-card-decision').textContent).toMatch(/^Rejected by stephane · /u)
+    expect(within(refused!).getByTestId('chat-card-decision').textContent).toMatch(/^Declined by stephane · /u)
     expect(refused!.textContent).toContain('pas avant la revue')
     expect(within(approved!).queryAllByRole('button')).toHaveLength(0)
     expect(within(refused!).queryAllByRole('button')).toHaveLength(0)
@@ -227,7 +230,10 @@ describe('the thread', () => {
     const chat = double()
     chat.messages = () => Promise.reject(new Error('channel_not_found'))
     render(thread(chat))
-    expect((await screen.findByRole('alert')).textContent).toContain('channel_not_found')
+    // Fixed words, never the core's sentence (C on #211).
+    const said = (await screen.findByRole('alert')).textContent
+    expect(said).toContain('The workspace refused this action.')
+    expect(said).not.toContain('channel_not_found')
     expect(screen.queryByTestId('chat-empty')).toBeNull()
   })
 
@@ -343,7 +349,7 @@ describe('deleting one\'s own message (R-16)', () => {
     const mine = await screen.findByTestId('chat-message')
     fireEvent.click(within(mine).getByRole('button', { name: 'Delete' }))
     fireEvent.click(within(mine).getByRole('button', { name: 'Confirm the deletion' }))
-    expect((await within(mine).findByRole('alert')).textContent).toBe('not_the_author')
+    expect((await within(mine).findByRole('alert')).textContent).toBe('The workspace refused this action.')
     expect(within(mine).getByText('bonjour')).toBeTruthy()
   })
 })
@@ -407,7 +413,7 @@ describe('an agent\'s answer is read, not shown as raw Markdown', () => {
 })
 
 describe('the cause of a turn, said in the page\'s words first', () => {
-  it('a failed turn never shows the engine\'s raw cause; a refusal keeps the Host\'s own', async () => {
+  it('without the core\'s category, no raw cause is shown, whatever the status (C on #211)', async () => {
     const chat = double()
     const failed = await chat.post('chn_1', '@assistant un tour qui échoue')
     const refused = await chat.post('chn_1', '@assistant un tour refusé')
@@ -421,11 +427,14 @@ describe('the cause of a turn, said in the page\'s words first', () => {
     })
     chat.changes = () => Promise.resolve({ messages: [], cursor: AT })
     render(thread(chat))
-    await waitFor(() => { expect(screen.getAllByTestId('chat-turn-reason')).toHaveLength(2) })
-    const [first, second] = screen.getAllByTestId('chat-turn-reason')
+    await waitFor(() => { expect(screen.getAllByTestId('chat-turn-reason')).toHaveLength(1) })
+    const [first] = screen.getAllByTestId('chat-turn-reason')
     // An older turn without the core's category: never the provider's raw text, « unexpected ending ».
     expect(first!.textContent).toBe('unexpected ending')
-    expect(second!.textContent).toBe('Plafond mensuel atteint pour @assistant')
+    // A refused turn without a category: its status line alone, never the reason as carried.
+    const refusedLine = document.querySelector('[data-testid="chat-turn"][data-status="refused"]')
+    expect(refusedLine?.textContent).toBe('The agent\'s turn was refused')
+    expect(document.body.textContent).not.toContain('Plafond mensuel atteint')
   })
 
   it('every ending passes the one rule: a category without a sentence says its word, in any status', async () => {
@@ -459,6 +468,7 @@ describe('times and numbers follow the page language, not the browser', () => {
         id: 'apr_1', kind: 'tool', title: 'Brouillon', requestedBy: 'assistant', requestedAt: AT, channelId: 'chn_1', messageId: sent.id,
         state: 'approved', decidedBy: 'stephane@datanalysis.re', decidedAt,
       }]))
+      fireEvent.click(await screen.findByTestId('card-decided-line'))
       const decision = await screen.findByTestId('chat-card-decision')
       const french = new Date(decidedAt).toLocaleTimeString('fr', { hour: '2-digit', minute: '2-digit' })
       expect(decision.textContent).toContain(french)

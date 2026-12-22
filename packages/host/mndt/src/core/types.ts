@@ -139,9 +139,37 @@ export interface MemoryNote {
   readonly createdBy: string
 }
 
+/** Every action that touches the outside world, so a person must decide it: the one list. */
+export const APPROVAL_ACTIONS = [
+  'send-email', 'publish', 'spend', 'delete', 'propose_agent', 'propose_context', 'propose_schedule',
+  'propose_memory', 'propose_memory_scope', 'propose_connection',
+] as const
+
 /** An action that touches the outside world, so a person must decide it. */
-export type ApprovalAction = 'send-email' | 'publish' | 'spend' | 'delete' | 'propose_agent' | 'propose_context' | 'propose_schedule'
-  | 'propose_memory' | 'propose_memory_scope' | 'propose_connection'
+export type ApprovalAction = typeof APPROVAL_ACTIONS[number]
+
+/**
+ * Which cards a direct may hold (C on #213), one line per action, so that a new kind
+ * cannot be added without saying (the compiler asks for it):
+ * - refused: a direct has no context nor coordination (propose_context), no task runs
+ *   later in its name (propose_schedule), and an agent is a space's decision, taken where
+ *   a decider reads it (propose_agent);
+ * - allowed: its people's own notes (propose_memory, propose_memory_scope: the base's
+ *   rules), their own account (propose_connection, filed in their lane), and the actions
+ *   that leave the building, decided by a participant.
+ */
+export const DIRECT_CARDS: Readonly<Record<ApprovalAction, 'allowed' | 'refused'>> = {
+  'send-email': 'allowed',
+  publish: 'allowed',
+  spend: 'allowed',
+  delete: 'allowed',
+  propose_agent: 'refused',
+  propose_context: 'refused',
+  propose_schedule: 'refused',
+  propose_memory: 'allowed',
+  propose_memory_scope: 'allowed',
+  propose_connection: 'allowed',
+}
 
 /**
  * What a propose_connection card proposes (contract of 04/12, §4): a connector of the
@@ -328,8 +356,11 @@ export interface RouteMark {
   readonly unreachable?: { readonly since: string; readonly until: string }
 }
 
-/** A team channel, or one person's own lane. */
-export type ChannelKind = 'team' | 'solo'
+/**
+ * A team channel, one person's own lane, or a direct: a conversation of a few
+ * people, readable by them alone, with no title, context, coordination nor settings.
+ */
+export type ChannelKind = 'team' | 'solo' | 'direct'
 
 /** A conversation shared by its members, people and agents. */
 export interface Channel {
@@ -746,6 +777,8 @@ export interface Message {
   readonly mission?: MessageMission
   /** On an agent's answer: what the host says of it, beside its text. */
   readonly notice?: MessageNotice
+  /** On a system message of a direct: a fact the screen says in a fixed sentence (someone left). */
+  readonly systemEvent?: { readonly kind: 'left'; readonly who: string }
 }
 
 /**
@@ -868,6 +901,5 @@ export function isMissionStatus(value: unknown): value is MissionStatus {
 
 /** @param value - the candidate action. @returns true when it leaves the building. */
 export function needsApproval(value: string): value is ApprovalAction {
-  return value === 'send-email' || value === 'publish' || value === 'spend' || value === 'delete' || value === 'propose_agent' || value === 'propose_context'
-    || value === 'propose_schedule' || value === 'propose_memory' || value === 'propose_memory_scope' || value === 'propose_connection'
+  return (APPROVAL_ACTIONS as readonly string[]).includes(value)
 }

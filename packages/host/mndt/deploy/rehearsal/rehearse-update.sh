@@ -200,6 +200,7 @@ fake_scaleway() {
     echo "KO  routes-real-scaleway  rendering $real, template $template, rehearsal copy $copied: the fake URL must stay in the rehearsal's copy"
   fi
 }
+. "$here/update-measures.sh"
 step() { last_step=$*; printf '\n== %s\n' "$*"; }
 health() {
   for _ in $(seq 1 "${1:-80}"); do
@@ -299,7 +300,7 @@ fi
 step "A2. the instance as installed at $old_ref: its own seed-team.sh, then an automation briefing run by the owner"
 own
 seed "$old"; echo "old seed-team.sh exit $?"
-if health 80; then echo "installed: the API answers"; else echo "KO installed-api  the installed instance does not answer"; exit 1; fi
+if health 80; then echo "installed: the API answers"; else echo "KO installed-api  the installed instance does not answer"; docker logs $project-workbench 2>&1 | grep -v 'token=' > "$root/workbench-container.log"; tail -15 "$root/workbench-container.log"; exit 1; fi
 # On the old version a briefing is the team's (createdBy « scheduler »,
 # visibility team): after the update it must no longer reach a non-owner.
 # The old version's briefing, run by the owner: an automation up to the eighth (auto_briefing, answered
@@ -435,6 +436,8 @@ cp -a "$app" "$root/backup/compose" && backup_etc \
   && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/data/" \
   || die backup "the guide's backups could not be made"
 for f in automations.json roles.json; do if [ -e "$data/$f" ]; then cp -a "$data/$f" "$root/backup/data/"; fi; done
+step "A4. what the eleventh holds, measured; a member starts polling the page"
+measure_before
 # When the update starts: a copy the new version made would be dated after it.
 update_started=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
@@ -492,7 +495,7 @@ patch_before=$(sha256sum < "$web_patch" 2>/dev/null)
 MNDT_HOME=$data python3 "$app/gateway/render-connectors.py"; rendered=$?; echo "installed renderer exit $rendered"
 # As install-connectors.sh: a restart only when the renderer changed the patch.
 if [ "$(sha256sum < "$web_patch" 2>/dev/null)" != "$patch_before" ]; then echo "the renderer changed the patch: restart"; keep_log; docker restart $project-workbench >/dev/null; else echo "the renderer changed nothing"; fi
-if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null; fi
+if health 80; then echo "the workbench answers"; else echo "KO workbench-answers  the workbench does not answer"; echo "workbench: $(state)"; docker exec $project-workbench tail -15 /run/mndt-launch/web.log 2>/dev/null | grep -v 'token='; docker logs $project-workbench 2>&1 | grep -v 'token=' > "$root/workbench-container.log"; echo "--- the container's log, kept in $root/workbench-container.log:"; tail -15 "$root/workbench-container.log"; fi
 
 # The proof that the plugin loaded (the tenth jump's lesson): dsh's log of this
 # start says « host-mndt: loaded, memory schema N », N the tree's last migration,
@@ -506,6 +509,21 @@ for _ in $(seq 1 30); do
   grep -aq 'host-mndt: loaded\|host-mndt: failed\|failed to import' "$loaded_log" && break; sleep 2
 done
 plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}" "$loaded_start"; rm -f "$loaded_log"
+# The personal connections, new with the twelfth: an instance updated without the vault's
+# reader (/etc/mndt/<slug>/vault-reader.env, put by hand) keeps them off, as before it: no
+# line of the vault in its compose, the workbench says so once, every row unusable.
+vault_lines=$(grep -c 'vault-reader\|MNDT_VAULT_READER_FILE\|MNDT_PERSONAL_CONNECTIONS' "$app/docker-compose.yml") || vault_lines=0
+vault_said=0
+for _ in $(seq 1 30); do
+  vault_said=$( { docker exec $project-workbench sh -c 'cat "$DSH_MNDT_WEB_LOG.1" "$DSH_MNDT_WEB_LOG" 2>/dev/null'; docker logs $project-workbench 2>&1; } | grep -ac 'no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off') || vault_said=0
+  [ "$vault_said" -ge 1 ] && break; sleep 2
+done
+vault_rows=$(curl -s -m 20 -H "x-forwarded-email: $owner" http://127.0.0.1:18080/mndt-api/me/connections | jq -r '[.connections[]?.usable] | unique | join(",")' 2>/dev/null)
+if [ "$vault_lines" = 0 ] && [ "$vault_said" -ge 1 ] && [ "$vault_rows" = false ]; then
+  echo "OK  vault-off-kept  updated without a reader's file: nothing of the vault in the compose, « the personal connections are off » said, every row usable: false"
+else
+  echo "KO  vault-off-kept  compose lines $vault_lines, said $vault_said, rows usable « $vault_rows »"
+fi
 
 # The space's models by role, on an instance that had none: create-tenant.sh wrote
 # the default policy (or kept the operator's, byte for byte), the workbench is
@@ -519,6 +537,9 @@ case "$roles_read" in
 esac
 if [ "$roles_ok" = 1 ]; then echo "OK  roles-installed  before the update: ${roles_before%% *}; the workbench reads its policy: $roles_read"
 else echo "KO  roles-installed  before the update: ${roles_before%% *}, kept $roles_kept; the workbench reads « $roles_read »"; fi
+
+# The objects as the update left them, before the checks below write their own (B7 compares).
+measure_snapshot
 
 step "B3 bis. the memory: its secrets, memory-migrate, the old notes copied once and where they belong, a dump that carries them"
 # The base's four secrets: written by this version's create-tenant.sh, 400, the base's uid (999). Their values are never read here.
@@ -670,6 +691,8 @@ MNDT_REHEARSAL_CATALOG="$app/gateway/catalog.json" node "$here/drive.mjs" "$play
 # A drive that dies prints no KO for the checks it never reached: say it, or
 # the TOTAL reads ko=0 over a run cut short.
 [ "$driven" = 0 ] || echo "KO  drive-exit  drive.mjs exited $driven: the checks after its last line were not run"
+step "B7. what a member saw, the data kept, the eleventh's scope card"
+measure_after; measured=$?
 # The drive ran a briefing on the updated instance: done, under the new policy.
 briefings_after=$(briefings_done)
 if [ "$briefings_before" != '?' ] && [ "$briefings_after" != '?' ] && [ "$briefings_after" -gt "$briefings_before" ]; then
@@ -682,5 +705,8 @@ step "B6. the members' computers, new with this version (runtime $REHEARSAL_RUNT
 bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?
 connector_secrets_check "$data" $project-workbench || machined=1
 
-[ "$page" = 0 ] && [ "$machined" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$broke" = 1 ] && [ "$seeded" = 0 ] && [ "$rendered" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$gone" = 0 ] && [ "$restarted" = 0 ]
+step "B8. the way back: the eleventh's image on the twelfth's data"
+measure_rollback
+
+[ "${measured:-1}" = 0 ] && [ "$page" = 0 ] && [ "$machined" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$broke" = 1 ] && [ "$seeded" = 0 ] && [ "$rendered" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$gone" = 0 ] && [ "$restarted" = 0 ]
 verdict=$?

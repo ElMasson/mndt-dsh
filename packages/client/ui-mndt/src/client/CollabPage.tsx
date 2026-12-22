@@ -7,7 +7,7 @@
  * every post is typed, and the approval card is the only place a decision is made.
  */
 import { DomainsScreen, catalogueOf } from './domains.tsx'
-import { ConnectionsContext, ConnectionsScreen, TeamConnectionsScreen, connectionCardIsYours, connectionsOf, refusalOf as connectionRefusal, teamConnectionsOf } from './connections.tsx'
+import { ConnectionsContext, ConnectionsScreen, TeamConnectionsScreen, connectionsOf, refusalOf as connectionRefusal, teamConnectionsOf } from './connections.tsx'
 import type { Connection, ConnectionsReach } from './connections.tsx'
 import { MemoryScreen, NOTE_TEXT_MAX } from './memory.tsx'
 import { MandateRuns } from './mandateRuns.tsx'
@@ -16,6 +16,7 @@ import type { Role } from './roles.tsx'
 import { scheduleRowOf } from './schedule.tsx'
 import { MachineScreen, machinesServed } from './machine.tsx'
 import { AgentsSpaceScreen, agentsSpaceOf, isAgentsKind } from './agentsSpace.tsx'
+import { channelWritesOf, withReadWrites } from './channelContext.tsx'
 import { ScheduledScreen } from './scheduledScreen.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -24,13 +25,13 @@ import { ChatRefusal } from './chat.ts'
 import type { AgentInput, ChatAgent, ChatChannel, ChatFace, ChatSkill, CoordinationChange, MountedConnector, OfferedModel, OpenEscalation, SkillWritten } from './chat.ts'
 import { chatEnglish } from './chatLocales.ts'
 import type { ChatKey, ChatTranslate } from './chatLocales.ts'
-import { ChannelAgents, ChannelList, ChannelThread, euros, reasonOf } from './ChannelView.tsx'
+import { ChannelAgents, ChannelList, ChannelThread, euros, MAX_MESSAGE_LENGTH, reasonOf } from './ChannelView.tsx'
 import { TeamShell } from './TeamShell.tsx'
 import { TeamContext } from './TeamContext.tsx'
 import { ADMIN_CEILING_EUR, TeamAgentForm, modelsOf } from './TeamAgentForm.tsx'
 import { TeamAgentSheet } from './TeamAgentSheet.tsx'
 import { SkillsSection } from './skills.tsx'
-import { WebCard, originOf, shownName } from './TeamFeed.tsx'
+import { WebCard, awaitsReader, originOf, shownName } from './TeamFeed.tsx'
 import { DirectHead, NewDirectScreen, channelLabel, directLabel, directLimitOf, directRefusal, shownChannels } from './directs.tsx'
 import type { IconName } from './Icons.tsx'
 import type { MndtKey } from './locales.ts'
@@ -48,6 +49,15 @@ import {
   MISSION_KINDS, channelsOf, clockOf, dayOf, feedOf, humansOf, sentenceOf, subjectLabel, timeOf, word,
 } from './feed.ts'
 import type { Channel, CollabState, Post, SearchHit } from './feed.ts'
+
+/**
+ * What the page says of a failure: the workspace down, or that it refused. Never the core's sentence nor
+ * an exception's message (the core's `error` may carry an address, a path or a model's name).
+ * @param failure - what was thrown. @param t - the page's copy.
+ */
+function pageRefusal(failure: unknown, t: MndtTranslate): string {
+  return isHostDown(failure) ? t('ui.l-espace-ne-repond-pas') : t('ui.action-refusee')
+}
 
 /** How often the cards are read again while a channel is open, in milliseconds. */
 export const CARDS_MS = 10000
@@ -90,7 +100,8 @@ export function decisionRefusal(message: string, t: ChatTranslate): string {
   const model = /model not offered: (.+)$/u.exec(message)
   if (model !== null) return t('proposeAgentModelGone', { model: model[1] ?? '' })
   if (message.includes('approve it from a screen that shows the whole proposal')) return t('proposeAgentUnreadable')
-  return message
+  // Any other refusal: fixed words, never the core's sentence (it may name a person or a handle; C on #211).
+  return t('actionRefused')
 }
 
 /**
@@ -197,21 +208,14 @@ export interface TeamFrame {
 /** The views of the page: the legacy feed, a team channel, and the places of the team frame. */
 type View = 'channel' | 'chat' | 'activity' | 'automations' | 'admin' | 'pending' | 'memory' | 'channels' | 'agents' | 'scheduled' | 'machine' | 'settings' | 'domains' | 'connections' | 'team-connections' | 'agents-space'
 
-/**
- * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
- * (`canDecide`, else whoever administers). A proposed connection is a person's account, never a
- * decision of the space: only its requester has it to do, whatever their role.
- * @param card - a card. @param you - the reader. @param canAdmin - whether they administer.
- */
-export function awaitsReader(card: ThreadCard, you: string | undefined, canAdmin: boolean): boolean {
-  if (card.state !== undefined && card.state !== 'pending') return false
-  if (card.kind === 'propose_connection') return connectionCardIsYours(card, you)
-  return card.canDecide ?? canAdmin
-}
+export { awaitsReader } from './TeamFeed.tsx'
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  // Why the page could not be read, apart from a refused gesture: the activity says it too (R-17),
+  // a refusal stays in the one banner where the gesture was made.
+  const [unread, setUnread] = useState<string | undefined>(undefined)
   const [channelId, setChannelId] = useState('team')
   // The team frame starts on its own place (the lane, once read), never on the old feed: otherwise the
   // owner's first landing would be taken for a request of the old feed and moved to Tâches planifiées.
@@ -299,8 +303,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       const [next, members] = await Promise.all([api.state(), api.members().catch(() => [] as readonly MemberRow[])])
       setState({ ...next, members })
       setError(undefined)
+      setUnread(undefined)
     } catch (failure) {
-      setError(isHostDown(failure) ? t('ui.l-espace-ne-repond-pas') : failure instanceof Error ? failure.message : String(failure))
+      setError(pageRefusal(failure, t))
+      setUnread(pageRefusal(failure, t))
       // The page stays usable (rail, lane, activity): it opens on a state that holds nothing read,
       // and the banner says why. A later read replaces it.
       setState(held => held ?? UNREAD_STATE)
@@ -472,7 +478,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     if (chat === undefined || chatId === undefined) return undefined
     try {
       const next = await chat.addAgents(chatId, [agentId])
-      setChatChannels(held => held?.map(c => (c.id === next.id ? next : c)))
+      setChatChannels(held => held?.map(c => (c.id === next.id ? withReadWrites(c, next) : c)))
       return undefined
     } catch (failure) {
       return reasonOf(failure, tc)
@@ -577,7 +583,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   /** @param next - the channel as the Host returned it. */
   const replaceChannel = (next: ChatChannel): void => {
     lastWrite.current = Date.now()
-    setChatChannels(held => held?.map(c => (c.id === next.id ? next : c)))
+    setChatChannels(held => held?.map(c => (c.id === next.id ? withReadWrites(c, next) : c)))
   }
 
   // The channel's coordination (#84): alone, or an author then a verifier.
@@ -649,6 +655,11 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     }
   }, [chat, chatId, tc, mounted])
 
+  // Every note the reader may read, for a proposed move's text in « À traiter ».
+  const readNotes = useMemo(() => {
+    const memory = chat?.memory?.bind(chat)
+    return memory === undefined ? undefined : () => memory({})
+  }, [chat])
   const decideCard = useCallback(async (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions): Promise<string | undefined> => {
     const outcome = await api.decide(id, decision, reason, options)
     if (outcome.ok) {
@@ -672,11 +683,19 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       void loadChat()
       return tc('proposeContextStale')
     }
+    // A role changed since its proposal (409, contrat-roles-coeur §3): the roles are read again above,
+    // and the card then offers « Refuser » only.
+    if (outcome.code === 'role-changed') return tc('roleProposalStale')
     // Decided meanwhile (the core settles a connection card itself): fixed words, the cards read again.
     if (outcome.code === 'decided') {
       void loadCards()
       return tc('cardAlreadyDecided')
     }
+    // A card that changes an agent's skills: the core's conflicts said in their own fixed words (C on #211).
+    if (outcome.code === 'too-many-skills') return tc('skillTooMany')
+    if (outcome.code === 'skill-changed') return tc('skillChanged')
+    // A card a direct may not hold, refused again at approval (service.ts DIRECT_CARDS).
+    if (outcome.code === 'not-in-direct') return tc('notInDirect')
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
@@ -743,12 +762,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   // « Tâches planifiées » for the owner, and for any member who may read at least one task (the core
   // filters by reader); its automations stay the owner's.
   // The face always has the method (httpChat, every one forwarded): whether the core serves the tasks
-  // is asked, for the owner too; a 404, a refusal or an unreadable body leaves them out (C, 11/12).
+  // is asked, for the owner too; a 404, a refusal or a body that is no list (httpChat refuses it,
+  // `unreadable`) leaves them out (C, 11/12 and on #211).
   // undefined while asked: the legacy feed's redirection waits for the answer.
   const [schedulesServed, setSchedulesServed] = useState<boolean | undefined>(undefined)
   const [readsTasks, setReadsTasks] = useState(false)
+  // Asked once per face: a new `team` object at each render of the host asks nothing again.
+  const teamOn = team !== undefined
   useEffect(() => {
-    if (team === undefined || chat?.schedules === undefined) return
+    if (!teamOn || chat?.schedules === undefined) return
     let live = true
     void chat.schedules({}).then(
       (rows) => {
@@ -759,39 +781,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       () => { if (live) { setSchedulesServed(false); setReadsTasks(false) } },
     )
     return () => { live = false }
-  }, [chat, team])
+  }, [chat, teamOn])
   // The owner's screen also carries the missions and automations (the page's api): it stays theirs;
   // the tasks in it are shown only where the core served them. Anyone else: their readable tasks.
   const scheduledOn = team?.owner === true || (schedulesServed === true && readsTasks)
-  // The open channel's writes that have no read of their own (its context, its coordination): probed
-  // without writing. The core checks the rights, then the body, before any write: an empty body answers
-  // 400 where the route is served and the reader may (403 refused, 404 not served). Owners and admins
-  // only (rights.write), the only ones the gestures are for; for anyone else nothing is asked.
-  const [channelWrites, setChannelWrites] = useState<
-    { readonly id: string; readonly context: boolean; readonly coordination: boolean } | undefined
-  >(undefined)
-  useEffect(() => {
-    if (team === undefined || chat === undefined || chatId === undefined || state?.canAdmin !== true) return
-    let live = true
-    const probe = async (write: (() => Promise<unknown>) | undefined): Promise<boolean> => {
-      if (write === undefined) return false
-      try {
-        await write()
-        return false
-      } catch (failure) {
-        return failure instanceof ChatRefusal && failure.status === 400
-      }
-    }
-    const context = chat.setContext === undefined ? undefined : () => chat.setContext?.(chatId, {} as never) ?? Promise.resolve()
-    const coordination = chat.setCoordination === undefined
-      ? undefined
-      : () => chat.setCoordination?.(chatId, {} as never) ?? Promise.resolve()
-    void Promise.all([probe(context), probe(coordination)]).then(([contextOn, coordinationOn]) => {
-      if (live) setChannelWrites({ id: chatId, context: contextOn, coordination: coordinationOn })
-    })
-    return () => { live = false }
-  }, [chat, team, chatId, state?.canAdmin])
-  const writesHere = state?.canAdmin === true && channelWrites?.id === chatId ? channelWrites : undefined
+  // The open channel's writes (its context, its coordination), as the core says them in the channel it
+  // serves (`can`, contrat-contexte-get, A3). Absent or malformed: no write is offered, nothing is asked
+  // (C on #211: no probe that could write), no gesture deduced from a role.
+  const openChannel = chatChannels?.find(c => c.id === chatId)
+  const writesHere = openChannel === undefined ? undefined : channelWritesOf(openChannel)
   useEffect(() => {
     if (chat?.machine === undefined || team === undefined) return
     let live = true
@@ -848,13 +846,13 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   /** @param result - a refused grant or revoke. @returns whether it says the roles live in the file. */
   const noAuthority = (result: { readonly status?: number; readonly code?: string; readonly error?: string }): boolean =>
     result.status === 503 && (result.code === undefined ? (result.error ?? '').startsWith('no team authority') : result.code === 'no-authority')
-  /** @param result - a refused grant or revoke. @param fallback - when nothing is served. @returns its reason in words. */
-  const roleRefusal = (result: { readonly status?: number; readonly code?: string; readonly error?: string }, fallback: string): string =>
+  /** @param result - a refused grant or revoke. @returns its reason in fixed words, never the core's sentence. */
+  const roleRefusal = (result: { readonly status?: number; readonly code?: string; readonly error?: string }): string =>
     result.status === 504 ? t('ui.autorite-sans-reponse')
-      : result.code === 'grants-unreadable' ? t('ui.roles-illisibles', { reason: result.error ?? '' })
+      : result.code === 'grants-unreadable' ? t('ui.roles-illisibles')
         // The core's sentence for an address with accents or spaces; to read by its code once served.
         : (result.error ?? '').startsWith('subject must be a plain ASCII e-mail') ? t('ui.adresse-ascii')
-          : result.error ?? fallback
+          : t('ui.action-refusee')
   /** @param from - the role now, if any. @param to - the role chosen. @returns whether to ask first. */
   const asksFirst = (from: MemberRole | undefined, to: MemberRole): boolean =>
     to === 'admin' || to === 'owner' || (from !== undefined && RANK[to] < RANK[from])
@@ -868,7 +866,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       setAdminMembers(await api.members())
       setAdminError(undefined)
     } catch (failure) {
-      setAdminError(failure instanceof Error ? failure.message : String(failure))
+      setAdminError(pageRefusal(failure, t))
     }
   }, [api])
 
@@ -883,13 +881,13 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     try {
       const result = await api.grantMember(subject, role)
       if (!result.ok && noAuthority(result)) setRefusedForFile(true)
-      else if (!result.ok) setAdminError(roleRefusal(result, 'le droit n a pas ete accorde'))
+      else if (!result.ok) setAdminError(roleRefusal(result))
       else {
         setAdminNotice(`${subject} : ${role}`)
         setAdminMembers(await api.members())
       }
     } catch (failure) {
-      setAdminError(failure instanceof Error ? failure.message : String(failure))
+      setAdminError(pageRefusal(failure, t))
     } finally {
       setAdminBusy(undefined)
     }
@@ -904,14 +902,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     try {
       const result = await api.grantMember(subject, grantRole)
       if (!result.ok && noAuthority(result)) setRefusedForFile(true)
-      else if (!result.ok) setAdminError(roleRefusal(result, 'le droit n a pas ete accorde'))
+      else if (!result.ok) setAdminError(roleRefusal(result))
       else {
         setAdminNotice(`${subject} : ${grantRole}`)
         setGrantEmail('')
         setAdminMembers(await api.members())
       }
     } catch (failure) {
-      setAdminError(failure instanceof Error ? failure.message : String(failure))
+      setAdminError(pageRefusal(failure, t))
     } finally {
       setAdminBusy(undefined)
     }
@@ -924,14 +922,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     try {
       const result = await api.revokeMember(subject)
       if (!result.ok && noAuthority(result)) setRefusedForFile(true)
-      else if (!result.ok) setAdminError(roleRefusal(result, 'le retrait a ete refuse'))
+      else if (!result.ok) setAdminError(roleRefusal(result))
       else {
         setAdminNotice(`${subject} : acces retire`)
         setAdminMembers(await api.members())
         await load()
       }
     } catch (failure) {
-      setAdminError(failure instanceof Error ? failure.message : String(failure))
+      setAdminError(pageRefusal(failure, t))
     } finally {
       setAdminBusy(undefined)
     }
@@ -952,7 +950,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         dailyCap: 3,
         ...(mandateUntil === '' ? {} : { expiresOn: mandateUntil }),
       })
-      if (!result.ok) setAdminError(result.error ?? 'le mandat a ete refuse')
+      if (!result.ok) setAdminError(t('ui.action-refusee'))
       else {
         setAdminNotice(`mandat propose : ${result.value?.purpose ?? mandatePurpose.trim()}`)
         setMandatePurpose('')
@@ -961,7 +959,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
         await load()
       }
     } catch (failure) {
-      setAdminError(failure instanceof Error ? failure.message : String(failure))
+      setAdminError(pageRefusal(failure, t))
     } finally {
       setAdminBusy(undefined)
     }
@@ -973,13 +971,13 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     setAdminError(undefined)
     try {
       const result = action === 'sign' ? await api.signMandate(id) : await api.retireMandate(id)
-      if (!result.ok) setAdminError(result.error ?? 'le changement a ete refuse')
+      if (!result.ok) setAdminError(t('ui.action-refusee'))
       else {
         setAdminNotice(`${id} : ${action === 'sign' ? 'signe' : 'retire'}`)
         await load()
       }
     } catch (failure) {
-      setAdminError(failure instanceof Error ? failure.message : String(failure))
+      setAdminError(pageRefusal(failure, t))
     } finally {
       setAdminBusy(undefined)
     }
@@ -1044,10 +1042,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     setError(undefined)
     try {
       const result = action === 'cancel' ? await api.cancelMission(id) : await api.retryMission(id)
-      if (!result.ok) setError(result.error ?? t('ui.action-refusee'))
+      if (!result.ok) setError(t('ui.action-refusee'))
       else await load()
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(pageRefusal(failure, t))
     } finally {
       setBusy(undefined)
     }
@@ -1060,10 +1058,15 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     }
     setBusy(id)
     try {
-      await api.decide(id, decision, reason)
+      // A refusal is an answer, not a throw: said, never a silent no-op (the recipe of 11/12, a first
+      // « Valider » without effect). The approvals are read again either way: the card may have moved.
+      const outcome = await api.decide(id, decision, reason)
       await load()
+      // After the read, which clears the page's error on success.
+      // Fixed words, never the core's sentence (it may name a person or a handle).
+      if (!outcome.ok) setError(decisionRefusal(outcome.error ?? '', tc))
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(pageRefusal(failure, t))
     } finally {
       setBusy(undefined)
     }
@@ -1081,11 +1084,11 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     const timer = setInterval(() => { void load() }, 5000)
     try {
       const outcome = await api.runMission(kind, request)
-      if (!outcome.ok) throw new Error(outcome.error ?? 'la mission a ete refusee')
+      if (!outcome.ok) throw new Error('the mission was refused')
       const mission = outcome.value?.mission
       if (share && mission !== undefined) await api.shareMission(mission.id, 'team')
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(pageRefusal(failure, t))
     } finally {
       clearInterval(timer)
       setLaunching(false)
@@ -1947,10 +1950,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           </div>
         </header>
 
-        {error === undefined ? undefined : (
+        {unread === undefined ? undefined : (
           // Nothing read is not « nothing happened »: the activity says so too.
           <div className="mndt-error mndt-error-banner" data-testid="activity-unread">
-            <span>{error}</span>
+            <span>{unread}</span>
             <button type="button" className="mndt-button" onClick={() => { void load() }}>{t('ui.reessayer')}</button>
           </div>
         )}
@@ -2059,6 +2062,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                         onOpen={where === undefined ? undefined : () => { setChatId(where.id); setView('chat') }}
                         onAnswer={state.canWrite ? async (text) => {
                           // Answered in place, as in the channel: a reply to the published question.
+                          if (text.length > MAX_MESSAGE_LENGTH) return tc('messageTooLong')
                           try {
                             await chat?.post(e.channelId, text, e.questionMessageId)
                             void loadCards()
@@ -2108,6 +2112,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                             roles={roles}
                             channel={chatChannels?.find(c => c.id === card.channelId)}
                             agents={new Map(chatAgents.map(a => [a.id, a]))}
+                            readNotes={readNotes}
                             t={tc}
                           />
                         </div>
@@ -2122,6 +2127,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             <MemoryScreen
               face={chat ?? {}}
               channels={chatChannels ?? []}
+              you={state.you}
               agents={chatAgents}
               names={team.names}
               title={t('shell.memory')}

@@ -204,7 +204,7 @@ describe('a card in the feed', () => {
         t={chatFrench}
       />
     ))
-    expect(screen.getByTestId('chat-card-decision').textContent).toContain('Rejetée par Stéphane Masson')
+    expect(screen.getByTestId('chat-card-decision').textContent).toContain('Refusée par Stéphane Masson')
     expect(screen.getByTestId('chat-card-decision').textContent).toContain('pas avant la revue')
   })
 
@@ -287,6 +287,29 @@ describe('a failed turn in the feed', () => {
     expect(line.textContent).toContain('fin inattendue')
     expect(line.textContent).not.toContain('max-tokens')
     expect(line.querySelector('[title]')).toBeNull()
+  })
+
+  it('a refused or cancelled turn with an empty or blank cause ends on its word, never on « : »', () => {
+    const words = { refused: 'Le tour de l\'agent a été refusé', cancelled: 'Le tour de l\'agent a été arrêté' }
+    for (const status of ['refused', 'cancelled'] as const) {
+      for (const reason of ['', '   ', undefined]) {
+        cleanup()
+        const turn = { id: 'trn_7', agentId: assistant.id, status, ...(reason === undefined ? {} : { reason }) }
+        const shown = message({ turns: [turn] })
+        render(<WebMessage message={shown} header agents={agents} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />)
+        const line = screen.getByTestId('chat-turn')
+        expect(line.textContent).toBe(words[status])
+        expect(screen.queryByTestId('chat-turn-reason')).toBeNull()
+      }
+    }
+  })
+
+  it('a category with a blank sentence says the category\'s word', () => {
+    const turn = { id: 'trn_6', agentId: assistant.id, status: 'refused' as const, reason: '  ', reasonKind: 'cut' }
+    const shown = message({ turns: [turn] })
+    render(<WebMessage message={shown} header agents={agents} cards={[]} canDecide onDecide={vi.fn()} t={chatFrench} />)
+    expect(screen.getByTestId('chat-turn-reason').textContent).not.toBe('')
+    expect(screen.getByTestId('chat-turn').textContent).not.toMatch(/ : $/u)
   })
 })
 

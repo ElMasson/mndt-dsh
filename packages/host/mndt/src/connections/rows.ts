@@ -4,6 +4,7 @@
  */
 import { CONNECTIONS, connectionEntry } from './catalog.ts'
 import type { ConnectionKind } from './catalog.ts'
+import { MAX_KNOWN_KEYS } from './mask.ts'
 import { memberKey, VaultDamaged, VaultUnavailable } from './vault.ts'
 import type { ConnectionRecord, ConnectionVault } from './vault.ts'
 
@@ -149,23 +150,35 @@ export async function missingConnections(
   return needed.filter(server => !usable || held.get(server)?.locked === true || stateOf(held.get(server), now) !== 'connected')
 }
 
+/** A writer who holds more connection files than the masking reads: refused, never masked for a part. */
+export class TooManyConnections extends Error {
+  constructor(readonly held: number) {
+    super(`mndt: ${held} connection files held, ${MAX_KNOWN_KEYS} at most are read for the masking`)
+    this.name = 'TooManyConnections'
+  }
+}
+
 /**
  * The writer's own keys, to mask them where they paste one. Fails closed: a writer who
  * holds a connection whose key cannot be opened now (the vault closed, a damaged file)
  * cannot be masked for, so their message is refused rather than kept in clear.
+ *
+ * Every file they hold is read, a connector out of the catalog included (dropped from it
+ * since, or written by hand): its key is theirs all the same. At most
+ * {@link MAX_KNOWN_KEYS} files: more is refused whole, so the masking's cost stays
+ * O(text × MAX_KNOWN_KEYS), never a part of the keys silently left out.
  * @param vault - the space's vault. @param member - the writer.
- * @returns their keys, opened in memory for this message only: one per catalog connector at most.
+ * @returns their keys, opened in memory for this message only: one per file at most.
  * @throws VaultUnavailable when the vault is closed and they hold a connection;
- * VaultDamaged when one of their files does not open.
+ * VaultDamaged when one of their files does not open; TooManyConnections beyond the cap.
  */
 export async function keysOf(vault: ConnectionVault, member: string): Promise<readonly string[]> {
   const held = await vault.connectionsOf(member)
   if (held.size === 0) return []
+  if (held.size > MAX_KNOWN_KEYS) throw new TooManyConnections(held.size)
   if (!vault.usable()) throw new VaultUnavailable()
   const keys: string[] = []
   for (const [connector, record] of held) {
-    // The catalog's connectors alone: a member holds as many keys as it has rows, never more.
-    if (connectionEntry(connector) === undefined) continue
     if (record.damaged === true) throw new VaultDamaged(connector)
     const key = await vault.secret(member, connector)
     if (key !== undefined) keys.push(key)
