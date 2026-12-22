@@ -88,3 +88,7 @@ memory-notes-once
 memory-dump-notes
 plugin-loaded
 vault-off-kept
+update-outage
+update-data-kept
+update-old-scope-card
+update-rollback-measured

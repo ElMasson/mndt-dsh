@@ -200,6 +200,7 @@ fake_scaleway() {
     echo "KO  routes-real-scaleway  rendering $real, template $template, rehearsal copy $copied: the fake URL must stay in the rehearsal's copy"
   fi
 }
+. "$here/update-measures.sh"
 step() { last_step=$*; printf '\n== %s\n' "$*"; }
 health() {
   for _ in $(seq 1 "${1:-80}"); do
@@ -435,6 +436,8 @@ cp -a "$app" "$root/backup/compose" && backup_etc \
   && cp -a "$data/state.json" "$data/grants.json" "$data/connectors/approvals.json" "$root/backup/data/" \
   || die backup "the guide's backups could not be made"
 for f in automations.json roles.json; do if [ -e "$data/$f" ]; then cp -a "$data/$f" "$root/backup/data/"; fi; done
+step "A4. what the eleventh holds, measured; a member starts polling the page"
+measure_before
 # When the update starts: a copy the new version made would be dated after it.
 update_started=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
 step "B1. step 13: create-tenant.sh with the same arguments, the LLM routes"
@@ -685,6 +688,8 @@ MNDT_REHEARSAL_CATALOG="$app/gateway/catalog.json" node "$here/drive.mjs" "$play
 # A drive that dies prints no KO for the checks it never reached: say it, or
 # the TOTAL reads ko=0 over a run cut short.
 [ "$driven" = 0 ] || echo "KO  drive-exit  drive.mjs exited $driven: the checks after its last line were not run"
+step "B7. what a member saw, the data kept, the eleventh's scope card"
+measure_after; measured=$?
 # The drive ran a briefing on the updated instance: done, under the new policy.
 briefings_after=$(briefings_done)
 if [ "$briefings_before" != '?' ] && [ "$briefings_after" != '?' ] && [ "$briefings_after" -gt "$briefings_before" ]; then
@@ -697,5 +702,8 @@ step "B6. the members' computers, new with this version (runtime $REHEARSAL_RUNT
 bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?
 connector_secrets_check "$data" $project-workbench || machined=1
 
-[ "$page" = 0 ] && [ "$machined" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$broke" = 1 ] && [ "$seeded" = 0 ] && [ "$rendered" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$gone" = 0 ] && [ "$restarted" = 0 ]
+step "B8. the way back: the eleventh's image on the twelfth's data"
+measure_rollback
+
+[ "${measured:-1}" = 0 ] && [ "$page" = 0 ] && [ "$machined" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$broke" = 1 ] && [ "$seeded" = 0 ] && [ "$rendered" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$gone" = 0 ] && [ "$restarted" = 0 ]
 verdict=$?
