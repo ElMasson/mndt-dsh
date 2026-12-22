@@ -57,7 +57,8 @@ describe('« N cartes attendent » under a message: the reader\'s to decide, as 
     cleanup()
     render(
       <WebMessage
-        message={message} cards={cards} canDecide={canDecide} onDecide={vi.fn()} onPending={vi.fn()} you={you} t={chatFrench}
+        message={message} agents={new Map()} cards={cards} canDecide={canDecide} onDecide={vi.fn()} onPending={vi.fn()} you={you}
+        t={chatFrench}
       />,
     )
   }

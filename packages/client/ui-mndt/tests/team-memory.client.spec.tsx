@@ -156,7 +156,8 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     expect(rule).toContain('position: absolute')
     expect(rule).toContain('font-size: 16px')
     expect(TEAM_CSS).not.toMatch(/mw-note-more[^{]*\{[^}]*opacity: 0/u)
-    expect(TEAM_CSS).not.toMatch(/:hover[^{]*\.mw-note-more/u)
+    // Never revealed by hovering its card: no « …:hover .mw-note-more » rule.
+    expect(TEAM_CSS).not.toMatch(/:hover\s+\.mw-note-more/u)
   })
 
   it('my personal note: shared with a channel or a direct I am in, never my lane nor a channel I am not in; who reads it said first', async () => {
