@@ -250,6 +250,18 @@ export interface WebCardProps {
 }
 
 /**
+ * Whether a card belongs in the reader's « À traiter »: pending, and theirs to decide as the API says
+ * (`canDecide`, else whoever administers). A proposed connection is a person's account, never a
+ * decision of the space: only its requester has it to do, whatever their role.
+ * @param card - a card. @param you - the reader. @param canAdmin - whether they administer.
+ */
+export function awaitsReader(card: ThreadCard, you: string | undefined, canAdmin: boolean): boolean {
+  if (card.state !== undefined && card.state !== 'pending') return false
+  if (card.kind === 'propose_connection') return connectionCardIsYours(card, you)
+  return card.canDecide ?? canAdmin
+}
+
+/**
  * A card a turn asked for: a proposed connection has its own gestures (the person's account, never
  * a decision of the space); every other card is decided by its buttons.
  */
@@ -778,7 +790,8 @@ export function WebMessage(props: {
       : published !== undefined ? t(published.scheduled ? 'scheduleResultLabel' : 'briefingLabel') : 'mndt'
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const waiting = props.cards.filter(card => (card.state ?? 'pending') === 'pending').length
+  // The same rule as « À traiter »'s counter: the cards this reader has to decide, never one they only see.
+  const waiting = props.cards.filter(card => awaitsReader(card, props.you, props.canDecide)).length
   return (
     <article className="mw-message" data-author={m.author.kind} data-testid="chat-message" data-id={m.id}>
       {/* Deleting one's own message stays possible on a joined row, which has no header. */}

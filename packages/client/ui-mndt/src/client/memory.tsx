@@ -215,6 +215,7 @@ export function memoryProposalOf(card: { readonly kind: string }): MemoryProposa
 
 /** The core's stable reasons (`refusedBecause`), each said in a fixed sentence; any other, the generic one. */
 const REFUSALS: Readonly<Record<string, ChatKey>> = {
+  'not-personal': 'memoryRefused_notPersonal',
   'person-only': 'memoryRefused_personOnly',
   'member-only': 'memoryRefused_memberOnly',
   'owner-or-admin': 'memoryRefused_ownerOrAdmin',

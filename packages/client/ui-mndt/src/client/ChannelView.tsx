@@ -108,6 +108,8 @@ export function reasonOf(error: unknown, t: ChatTranslate): string {
   if (error instanceof ChatRefusal && error.code === 'too-many-skills') return t('skillTooMany')
   if (error instanceof ChatRefusal && error.code === 'skill-changed') return t('skillChanged')
   if (error instanceof ChatRefusal && error.code === 'schedule-running') return t('scheduleAlreadyRunning')
+  // What a direct may not hold (a card, a task, a note beyond its people's): said, never the generic refusal.
+  if (error instanceof ChatRefusal && error.code === 'not-in-direct') return t('notInDirect')
   // Over the core's bound without its code (a body limit answering first): the same fixed words.
   if (error instanceof ChatRefusal && error.status === 413) return t('messageTooLong')
   // Any other refusal: fixed words, never the core's sentence (it may name a person or a handle; C on #211).
