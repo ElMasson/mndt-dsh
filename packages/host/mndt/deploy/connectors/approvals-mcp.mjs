@@ -162,6 +162,8 @@ async function listedTools() {
 const MEMORY_CARDS = new Set(['propose_memory', 'propose_memory_scope'])
 // A card's id is never given to the model (recette, 22/12: it wrote « apr_… » to Stéphane): it cannot write it.
 const ID_ONLY_FOR_TOOLS = ' Never ask a person for an id.'
+// The tools that need a card's id (list, read, decide) get it, with the rule beside it.
+const IDS_FOR_TOOLS_ONLY = 'Ids (apr_…) are for your tools only: never write one in your answer, never ask a person for one.'
 
 /**
  * @param offered - the tools this space is offered. @param mounted - its mounted connectors, if known.
@@ -424,20 +426,20 @@ async function run(name, args) {
   if (name === 'list_pending_approvals') {
     const body = await call('/approvals?state=pending')
     if (body.approvals.length === 0) return 'No decision is waiting.'
-    return body.approvals.map(row => `${row.id} ${row.kind} ${row.title} (asked by ${row.requestedBy})`).join('\n')
+    return [...body.approvals.map(row => `${row.id} ${row.kind} ${row.title} (asked by ${row.requestedBy})`), IDS_FOR_TOOLS_ONLY].join('\n')
   }
   if (name === 'read_approval') {
     const body = await call('/approvals?state=all')
     const row = body.approvals.find(item => item.id === args.id)
     if (row === undefined) return `No approval ${String(args.id)}.`
-    return JSON.stringify(row)
+    return `${JSON.stringify(row)}\n${IDS_FOR_TOOLS_ONLY}`
   }
   if (name === 'decide_approval' && MAY_DECIDE) {
     const body = await call(`/approvals/${encodeURIComponent(String(args.id))}/decide`, {
       method: 'POST',
       body: JSON.stringify({ decision: args.decision, ...(args.reason === undefined ? {} : { reason: args.reason }) }),
     })
-    return `approval ${body.approval.id} is now ${body.approval.state}`
+    return `approval ${body.approval.id} is now ${body.approval.state}. ${IDS_FOR_TOOLS_ONLY}`
   }
   throw new ToolRefusal(`unknown tool ${name}`)
 }

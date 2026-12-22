@@ -1583,7 +1583,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (memoryScopeProposal.scope.kind === 'group' && here.kind === 'solo') return invalid('lane-target')
             const available = memoryBase(options.memory)
             if ('refused' in available) return available.refused
-            // The note as THIS turn reads it (agent-reader.ts): an id the turn was not served is refused, never carded.
+            // The note as THIS turn's reader may read it (agent-reader.ts): a note it cannot read is refused, never carded.
+            // Readable is the rule (not « served in this turn's block »: the block holds a few notes only).
             const table = await grants.grants()
             const domainsOf = await domainsOfMembers()
             const turnReader = agentReader(thread.agent, here, person => (table.ok ? roleOf(table.grants, person) : undefined), domainsOf)

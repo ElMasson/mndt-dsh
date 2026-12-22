@@ -67,4 +67,14 @@ describe('the memory\'s cards in the prompt', () => {
     const text = prompt(team, { notes: [] })
     expect(text.indexOf(MEMORY_CARD_RULES[0]!)).toBeLessThan(text.indexOf('Tu es @assistant'))
   })
+
+  it('each note served carries its id between brackets, for the tools alone, with the rule never to write it (C on #215)', () => {
+    const text = prompt(team, { notes: [{ id: 'mem_0a1b2c', kind: 'fact', scope: 'group', text: 'Relances le lundi.' }] })
+    expect(text).toContain('- [mem_0a1b2c] (fait, du canal) Relances le lundi.')
+    expect(text).toContain('L’identifiant entre crochets sert seulement à tes outils : tu ne l’écris jamais dans ta réponse.')
+    // A note without an id (an older reader): no brackets, no rule.
+    const bare = prompt(team, { notes: [{ kind: 'fact', scope: 'group', text: 'Sans id.' }] })
+    expect(bare).toContain('- (fait, du canal) Sans id.')
+    expect(bare).not.toContain('L’identifiant entre crochets sert seulement')
+  })
 })
