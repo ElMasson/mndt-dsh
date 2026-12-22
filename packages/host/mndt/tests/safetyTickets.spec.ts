@@ -192,7 +192,11 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
   })
 
   it('no session VALUE anywhere a reader without the shell is served: events, journal (JSON, CSV), missions, search (C on #212)', async () => {
-    const { read, channel } = await team()
+    const { read, channel, service } = await team()
+    // The values are in the storage (else not finding them proves nothing).
+    const kept = JSON.stringify(await service.snapshot())
+    expect(kept).toContain('ses_secret_trace')
+    expect(kept).toContain('ses_secret_mission')
     const served = [
       await read('/events', admin, false),
       await read('/journal', admin, false),
@@ -202,8 +206,12 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
       await read(`/channels/${channel.id}/messages`, viewer, false),
     ].map(body => JSON.stringify(body))
     // Each answer serves something (else the test proves nothing).
+    expect(served[0]).toContain('mission.started')
     expect(served[1]).toContain('mission.started')
+    expect(served[2]).toContain('mission.started')
     expect(served[3]).toContain('bonjour de mission')
+    expect(served[4]).toContain('bonjour')
+    expect(served[5]).toContain('@qwen bonjour')
     for (const text of served) {
       expect(text).not.toContain('ses_secret_trace')
       expect(text).not.toContain('ses_secret_mission')
@@ -223,6 +231,7 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
     // machine/start: a stranger the proxy let through is refused before the sidecar; a viewer gets past the right.
     const stranger = await ask('POST', '/me/machine/start', 'inconnu@datanalysis.re', false)
     expect(stranger.status).toBe(403)
-    expect((await ask('POST', '/me/machine/start', viewer, false)).status).not.toBe(403)
+    // A viewer gets past the right: the sidecar (nowhere here) is asked, and unreachable.
+    expect((await ask('POST', '/me/machine/start', viewer, false)).status).toBe(502)
   })
 })
