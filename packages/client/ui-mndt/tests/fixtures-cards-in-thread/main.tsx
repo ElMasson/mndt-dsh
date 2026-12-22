@@ -61,14 +61,14 @@ const long = Array.from({ length: 40 }, (_unused, i) => `Ligne ${String(i + 1)} 
 const traceDone = {
   turnId: 'trn_1', status: 'done', startedAt: at(200), finishedAt: new Date(t0 + 200 * 60_000 + 41_000).toISOString(), kept: true,
   steps: [
-    { id: 's1', part: 'answer', type: 'memory', at: at(200), code: 'memory-note', note: { kind: 'fact', scope: 'group', text: 'Orange paie à 60 jours.' } },
-    { id: 's2', part: 'answer', type: 'reasoning', at: new Date(t0 + 200 * 60_000 + 1000).toISOString(), code: 'reasoning', text: long, textTruncated: true },
+    { id: 's1', part: 'answer', type: 'memory', at: at(200), durationMs: 600, code: 'memory-note', note: { kind: 'fact', scope: 'group', text: 'Orange paie à 60 jours.' } },
+    { id: 's2', part: 'answer', type: 'reasoning', at: new Date(t0 + 200 * 60_000 + 1000).toISOString(), durationMs: 12_000, code: 'reasoning', text: long, textTruncated: true },
     {
       id: 's3', part: 'answer', type: 'tool-call', at: new Date(t0 + 200 * 60_000 + 13_000).toISOString(), durationMs: 812, code: 'tool',
       tool: { connector: 'qonto', name: 'list_transactions' }, arguments: '{ "month": "2026-12" }', result: '3 virements : 1 200 €, 640 €, 2 310 €', isError: false,
     },
-    { id: 's4', part: 'answer', type: 'compaction', at: new Date(t0 + 200 * 60_000 + 20_000).toISOString(), code: 'compaction' },
-    { id: 's5', part: 'answer', type: 'tool-call', at: new Date(t0 + 200 * 60_000 + 30_000).toISOString(), masked: true, code: 'step-restricted' },
+    { id: 's4', part: 'answer', type: 'compaction', at: new Date(t0 + 200 * 60_000 + 20_000).toISOString(), durationMs: 10_000, code: 'compaction' },
+    { id: 's5', masked: true, code: 'step-restricted' },
   ],
 }
 const started = Date.now()
@@ -98,7 +98,7 @@ function view(): ReactNode {
       message(channel, 'msg_after', 210, 'Merci, je relance Orange.'),
       {
         ...message(channel, 'ask_2', 220, '@assistant et les relances ?'), mentions: [assistant.id],
-        turns: [turn('trn_2', 220, { status: 'running', traceSteps: 2, finishedAt: undefined })],
+        turns: [{ id: 'trn_2', agentId: assistant.id, status: 'running', startedAt: at(220), traceSteps: 2 }],
       },
     ]
     const chat = createMockChat(

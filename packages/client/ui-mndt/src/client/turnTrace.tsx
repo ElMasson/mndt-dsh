@@ -25,8 +25,6 @@ export type TraceStep =
     readonly masked: true
     readonly code: 'step-restricted' | 'step-unchecked'
     readonly parent?: string
-    /** When it began: never shown, only where the step before it ends, so no time is lent to a visible step. */
-    readonly at?: string
   }
   | {
     readonly id: string
@@ -54,7 +52,8 @@ export interface TraceView {
   readonly kept: boolean
   readonly status?: string
   readonly finishedAt?: string
-  readonly truncated: boolean
+  /** Contents cut for their size (`steps`, `bytes`), or steps the capture could not keep (`capture`). */
+  readonly truncated?: 'cut' | 'capture'
   readonly steps: readonly TraceStep[]
   readonly current?: {
     readonly masked: boolean
@@ -99,13 +98,11 @@ function stepOf(raw: unknown): TraceStep | undefined {
   const parent = text(s.parent)
   const code = text(s.code)
   if (s.masked === true || (code !== undefined && MASKED.has(code))) {
-    const began = text(s.at)
     return {
       id,
       masked: true,
       code: code === 'step-unchecked' ? 'step-unchecked' : 'step-restricted',
       ...(parent === undefined ? {} : { parent }),
-      ...(began === undefined ? {} : { at: began }),
     }
   }
   const tool = record(s.tool)
@@ -150,7 +147,7 @@ function stepOf(raw: unknown): TraceStep | undefined {
 export function traceOf(raw: unknown): TraceView | undefined {
   const body = record(raw)
   if (body === undefined) return undefined
-  if (body.kept === false) return { kept: false, truncated: false, steps: [] }
+  if (body.kept === false) return { kept: false, steps: [] }
   if (body.kept !== true || !Array.isArray(body.steps)) return undefined
   const steps = (body.steps as readonly unknown[]).flatMap((raw) => {
     const step = stepOf(raw)
@@ -167,7 +164,9 @@ export function traceOf(raw: unknown): TraceView | undefined {
   const finishedAt = text(body.finishedAt)
   return {
     kept: true,
-    truncated: body.truncated !== undefined && body.truncated !== false,
+    ...(body.truncated === 'capture'
+      ? { truncated: 'capture' as const }
+      : body.truncated === undefined || body.truncated === false ? {} : { truncated: 'cut' as const }),
     steps,
     ...(status === undefined ? {} : { status }),
     ...(finishedAt === undefined ? {} : { finishedAt }),
@@ -266,30 +265,16 @@ const connectorName = (server: string): string =>
   `${server.charAt(0).toUpperCase()}${server.slice(1)}`
 
 /**
- * How long each step took: its own measure, else until the next step, else until the turn's end.
- * @param steps - the steps, in order.
- * @param end - when the turn finished, if it did.
- * @returns the milliseconds by step id, for the steps it is known for.
+ * How long each step took: its own measure, and nothing else. Never from the times of its neighbours:
+ * over a masked or an absent step, that would lend their time to a visible one.
+ * @param steps - the steps.
+ * @returns the milliseconds by step id, for the steps that carry their own.
  */
-function durations(
-  steps: readonly TraceStep[],
-  end: string | undefined,
-): ReadonlyMap<string, number> {
+function durations(steps: readonly TraceStep[]): ReadonlyMap<string, number> {
   const out = new Map<string, number>()
-  steps.forEach((step, index) => {
-    if (step.masked) return
-    if (step.durationMs !== undefined) {
-      out.set(step.id, step.durationMs)
-      return
-    }
-    if (step.at === undefined) return
-    // The next step that says when it began, masked or not: a visible step ends where the next begins.
-    const next = steps.slice(index + 1).find(s => s.at !== undefined)
-    const until = next?.at ?? end
-    if (until === undefined) return
-    const ms = Date.parse(until) - Date.parse(step.at)
-    if (Number.isFinite(ms) && ms >= 0) out.set(step.id, ms)
-  })
+  for (const step of steps) {
+    if (!step.masked && step.durationMs !== undefined) out.set(step.id, step.durationMs)
+  }
   return out
 }
 
@@ -481,10 +466,12 @@ export function TurnTraceLine(props: {
 
   if (chat.turnTrace === undefined || steps === 0 || read.state === 'gone')
     return undefined
+  // Once read, the steps received: a peer's or the council's come only when their view is revealed.
+  const shownSteps = read.state === 'shown' ? read.trace.steps.length : steps
   const stepsWords =
-    steps === 1
+    shownSteps === 1
       ? t('traceStepsOne')
-      : t('traceStepsMany', { n: String(steps) })
+      : t('traceStepsMany', { n: String(shownSteps) })
   const total =
     turn.startedAt !== undefined && turn.finishedAt !== undefined
       ? Date.parse(turn.finishedAt) - Date.parse(turn.startedAt)
@@ -500,7 +487,7 @@ export function TurnTraceLine(props: {
   const times =
     trace === undefined
       ? new Map<string, number>()
-      : durations(trace.steps, trace.finishedAt ?? turn.finishedAt)
+      : durations(trace.steps)
   return (
     <div className="mw-trace" data-testid="turn-trace-line">
       <button
@@ -532,14 +519,14 @@ export function TurnTraceLine(props: {
               ))}
             </ol>
           )}
-          {trace?.truncated === true ? (
+          {trace?.truncated === undefined ? undefined : (
             <p
               className="mw-ctx-small mw-ctx-muted"
               data-testid="trace-truncated"
             >
-              {t('traceCut')}
+              {t(trace.truncated === 'capture' ? 'traceCaptureLost' : 'traceCut')}
             </p>
-          ) : undefined}
+          )}
           {trace?.current === undefined || !running ? undefined : (
             <p
               className="mw-ctx-small mw-trace-now"

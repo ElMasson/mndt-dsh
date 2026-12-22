@@ -276,7 +276,7 @@ describe('a turn\'s trace under its answer (23/12): folded, unfolded, in course;
     expect(await head.getAttribute('aria-expanded')).toBe('true')
     const steps = await answer.getByTestId('trace-step').allInnerTexts()
     expect(steps.map(s => s.replace(/^[▸▾]\s*/u, ''))).toEqual([
-      'Note de mémoire lue · 1 s',
+      'Note de mémoire lue · < 1 s',
       'Réflexion · 12 s',
       'Qonto : list_transactions · < 1 s',
       'Contexte résumé · 10 s',

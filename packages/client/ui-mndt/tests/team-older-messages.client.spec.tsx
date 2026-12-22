@@ -6,7 +6,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatChannel, ChatMessage } from '../src/client/chat.ts'
+import type { ChatChannel, ChatFace, ChatMessage } from '../src/client/chat.ts'
 import { ChatRefusal } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import { ChannelThread } from '../src/client/ChannelView.tsx'
@@ -42,12 +42,14 @@ const draw = async (
   await screen.findByText(messages.at(-1)?.text ?? '', {}, { timeout: 5000 })
   return chat
 }
+/** The face's history read, spied: the mock always has it. */
+const olderSpy = (chat: ChatFace) => vi.spyOn(chat as ChatFace & Required<Pick<ChatFace, 'older'>>, 'older')
 const shown = (): string[] => screen.getAllByTestId('chat-message').map(m => m.querySelector('.mw-message-body')?.textContent ?? '')
 
 describe('« Messages plus anciens »', () => {
   it('a full first page offers it; each click reads the messages before the first shown, until none remain', async () => {
     const chat = await draw(thread(7), 3)
-    const older = vi.spyOn(chat, 'older' as never)
+    const older = olderSpy(chat)
     expect(shown()).toEqual(['Message 5', 'Message 6', 'Message 7'])
     fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
     await screen.findByText('Message 4')
@@ -59,14 +61,14 @@ describe('« Messages plus anciens »', () => {
 
   it('a page shorter than full is the whole thread: no button, nothing read', async () => {
     const chat = await draw(thread(2), 3)
-    const older = vi.spyOn(chat, 'older' as never)
+    const older = olderSpy(chat)
     expect(screen.queryByRole('button', { name: 'Messages plus anciens' })).toBeNull()
     expect(older).not.toHaveBeenCalled()
   })
 
   it('older messages that cannot be read: one fixed sentence, the button stays to try again', async () => {
     const chat = await draw(thread(5), 3)
-    vi.spyOn(chat, 'older' as never).mockImplementation((async () => { throw new ChatRefusal('upstream raw words', 500) }))
+    olderSpy(chat).mockImplementation((async () => { throw new ChatRefusal('upstream raw words', 500) }))
     fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
     expect((await screen.findByTestId('older-unreadable')).textContent)
       .toBe('Les messages plus anciens ne se lisent pas pour l\'instant : réessaie dans un moment.')
