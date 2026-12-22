@@ -122,10 +122,13 @@ describe('collaboration page', () => {
 
   it('says a refused decision of the old feed, never a silent no-op (the recipe of 11/12)', async () => {
     const decide = vi.fn(async () => ({ ok: false, error: 'refus du coeur pour cette carte' }))
-    render(<CollabPage api={fakeFace({ decide: decide as never })} />)
+    render(<CollabPage api={fakeFace({ decide: decide })} tc={chatFrench} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Approuver' }))
     await waitFor(() => { expect(decide).toHaveBeenCalledWith('apr_1', 'approved', undefined) }, { timeout: 10_000 })
-    expect(await screen.findByText('refus du coeur pour cette carte', undefined, { timeout: 10_000 })).toBeTruthy()
+    // Said once, in fixed words: one banner, never the core's sentence.
+    expect(await screen.findByText('L\'espace a refusé cette action.', undefined, { timeout: 10_000 })).toBeTruthy()
+    expect(document.querySelectorAll('.mndt-error-banner')).toHaveLength(1)
+    expect(screen.queryByText('refus du coeur pour cette carte')).toBeNull()
   }, 30_000)
 
   it('a decision granted on the old feed says nothing and reads the page again', async () => {
@@ -765,7 +768,8 @@ describe('the page\'s refusals, in fixed words (beta): never the core\'s sentenc
 
   it('the state that cannot be read', async () => {
     render(<CollabPage api={fakeFace({ state: raw })} />)
-    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    // Nothing read: said in the thread and in the activity (R-17), the two views; nowhere else.
+    expect(await screen.findAllByText('L\'action a été refusée.')).toHaveLength(2)
     said()
   })
 
@@ -778,7 +782,8 @@ describe('the page\'s refusals, in fixed words (beta): never the core\'s sentenc
     }
     render(<CollabPage api={fakeFace({ members })} />)
     fireEvent.click(within(await rail()).getByRole('button', { name: /Administration/ }))
-    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    // A refused gesture: one banner, where it was made.
+    expect(await screen.findAllByText('L\'action a été refusée.')).toHaveLength(1)
     said()
   })
 
@@ -790,7 +795,8 @@ describe('the page\'s refusals, in fixed words (beta): never the core\'s sentenc
     fireEvent.click(within(await rail()).getByRole('button', { name: /Administration/ }))
     fireEvent.change(await screen.findByLabelText('adresse de la personne à accorder'), { target: { value: 'contact@datanalysis.re' } })
     fireEvent.click(screen.getByRole('button', { name: 'Accorder' }))
-    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    // A refused gesture: one banner, where it was made.
+    expect(await screen.findAllByText('L\'action a été refusée.')).toHaveLength(1)
     said()
   })
 
@@ -803,7 +809,8 @@ describe('the page\'s refusals, in fixed words (beta): never the core\'s sentenc
     fireEvent.change(await screen.findByLabelText('objet du mandat'), { target: { value: 'Reporting' } })
     fireEvent.change(screen.getByLabelText('délégataire du mandat'), { target: { value: 'smarion@datanalysis.re' } })
     fireEvent.click(screen.getByRole('button', { name: 'Proposer' }))
-    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    // A refused gesture: one banner, where it was made.
+    expect(await screen.findAllByText('L\'action a été refusée.')).toHaveLength(1)
     said()
   })
 
@@ -826,7 +833,8 @@ describe('the page\'s refusals, in fixed words (beta): never the core\'s sentenc
       return found as HTMLElement
     })
     fireEvent.click(within(card).getByRole('button', { name: 'Relancer' }))
-    expect((await screen.findAllByText('L\'action a été refusée.')).length).toBeGreaterThan(0)
+    // A refused gesture: one banner, where it was made.
+    expect(await screen.findAllByText('L\'action a été refusée.')).toHaveLength(1)
     said()
   })
 })

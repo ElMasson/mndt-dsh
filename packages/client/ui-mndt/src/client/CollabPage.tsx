@@ -213,6 +213,9 @@ export { awaitsReader } from './TeamFeed.tsx'
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  // Why the page could not be read, apart from a refused gesture: the activity says it too (R-17),
+  // a refusal stays in the one banner where the gesture was made.
+  const [unread, setUnread] = useState<string | undefined>(undefined)
   const [channelId, setChannelId] = useState('team')
   // The team frame starts on its own place (the lane, once read), never on the old feed: otherwise the
   // owner's first landing would be taken for a request of the old feed and moved to Tâches planifiées.
@@ -300,8 +303,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       const [next, members] = await Promise.all([api.state(), api.members().catch(() => [] as readonly MemberRow[])])
       setState({ ...next, members })
       setError(undefined)
+      setUnread(undefined)
     } catch (failure) {
       setError(pageRefusal(failure, t))
+      setUnread(pageRefusal(failure, t))
       // The page stays usable (rail, lane, activity): it opens on a state that holds nothing read,
       // and the banner says why. A later read replaces it.
       setState(held => held ?? UNREAD_STATE)
@@ -1058,7 +1063,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       const outcome = await api.decide(id, decision, reason)
       await load()
       // After the read, which clears the page's error on success.
-      if (!outcome.ok) setError(outcome.error ?? 'la décision a été refusée')
+      // Fixed words, never the core's sentence (it may name a person or a handle).
+      if (!outcome.ok) setError(decisionRefusal(outcome.error ?? '', tc))
     } catch (failure) {
       setError(pageRefusal(failure, t))
     } finally {
@@ -1944,10 +1950,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
           </div>
         </header>
 
-        {error === undefined ? undefined : (
+        {unread === undefined ? undefined : (
           // Nothing read is not « nothing happened »: the activity says so too.
           <div className="mndt-error mndt-error-banner" data-testid="activity-unread">
-            <span>{error}</span>
+            <span>{unread}</span>
             <button type="button" className="mndt-button" onClick={() => { void load() }}>{t('ui.reessayer')}</button>
           </div>
         )}
