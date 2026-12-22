@@ -1951,7 +1951,13 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           return respond(200, { connections: await myConnections(connections.vault, identity) })
         }
         const parts = path.split('/')
-        const connector = decodeURIComponent(parts[3] ?? '')
+        let connector: string
+        try {
+          connector = decodeURIComponent(parts[3] ?? '')
+        } catch {
+          // A malformed escape (%E0): the request's fault (400), and no connector of anyone is named so.
+          return respond(400, { error: CONNECTION_REFUSALS['not-in-catalog'].error, code: 'not-in-catalog' })
+        }
         const keyRoute = request.method === 'POST' && parts.length === 5 && parts[4] === 'key'
         const removeRoute = request.method === 'DELETE' && parts.length === 4
         if (!keyRoute && !removeRoute) return respond(404, { error: `no route ${request.method} ${path}` })
@@ -1959,7 +1965,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // removed by its member: its damage would otherwise refuse every message of theirs (keysOf
         // reads every file held), with no way out (C on #209). Its name is one of their own files'.
         const held = removeRoute && connectionEntry(connector) === undefined
-          && (await connections.vault.connectionsOf(identity)).has(connector)
+          && await connections.vault.connectionsOf(identity).then(files => files.has(connector), (error: unknown) => {
+            warnInternal(`mndt: a member's connections could not be listed for a removal (${(error as NodeJS.ErrnoException).code ?? 'unknown'})`)
+            return false
+          })
         const entry = connectionEntry(connector) ?? (held ? { connector, label: connector, kind: 'key' as const } : undefined)
         if (entry === undefined) return connectionRefusal('not-in-catalog')
         // A person of the space connects their own accounts: anyone with a role, never a stranger the proxy let through.

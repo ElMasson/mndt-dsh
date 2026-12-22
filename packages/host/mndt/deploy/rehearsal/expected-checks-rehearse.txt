@@ -115,4 +115,5 @@ vault-masked
 vault-down-503
 vault-back
 vault-connectors
+vault-file-measured
 vault-no-key-logs

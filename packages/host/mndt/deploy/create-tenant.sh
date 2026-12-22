@@ -146,6 +146,16 @@ if [ "$enforce_personal" = 1 ] && [ "$vault" = 0 ]; then
   echo "refused: --enforce-personal-connections needs $conf/vault-reader.env; nothing was written" >&2; exit 1
 fi
 
+# model.env reaches the workbench's environment whole (env_file): never a variable that would
+# point the vault's reader elsewhere or weaken TLS (C on #209). Named when refused, never its value.
+if [ -f "$root$data/model.env" ]; then
+  for name in MNDT_REHEARSAL MNDT_VAULT_REHEARSAL_API NODE_EXTRA_CA_CERTS NODE_OPTIONS NODE_TLS_REJECT_UNAUTHORIZED; do
+    if grep -qE "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*=" "$root$data/model.env"; then
+      echo "refused: $data/model.env sets $name, which the workbench may not take from it (a rehearsal's or Node's own setting); remove that line; nothing was written" >&2; exit 1
+    fi
+  done
+fi
+
 # The space's models by role (roles.json), checked before anything is written, as
 # the workbench will read it: the tenant's own when it has one, else the default,
 # naming only the routes its model.env configures. Beside the price grid and the

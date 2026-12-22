@@ -135,7 +135,32 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     const still = run()
     expect(still.stdout).toContain('personal connections off')
     expect(still.stdout).not.toContain('WARNING')
-  })
+    // A reader not owned by who renders (here a `stat` that says so): refused; as root, « not owned by root ».
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
+    const fakeBin = mkdtempSync(join(tmpdir(), 'mndt-fakebin-'))
+    writeFileSync(join(fakeBin, 'stat'), '#!/bin/sh\nfor a in "$@"; do [ "$a" = "%u" ] && { echo 4242; exit 0; }; done\nexec /usr/bin/stat "$@"\n', { mode: 0o755 })
+    writeFileSync(join(fakeBin, 'id'), '#!/bin/sh\n[ "$1" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n', { mode: 0o755 })
+    const withFake = (bin: string) => spawnSync('bash', [script, ...args, '--no-docker'],
+      { env: { ...process.env, MNDT_ROOT: root, PATH: `${bin}:${process.env.PATH ?? ''}` }, encoding: 'utf8' })
+    const notMine = withFake(fakeBin)
+    expect([notMine.status, notMine.stderr]).toEqual([1, expect.stringContaining('is not owned by root (chown root:root it)')])
+    rmSync(join(fakeBin, 'id'))
+    const notTheirs = withFake(fakeBin)
+    expect([notTheirs.status, notTheirs.stderr]).toEqual([1, expect.stringContaining('who runs this (chown it)')])
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    rmSync(reader)
+    // model.env never sets what would point the vault's reader elsewhere or weaken TLS: named, never its value.
+    const modelEnv = join(root, 'data/mndt/datanalysis/live/model.env')
+    const before = readFileSync(modelEnv, 'utf8')
+    for (const name of ['MNDT_REHEARSAL', 'MNDT_VAULT_REHEARSAL_API', 'NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED']) {
+      writeFileSync(modelEnv, `${before}\n${name}=secret-value-${name}\n`)
+      const refused = run()
+      expect([refused.status, refused.stderr]).toEqual([1, expect.stringContaining(`sets ${name}, which the workbench may not take`)])
+      expect(refused.stderr).not.toContain('secret-value')
+    }
+    writeFileSync(modelEnv, before)
+    expect(run().status).toBe(0)
+  }, 240_000)
 
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {
     const root = rootWithEntra()

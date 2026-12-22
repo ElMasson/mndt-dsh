@@ -209,6 +209,34 @@ PY
 
   vault_connectors_check || ko=1
 
+  # 7 bis. The reader's file on the host, measured (C on #209, N3): the workbench mounts the
+  # file alone, so what it sees after a `rm`, then after a replacement by `mv`, before and
+  # after a restart, is said as measured. The stack is left as it was: the file back, the key read.
+  local reader_host="$root/etc/mndt/datanalysis/vault-reader.env" seen_rm seen_rm_restart started_rm seen_mv seen_mv_restart
+  local in_box='if test -r /run/secrets/mndt-vault-reader; then grep -c "^# rotated" /run/secrets/mndt-vault-reader || true; else echo absent; fi'
+  cp -p "$reader_host" "$root/vault-reader.keep"
+  rm -f "$reader_host"
+  seen_rm=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
+  docker restart $project-workbench >/dev/null 2>&1
+  sleep 3
+  started_rm=$(docker inspect -f '{{.State.Running}}' $project-workbench 2>/dev/null)
+  seen_rm_restart=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
+  # A missing bind source may have been made a folder by Docker: taken away before the file comes back.
+  [ -d "$reader_host" ] && rmdir "$reader_host" 2>/dev/null
+  ( umask 077 && { cat "$root/vault-reader.keep"; echo '# rotated'; } > "$root/vault-reader.next" ) && mv -f "$root/vault-reader.next" "$reader_host"
+  [ "$started_rm" = true ] || docker start $project-workbench >/dev/null 2>&1
+  seen_mv=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
+  vault_restart >/dev/null 2>&1
+  seen_mv_restart=$(docker exec $project-workbench sh -c "$in_box" 2>&1 | tail -1)
+  vault_row_is 'connected true' 45; row=$(vault_row)
+  rm -f "$root/vault-reader.keep"
+  echo "    measured: rm on the host -> the running workbench reads « $seen_rm » (0: the old file); restart -> running $started_rm, reads « $seen_rm_restart »; mv of a new file -> before a restart « $seen_mv », after « $seen_mv_restart » (1: the new file)"
+  if [ "$row" = "connected true" ]; then
+    echo "OK  vault-file-measured  rm: running « $seen_rm », restarted « $started_rm/$seen_rm_restart »; mv: « $seen_mv » then « $seen_mv_restart » after a restart; the stack back, the key read"
+  else
+    echo "KO  vault-file-measured  the stack did not come back: row « $row »"; ko=1
+  fi
+
   # 8. No key in any log, nor in clear under /state.
   leaks=$( { vault_said; docker logs $project-fakesm 2>&1; docker logs $project-gateway 2>&1; } | grep -acF -e "$vault_typed" -e "$vault_key_b64" -e "$vault_token" )
   where=$(docker exec $project-workbench sh -c 'grep -rlaF -e "$1" -e "$2" -e "$3" /state /run/mndt-launch 2>/dev/null | wc -l' sh "$vault_typed" "$vault_key_b64" "$vault_token" 2>/dev/null)

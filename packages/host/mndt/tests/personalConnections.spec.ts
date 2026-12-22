@@ -269,7 +269,7 @@ describe('the vault key from Secret Manager', () => {
     expect(await load(join(mkdtempSync(join(tmpdir(), 'mndt-reader-')), 'gone.env'))).toBe('absent')
     expect(said.at(-1)).toContain('vault reader file absent')
     expect(await load(mkdtempSync(join(tmpdir(), 'mndt-reader-')))).toBe('unreadable')
-    expect(said.at(-1)).toContain('vault reader file unreadable (EISDIR)')
+    expect(said.at(-1)).toContain('vault reader file unreadable (not a plain file)')
     expect(await load(reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\nMNDT_VAULT_API=http://fakesm:8000\n`))).toBe('malformed')
     expect(said.at(-1)).toContain('vault reader file malformed (MNDT_VAULT_API is not read from the reader file')
     expect(await load(reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`))).toBe('unreachable')
@@ -910,8 +910,11 @@ describe('the routes, the card and the grid', () => {
     expect((await call('DELETE', '/me/connections/oldtool', 'lea')).status).toBe(204)
     expect(existsSync(join(folder, 'oldtool.json'))).toBe(false)
     expect((await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })).status).toBe(201)
-    // A name the member holds no file of stays refused, never a path built from it.
+    // A name the member holds no file of stays refused, never a path built from it; a malformed escape is a 400.
     expect((await call('DELETE', '/me/connections/..%2Fetc', 'lea')).body).toMatchObject({ code: 'not-in-catalog' })
+    const malformed = await call('DELETE', '/me/connections/%E0', 'lea')
+    expect([malformed.status, malformed.body.code]).toEqual([400, 'not-in-catalog'])
+    expect((await call('POST', '/me/connections/%E0/key', 'lea', { key: QONTO_KEY })).status).toBe(400)
   })
 
   it('a message longer than the masking reads is refused whole (413), neither kept nor echoed', async () => {

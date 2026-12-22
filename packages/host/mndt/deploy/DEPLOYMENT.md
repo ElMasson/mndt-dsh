@@ -799,7 +799,7 @@ résultat validé.
 1. Dans la console Scaleway, projet `mndt-coffre` : le secret `mndt-datanalysis-vault-key` (32 octets, ou leur base64), et une application IAM qui ne peut que lire ses versions. Sa clé secrète n'est affichée qu'une fois.
 2. Sur l'instance, en root : `/etc/mndt/datanalysis/vault-reader.env`, mode 600, avec trois lignes `SCW_SECRET_KEY=…`, `MNDT_VAULT_SECRET_ID=…`, `MNDT_VAULT_REGION=fr-par`. `create-tenant.sh` refuse un fichier lisible par d'autres.
 3. Relancer `create-tenant.sh` avec les mêmes arguments : le fichier est monté en lecture seule dans le seul workbench (`/run/secrets/mndt-vault-reader`, hors de `/state` et de `/etc`), avec `MNDT_VAULT_READER_FILE`. `MNDT_PERSONAL_CONNECTIONS` vaut `0` : un tour garde le compte de l'espace tant que les lanceurs ne prennent pas la clé de leur acteur (`--enforce-personal-connections` le passe à `1`).
-4. Le journal du workbench dit `vault key loaded (version N)`. Sans le fichier, il dit `the personal connections are off`, et rien ne change par rapport à la onzième.
+4. Le journal du workbench dit `vault key loaded (version N)`. Sans le fichier, il dit `the personal connections are off`, et rien ne change par rapport à la onzième, **tant qu'aucun membre n'a de connexion**. Un membre qui en a déjà une ne peut plus poster (503 `vault-unavailable`) : voir « Coffre retiré ou Secret Manager muet » ci-dessous.
 
 Si Secret Manager ne répond pas, les connexions restent enregistrées mais inutilisables, et un message d'un membre qui en a une est refusé (503, `vault-unavailable`) : rien n'est gardé en clair. La lecture est retentée toutes les 5 minutes.
 
@@ -813,5 +813,11 @@ Si Secret Manager ne répond pas, les connexions restent enregistrées mais inut
 
 **Modifier le fichier du lecteur : redémarrer le workbench ensuite.**
 - Le fichier est monté seul. Une rotation par renommage (éditeur, `mv`) n'est donc pas vue par le conteneur, qui garde l'ancien fichier.
-- Après toute modification (nouvelle clé IAM, autre secret), lancer `docker restart mndt-datanalysis-workbench`.
+- Après toute modification (nouvelle clé IAM, autre secret), lancer `docker compose -f /opt/mndt/datanalysis/docker-compose.yml restart workbench`.
+  - C'est le compose que rend `create-tenant.sh` (`/opt/mndt/<slug>/docker-compose.yml`, projet `mndt-<slug>`).
+  - Le conteneur s'appelle donc `mndt-datanalysis-workbench-1`, car le gabarit ne fixe pas son nom.
+- **Clé IAM suspecte : la révoquer d'abord chez Scaleway.**
+  - Désactiver ou supprimer la clé API de l'application IAM, dans la console, projet `mndt-coffre`.
+  - Ensuite seulement, toucher au fichier : un `rm` sur l'hôte ne coupe rien tant que le workbench tourne. Le comportement mesuré en répétition est donné ci-dessous.
+  - Après la révocation, Secret Manager répond `unauthorized`. Le workbench oublie alors les clés déjà lues dans les 5 minutes, à sa lecture suivante.
 - Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser : l'adresse de Secret Manager est figée, https://api.scaleway.com.

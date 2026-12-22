@@ -17,7 +17,7 @@
  * refused (C on #209: a rehearsal's file copied into production would send the token
  * elsewhere). The token is never sent after a redirect (redirect: 'error').
  */
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import type { VaultKey } from './vault.ts'
 
 /** Why the key is not loaded, by category: the operator's log says it, never the answer. */
@@ -253,8 +253,10 @@ export class VaultKeySource {
     if (this.#readerFile === undefined) return { cause: 'unconfigured' }
     let text: string
     try {
-      // Its owner's alone (mode 600 or stricter): a reader file others may read is refused, never used.
-      if (((await stat(this.#readerFile)).mode & 0o077) !== 0) return { cause: 'exposed' }
+      // A plain file (never a link nor a folder), its owner's alone (mode 600 or stricter): else refused, never used.
+      const found = await lstat(this.#readerFile)
+      if (!found.isFile()) return { cause: 'unreadable', detail: 'not a plain file' }
+      if ((found.mode & 0o077) !== 0) return { cause: 'exposed' }
       text = await readFile(this.#readerFile, 'utf8')
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code
