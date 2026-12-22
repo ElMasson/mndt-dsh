@@ -337,6 +337,8 @@ export interface ShareTarget {
   readonly label: string
   /** Its people, as the page names them. */
   readonly readers: readonly string[]
+  /** A direct: its people are named, it has no « dans » (C on 5a4dc1bdde). */
+  readonly direct: boolean
 }
 
 /**
@@ -412,7 +414,9 @@ function NoteMenu(props: {
           {/* Who will read it, said before the click: the channel's people, by name. */}
           {target === undefined ? undefined : (
             <p className="mw-ctx-small" data-testid="memory-share-readers">
-              {t('memoryShareReaders', { where: target.label, who: target.readers.join(', ') })}
+              {target.direct
+                ? t('memoryShareReadersDirect', { who: target.readers.join(', ') })
+                : t('memoryShareReaders', { where: target.label, who: target.readers.join(', ') })}
             </p>
           )}
           {refused === undefined ? undefined : <p className="mw-ctx-error" role="alert">{refused}</p>}
@@ -546,6 +550,7 @@ export function MemoryScreen(props: {
         id: c.id,
         label: c.kind === 'team' ? `# ${c.title || c.name}` : others.join(', '),
         readers: c.members.map(m => shownName(m, props.names)),
+        direct: c.kind === 'direct',
       }
     })
   const eraseMemory = face.eraseMemory?.bind(face)

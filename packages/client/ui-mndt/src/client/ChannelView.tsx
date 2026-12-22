@@ -80,7 +80,8 @@ export interface ThreadCard extends ApprovalRow {
 
 /**
  * The core's bound on a message (packages/host/mndt/src/connections/mask.ts, MAX_MASKED_LENGTH, compared
- * to the text's `length` at api.ts:821): a longer text is refused here, before anything is sent.
+ * to the text's `length` at api.ts:821, in UTF-16 code units: an emoji counts two): a longer text is refused here,
+ * before anything is sent.
  */
 export const MAX_MESSAGE_LENGTH = 64 * 1024
 
@@ -376,8 +377,9 @@ export function ChannelThread(props: {
   // an item of the thread at its date, like a message, right after what came before it; never pinned
   // under the thread, never in the team channel it was born in (its channelId is the lane).
   // So is a card whose message is not on the page read (C on α): at its date, until its message comes,
-  // then under it, never twice. One older than the whole page waits for its page if it is decided;
-  // a pending one stays in sight, since it still asks something of the reader.
+  // then under it, never twice. The screen reads the last 200 messages and has no way back beyond
+  // them (ticket of the 13th): a decided card older than all of them is not shown, as its message is
+  // not; a pending one stays in sight, since it still asks something of the reader.
   const loose = [...props.cards.filter((card) => {
     if (card.channelId !== channel.id) return false
     if (card.messageId === undefined) return true
