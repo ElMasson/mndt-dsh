@@ -14,7 +14,7 @@ import type { TurnHelp } from './help.tsx'
 import { endWordOf } from './turnReason.ts'
 import { helpOf } from './help.tsx'
 import { councilOf } from './council.tsx'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
 import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
@@ -338,9 +338,32 @@ export function ChannelThread(props: {
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
   // A card asked here without a message (a personal note's card, in its person's lane alone, #195):
-  // after the thread, once, by date; never in the team channel it was born in (its channelId is the lane).
+  // an item of the thread at its date, like a message, right after what came before it; never pinned
+  // under the thread, never in the team channel it was born in (its channelId is the lane).
   const loose = [...props.cards.filter(card => card.channelId === channel.id && card.messageId === undefined)]
     .sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0))
+  const looseCard = (card: ThreadCard): ReactNode => (
+    <div key={card.id} className="mw-feed-item" data-testid="loose-card">
+      <WebCard
+        card={card}
+        you={props.you}
+        canDecide={card.canDecide ?? props.canDecide}
+        onDecide={props.onDecide}
+        names={props.names}
+        mounted={props.mounted}
+        isOwner={props.isOwner}
+        offered={props.offered}
+        roles={props.roles}
+        channel={channel}
+        agents={byAgent}
+        inThread
+        t={t}
+      />
+    </div>
+  )
+  // Each loose card after the last message it does not precede; those older than the whole thread first.
+  const looseBefore = (next: ChatMessage | undefined, m: ChatMessage | undefined): ThreadCard[] =>
+    loose.filter(card => (m === undefined || card.requestedAt >= m.createdAt) && (next === undefined || card.requestedAt < next.createdAt))
 
   return (
     <section className="mndt-thread" aria-label={props.closed?.label ?? (channel.kind === 'solo' ? t('lane') : `# ${channel.title || channel.name}`)}>
@@ -370,60 +393,44 @@ export function ChannelThread(props: {
         ) : thread.map((m, index) => {
           const place = placeOf(thread[index - 1], m)
           return (
-            <div key={m.id} className="mw-feed-item">
-              {place.newDay ? <DaySeparator at={m.createdAt} /> : undefined}
-              <WebMessage
-                message={m}
-                inThread
-                foot={props.closed?.foot(m)}
-                staleAfterFailure={turnFailedFor(m, thread)}
-                noticed={noticedBy(m, thread, t)}
-                header={place.header}
-                agents={byAgent}
-                cards={cardsOf(m.id)}
-                canDecide={props.canDecide}
-                onDecide={props.onDecide}
-                onRemove={removeOf(m)}
-                onPending={props.onPending}
-                names={props.names}
-                mounted={props.mounted}
-                isOwner={props.isOwner}
-                offered={props.offered}
-                roles={props.roles}
-                channel={channel}
-                onAnswer={answer}
-                asks={asked.get(m.id)}
-                askedIds={asked}
-                canAnswer={props.canAnswer}
-                you={props.you}
-                trace={props.trace}
-                t={t}
-              />
-            </div>
+            <Fragment key={m.id}>
+              {index === 0 ? looseBefore(m, undefined).map(looseCard) : undefined}
+              <div className="mw-feed-item">
+                {place.newDay ? <DaySeparator at={m.createdAt} /> : undefined}
+                <WebMessage
+                  message={m}
+                  inThread
+                  foot={props.closed?.foot(m)}
+                  staleAfterFailure={turnFailedFor(m, thread)}
+                  noticed={noticedBy(m, thread, t)}
+                  header={place.header}
+                  agents={byAgent}
+                  cards={cardsOf(m.id)}
+                  canDecide={props.canDecide}
+                  onDecide={props.onDecide}
+                  onRemove={removeOf(m)}
+                  onPending={props.onPending}
+                  names={props.names}
+                  mounted={props.mounted}
+                  isOwner={props.isOwner}
+                  offered={props.offered}
+                  roles={props.roles}
+                  channel={channel}
+                  onAnswer={answer}
+                  asks={asked.get(m.id)}
+                  askedIds={asked}
+                  canAnswer={props.canAnswer}
+                  you={props.you}
+                  trace={props.trace}
+                  t={t}
+                />
+              </div>
+              {looseBefore(thread[index + 1], m).map(looseCard)}
+            </Fragment>
           )
         })}
-        {loose.length === 0 ? undefined : (
-          <div className="mw-feed-item" data-testid="loose-cards">
-            {loose.map(card => (
-              <WebCard
-                key={card.id}
-                card={card}
-                you={props.you}
-                canDecide={card.canDecide ?? props.canDecide}
-                onDecide={props.onDecide}
-                names={props.names}
-                mounted={props.mounted}
-                isOwner={props.isOwner}
-                offered={props.offered}
-                roles={props.roles}
-                channel={channel}
-                agents={byAgent}
-                inThread
-                t={t}
-              />
-            ))}
-          </div>
-        )}
+        {/* No message yet: the cards alone, by date. */}
+        {thread !== undefined && thread.length === 0 ? loose.map(looseCard) : undefined}
       </div>
       {props.closed !== undefined ? (
         <p className="mw-ctx-muted" data-testid="thread-closed">{props.closed.says}</p>
