@@ -262,17 +262,32 @@ export function memoryScopeProposalOf(card: object): MemoryScopeProposal | undef
   return { noteId, scope, ...(audience === undefined ? {} : { audience }) }
 }
 
-/** The whole move, read-only: where the note goes, and who reads it there. */
+/**
+ * @param raw - `GET /memory` as served. @param noteId - the note a move is about.
+ * @returns its text, or undefined when the answer does not hold it readable.
+ */
+export function noteTextIn(raw: unknown, noteId: string): string | undefined {
+  const rows = recordOf(raw)?.notes
+  if (!Array.isArray(rows)) return undefined
+  return rows.map(noteOf).find(n => n?.id === noteId)?.text
+}
+
+/** The whole move, read-only: the note's text, where it goes, and who reads it there. */
 export function MemoryScopeSheet(props: {
   readonly proposal: MemoryScopeProposal
   readonly where: string
   /** The audience's domain names hidden (`domainsMasked`). */
   readonly masked?: boolean
+  /** The note as the reader may read it: its text, or none (not shown, and said); undefined while read. */
+  readonly note?: { readonly text: string | undefined } | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { proposal, t } = props
   return (
     <div className="mw-context" data-testid="memory-scope-proposal">
+      {props.note === undefined ? undefined : props.note.text === undefined
+        ? <p className="mw-ctx-muted" data-testid="memory-scope-unread">{t('proposeMemoryScopeUnread')}</p>
+        : <p className="mw-memory-text" data-testid="memory-scope-text">{props.note.text}</p>}
       <p className="mw-memory-meta">
         <span>{t('memoryMoveTo', { where: props.where })}</span>
         {proposal.audience === undefined ? undefined : <span>{t('memoryAudience', { who: audienceWords(proposal.audience, t, props.masked) })}</span>}

@@ -260,6 +260,11 @@ export function ChannelThread(props: {
   const onSettled = useRef(props.onSettled)
   onSettled.current = props.onSettled
   const byAgent = useMemo(() => new Map(props.agents.map(a => [a.id, a])), [props.agents])
+  // Every note the reader may read, for a proposed move's text; absent on a face without the memory.
+  const readNotes = useMemo(() => {
+    const memory = chat.memory?.bind(chat)
+    return memory === undefined ? undefined : () => memory({})
+  }, [chat])
 
   useEffect(() => {
     let live = true
@@ -393,6 +398,7 @@ export function ChannelThread(props: {
         channel={channel}
         agents={byAgent}
         inThread
+        readNotes={readNotes}
         t={t}
       />
     </div>
@@ -455,6 +461,7 @@ export function ChannelThread(props: {
                   offered={props.offered}
                   roles={props.roles}
                   channel={channel}
+                  readNotes={readNotes}
                   onAnswer={answer}
                   asks={asked.get(m.id)}
                   askedIds={asked}

@@ -660,6 +660,11 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     }
   }, [chat, chatId, tc, mounted])
 
+  // Every note the reader may read, for a proposed move's text in « À traiter ».
+  const readNotes = useMemo(() => {
+    const memory = chat?.memory?.bind(chat)
+    return memory === undefined ? undefined : () => memory({})
+  }, [chat])
   const decideCard = useCallback(async (id: string, decision: 'approved' | 'rejected', reason?: string, options?: DecideOptions): Promise<string | undefined> => {
     const outcome = await api.decide(id, decision, reason, options)
     if (outcome.ok) {
@@ -2105,6 +2110,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                             roles={roles}
                             channel={chatChannels?.find(c => c.id === card.channelId)}
                             agents={new Map(chatAgents.map(a => [a.id, a]))}
+                            readNotes={readNotes}
                             t={tc}
                           />
                         </div>

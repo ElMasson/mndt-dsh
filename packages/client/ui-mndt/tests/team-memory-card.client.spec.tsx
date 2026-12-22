@@ -249,3 +249,53 @@ describe('a memory card in the advanced page\'s thread (C on #196): the same car
     expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
   })
 })
+
+describe('a note to move shows its text, read as the reader may read it (beta, ticket 2)', () => {
+  const move = {
+    id: 'apr_9', kind: 'propose_memory_scope', title: 'Déplacer une note', requestedBy: you, requestedAt: at, state: 'pending',
+    memoryScopeProposal: { noteId: 'mem_7', scope: { kind: 'company', id: 'space' }, audience: { minRole: 'viewer', domains: [] } },
+  } as unknown as ThreadCard
+  const note = {
+    id: 'mem_7', scope: { kind: 'person', id: you }, kind: 'fact', text: 'Sodiac paie à 60 jours.', createdBy: you, createdAt: at,
+  }
+  const show = (readNotes: () => Promise<unknown>): void => {
+    cleanup()
+    render((
+      <WebCard
+        you={undefined} card={move} canDecide onDecide={vi.fn(async () => undefined)} channel={channel}
+        agents={new Map([[agent.id, agent]])} readNotes={readNotes} t={chatFrench}
+      />
+    ))
+  }
+
+  it('the note readable: its text, asked once, every scope at once', async () => {
+    const readNotes = vi.fn(async () => ({ notes: [note] }))
+    show(readNotes)
+    expect((await screen.findByTestId('memory-scope-text')).textContent).toBe('Sodiac paie à 60 jours.')
+    expect(readNotes).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['not among the notes the reader may read', async () => ({ notes: [{ ...note, id: 'mem_8' }] })],
+    ['an answer that is no list', async () => ({ notes: 'illisible' })],
+    ['a refusal', async () => { throw new Error('SQLITE_BUSY /srv/memory.db') }],
+  ])('%s: a fixed line, never a raw reason', async (_, readNotes) => {
+    show(readNotes)
+    expect((await screen.findByTestId('memory-scope-unread')).textContent).toBe('Le texte de la note n\'a pas pu être lu.')
+    expect(document.body.textContent).not.toContain('SQLITE')
+  })
+
+  it('in a channel, read through the face without a scope', async () => {
+    const chat = createMockChat({ you, agents: [agent], channels: [channel], memory: [note] }, () => Date.parse(at))
+    const memory = vi.spyOn(chat, 'memory' as never)
+    cleanup()
+    const cards = [{ ...move, channelId: channel.id }]
+    render(
+      <ChannelThread
+        chat={chat} channel={channel} agents={[agent]} cards={cards} canDecide onDecide={vi.fn()} t={chatFrench} pollMs={10_000}
+      />,
+    )
+    expect((await screen.findByTestId('memory-scope-text')).textContent).toBe('Sodiac paie à 60 jours.')
+    expect(memory).toHaveBeenCalledWith({})
+  })
+})

@@ -7,12 +7,12 @@
  * core keeps it there), and a decision is approve or refuse with its reason, which is what the core
  * accepts; there is no « changes requested » to show.
  */
-import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf } from './memory.tsx'
+import { domainsMasked, MemoryProposalSheet, MemoryScopeSheet, memoryProposalOf, memoryRefusedWords, memoryScopeProposalOf, memoryWhereOf, noteTextIn } from './memory.tsx'
 import type { MemoryNote } from './memory.tsx'
 import { MachineActivity, machinesWereBusy, scheduledRunOf } from './machineActivity.tsx'
 import { fallbackWords, memoryWords, noticeWords, playedModel, routesLeft } from './notice.ts'
 import type { Noticed } from './notice.ts'
-import { Fragment, useContext, useState } from 'react'
+import { Fragment, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { cardStateOf } from './chat.ts'
 import type { ChatAgent, ChatChannel, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
@@ -244,6 +244,8 @@ export interface WebCardProps {
    * « Refuser » only; it is read and validated in « À traiter », its gap shown (C on integ, 11/12).
    */
   readonly inThread?: boolean | undefined
+  /** Every note the reader may read (`GET /memory`, no scope): a proposed move shows its note's text. */
+  readonly readNotes?: (() => Promise<unknown>) | undefined
   readonly t: ChatTranslate
 }
 
@@ -439,6 +441,20 @@ function DecisionCard(props: WebCardProps): ReactNode {
   // A note to move (tenth jump): where it goes; unreadable, « Refuser » only.
   const move = memoryScopeProposalOf(card)
   const moveUnreadable = card.kind === 'propose_memory_scope' && move === undefined
+  // The note a move is about, read as the reader may read it: its text, or why it is not shown.
+  const moveNote = move?.noteId
+  const { readNotes } = props
+  const [moved, setMoved] = useState<{ readonly text: string | undefined } | undefined>(undefined)
+  useEffect(() => {
+    if (moveNote === undefined || readNotes === undefined) return undefined
+    let live = true
+    setMoved(undefined)
+    readNotes().then(
+      (raw) => { if (live) setMoved({ text: noteTextIn(raw, moveNote) }) },
+      () => { if (live) setMoved({ text: undefined }) },
+    )
+    return () => { live = false }
+  }, [moveNote, readNotes])
   const memoryRefused = memory !== undefined ? memoryRefusedWords(card, memory.audience, t, props.isOwner)
     : move !== undefined ? memoryRefusedWords(card, move.audience, t, props.isOwner) : undefined
   const masked = domainsMasked(card, props.isOwner)
@@ -523,7 +539,9 @@ function DecisionCard(props: WebCardProps): ReactNode {
         />
       )}
       {memory === undefined ? undefined : <MemoryProposalSheet proposal={memory} where={memoryWhere(memory.scope)} masked={masked} t={t} />}
-      {move === undefined ? undefined : <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} masked={masked} t={t} />}
+      {move === undefined ? undefined : (
+        <MemoryScopeSheet proposal={move} where={memoryWhere(move.scope)} masked={masked} note={moved} t={t} />
+      )}
       {memoryUnreadable || moveUnreadable
         ? <p className="mw-decide-error" data-testid="memory-unreadable">{t('proposeMemoryUnreadable')}</p> : undefined}
       {scheduleUnreadable ? <p className="mw-decide-error" data-testid="schedule-unreadable">{t('proposeScheduleUnreadable')}</p> : undefined}
@@ -726,6 +744,8 @@ export function WebMessage(props: {
   readonly mounted?: readonly MountedConnector[] | undefined
   readonly isOwner?: boolean | undefined
   readonly roles?: readonly Role[] | undefined
+  /** Passed to each card: a proposed move shows its note's text. */
+  readonly readNotes?: (() => Promise<unknown>) | undefined
   /** Whether the reader's answer to an agent counts (workflows.write). */
   readonly canAnswer?: boolean | undefined
   /** Post a person's answer to an agent's question, as a reply to it. */
@@ -917,6 +937,7 @@ export function WebMessage(props: {
           roles={props.roles}
           channel={props.channel}
           inThread={props.inThread}
+          readNotes={props.readNotes}
           fromHelp={fromHelp}
           agents={agents}
           t={t}

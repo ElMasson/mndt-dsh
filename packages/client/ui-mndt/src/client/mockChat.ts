@@ -546,9 +546,11 @@ export function createMockChat(
       },
     }),
     ...(seed.memory === undefined ? {} : {
-      memory(query: { readonly scope: string; readonly q?: string }) {
+      memory(query: { readonly scope?: string; readonly q?: string }) {
         return settle(() => ({
-          notes: [...memory.values()].filter(n => (n.scope as { kind?: string } | undefined)?.kind === query.scope
+          // No scope: every note, as the core serves them to a reader who may read them all.
+          notes: [...memory.values()].filter(n => (query.scope === undefined
+            || (n.scope as { kind?: string } | undefined)?.kind === query.scope)
             && (query.q === undefined || String(n.text).toLowerCase().includes(query.q.toLowerCase()))),
         }))
       },

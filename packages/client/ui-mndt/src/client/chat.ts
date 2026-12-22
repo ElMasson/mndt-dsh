@@ -362,7 +362,8 @@ export interface ChatFace {
   /** Ask the core to put a `propose_role` card from a template in the reader's lane (creates nothing). */
   proposeRoleTemplate?(templateId: string): Promise<void>
   memory?(query: {
-    readonly scope: MemoryScope
+    /** Absent: every note the reader may read (the core's GET /memory without a scope). */
+    readonly scope?: MemoryScope
     readonly channelId?: string
     readonly agentId?: string
     readonly q?: string
