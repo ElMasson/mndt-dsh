@@ -76,6 +76,9 @@ services:
       - __DATA__/model.env
     environment:
       DSH_HOME: /state/home
+      # Not a rehearsal: set here, where model.env (env_file) cannot change it, so the workbench
+      # never takes a stand-in origin for the secrets it reads (C on #209). A rehearsal's override says 1.
+      MNDT_REHEARSAL: "0"
       # Where the entrypoint publishes the shell's launch token for the gateway:
       # outside /state, in the `launch` volume only the gateway shares.
       DSH_MNDT_WEB_TOKEN_FILE: /run/mndt-launch/web-token

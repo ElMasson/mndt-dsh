@@ -239,6 +239,7 @@ const CONNECTION_REFUSALS = {
   'connector-busy': { status: 409, error: 'ce connecteur est en cours de changement' },
   'not-allowed': { status: 403, error: 'refusé' },
   'vault-unavailable': { status: 503, error: 'le coffre des connexions est momentanément indisponible' },
+  'connections-unreadable': { status: 503, error: 'tes connexions ne peuvent pas être lues pour l’instant' },
 } as const
 
 /**
@@ -1955,8 +1956,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         try {
           connector = decodeURIComponent(parts[3] ?? '')
         } catch {
-          // A malformed escape (%E0): the request's fault (400), and no connector of anyone is named so.
-          return respond(400, { error: CONNECTION_REFUSALS['not-in-catalog'].error, code: 'not-in-catalog' })
+          // A malformed escape (%E0): no connector of anyone is named so.
+          return connectionRefusal('not-in-catalog')
         }
         const keyRoute = request.method === 'POST' && parts.length === 5 && parts[4] === 'key'
         const removeRoute = request.method === 'DELETE' && parts.length === 4
@@ -1967,8 +1968,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const held = removeRoute && connectionEntry(connector) === undefined
           && await connections.vault.connectionsOf(identity).then(files => files.has(connector), (error: unknown) => {
             warnInternal(`mndt: a member's connections could not be listed for a removal (${(error as NodeJS.ErrnoException).code ?? 'unknown'})`)
-            return false
+            return 'unreadable' as const
           })
+        if (held === 'unreadable') return connectionRefusal('connections-unreadable')
         const entry = connectionEntry(connector) ?? (held ? { connector, label: connector, kind: 'key' as const } : undefined)
         if (entry === undefined) return connectionRefusal('not-in-catalog')
         // A person of the space connects their own accounts: anyone with a role, never a stranger the proxy let through.

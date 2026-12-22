@@ -67,6 +67,8 @@ unplant_live() {
 
 cleanup() {
   unplant_live
+  # The reader's copies of the vault measure (vault-rehearsal.sh), whatever stopped the run.
+  rm -f "$root/vault-reader.keep" "$root/vault-reader.next" 2>/dev/null
   if [ "${KEEP:-0}" = 1 ] && [ "${unplanted_live:-0}" = 1 ]; then
     docker restart $project-workbench >/dev/null 2>&1 && echo "kept stack: the probe's witnesses removed, the workbench restarted (its session index is in memory)"
   fi

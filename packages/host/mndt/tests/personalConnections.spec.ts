@@ -913,8 +913,12 @@ describe('the routes, the card and the grid', () => {
     // A name the member holds no file of stays refused, never a path built from it; a malformed escape is a 400.
     expect((await call('DELETE', '/me/connections/..%2Fetc', 'lea')).body).toMatchObject({ code: 'not-in-catalog' })
     const malformed = await call('DELETE', '/me/connections/%E0', 'lea')
-    expect([malformed.status, malformed.body.code]).toEqual([400, 'not-in-catalog'])
-    expect((await call('POST', '/me/connections/%E0/key', 'lea', { key: QONTO_KEY })).status).toBe(400)
+    expect([malformed.status, malformed.body.code]).toEqual([404, 'not-in-catalog'])
+    expect((await call('POST', '/me/connections/%E0/key', 'lea', { key: QONTO_KEY })).status).toBe(404)
+    // Her files cannot be listed: said as such, never « not in the catalog ».
+    const listing = vi.spyOn(vault, 'connectionsOf').mockRejectedValueOnce(Object.assign(new Error('io'), { code: 'EIO' }))
+    expect((await call('DELETE', '/me/connections/oldtool', 'lea')).body).toMatchObject({ code: 'connections-unreadable' })
+    listing.mockRestore()
   })
 
   it('a message longer than the masking reads is refused whole (413), neither kept nor echoed', async () => {

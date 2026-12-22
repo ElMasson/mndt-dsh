@@ -150,7 +150,9 @@ fi
 # point the vault's reader elsewhere or weaken TLS (C on #209). Named when refused, never its value.
 if [ -f "$root$data/model.env" ]; then
   for name in MNDT_REHEARSAL MNDT_VAULT_REHEARSAL_API NODE_EXTRA_CA_CERTS NODE_OPTIONS NODE_TLS_REJECT_UNAUTHORIZED; do
-    if grep -qE "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*=" "$root$data/model.env"; then
+    # Every form Compose's env_file reads: NAME=…, NAME: …, NAME alone (taken from the host), after
+    # `export`, spaces or tabs, CRLF line ends included; never a comment (#NAME=) nor NAME_X.
+    if tr -d '\r' < "$root$data/model.env" | grep -qE "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*([=:]|\$)"; then
       echo "refused: $data/model.env sets $name, which the workbench may not take from it (a rehearsal's or Node's own setting); remove that line; nothing was written" >&2; exit 1
     fi
   done

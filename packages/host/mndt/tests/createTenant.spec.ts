@@ -158,8 +158,19 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
       expect([refused.status, refused.stderr]).toEqual([1, expect.stringContaining(`sets ${name}, which the workbench may not take`)])
       expect(refused.stderr).not.toContain('secret-value')
     }
+    // Every form Compose's env_file reads (C on #209), and two that are not the name.
+    for (const line of ['NODE_OPTIONS: --x', 'NODE_OPTIONS', 'export NODE_OPTIONS=--x', '  NODE_OPTIONS = --x', '\tNODE_OPTIONS=--x', 'NODE_OPTIONS=--x\r']) {
+      writeFileSync(modelEnv, `${before}\n${line}\n`)
+      expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 1])
+    }
+    for (const line of ['#NODE_OPTIONS=--x', 'NODE_OPTIONS_X=1', '# NODE_OPTIONS: x']) {
+      writeFileSync(modelEnv, `${before}\n${line}\n`)
+      expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 0])
+    }
     writeFileSync(modelEnv, before)
     expect(run().status).toBe(0)
+    // Not a rehearsal, where model.env cannot say otherwise (environment wins over env_file).
+    expect(services().workbench?.environment?.MNDT_REHEARSAL).toBe('0')
   }, 240_000)
 
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {
