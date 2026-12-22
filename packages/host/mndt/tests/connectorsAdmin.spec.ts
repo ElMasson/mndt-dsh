@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createMndtApi, startMndtApi } from '../src/api.ts'
+import { createMndtApi, MAX_REQUEST_BYTES, startMndtApi } from '../src/api.ts'
 import type { MndtApi, MndtApiOptions } from '../src/api.ts'
 import { ConnectionBusy, ConnectionVault } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
@@ -461,6 +461,11 @@ describe('the connectors\' administration', () => {
       })
       expect(answer.status).toBe(200)
       expect(connectorOf({ body: await answer.json() }).label).toBe('Acme 2')
+      // The bound of the POST bodies holds for this one.
+      const long = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/admin/connectors/acme-crm`, {
+        method: 'PATCH', headers: { 'x-forwarded-email': admin, 'x-mndt-gateway': 's' }, body: 'x'.repeat(MAX_REQUEST_BYTES + 1),
+      })
+      expect(long.status).toBe(413)
     } finally { server.close() }
   })
 })
