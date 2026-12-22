@@ -682,6 +682,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       void loadCards()
       return tc('cardAlreadyDecided')
     }
+    // A card that changes an agent's skills: the core's conflicts said in their own fixed words (C on #211).
+    if (outcome.code === 'too-many-skills') return tc('skillTooMany')
+    if (outcome.code === 'skill-changed') return tc('skillChanged')
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 

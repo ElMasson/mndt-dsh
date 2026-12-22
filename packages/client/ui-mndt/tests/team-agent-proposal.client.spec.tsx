@@ -139,7 +139,7 @@ describe('approving a proposal over HTTP (#82)', () => {
     expect(say('model not offered: x/y')).toBe('Ce modèle n\'est plus proposé (x/y) : cette carte ne peut qu\'être refusée.')
     expect(say('this card proposes an agent: approve it from a screen that shows the whole proposal')).toBe('Cette proposition ne peut pas être lue en entier : elle ne peut qu\'être refusée.')
     // Any other refusal: fixed words, never the core's sentence (C on #211).
-    expect(say('something else')).toBe('l\'espace a refusé')
+    expect(say('something else')).toBe('L\'espace a refusé cette action.')
   })
 
   it('a name on two lines or over 60 characters is no proposal', () => {

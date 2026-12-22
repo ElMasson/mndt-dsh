@@ -88,6 +88,10 @@ export function reasonOf(error: unknown, t: ChatTranslate): string {
     return t('connNotMounted', { names: error.message.slice('connector not mounted: '.length) })
   }
   if (isHostDown(error)) return t('hostDown')
+  // The core's conflicts that say what to do (409): their own fixed words (C on #211).
+  if (error instanceof ChatRefusal && error.code === 'too-many-skills') return t('skillTooMany')
+  if (error instanceof ChatRefusal && error.code === 'skill-changed') return t('skillChanged')
+  if (error instanceof ChatRefusal && error.code === 'schedule-running') return t('scheduleAlreadyRunning')
   // Over the core's bound without its code (a body limit answering first): the same fixed words.
   if (error instanceof ChatRefusal && error.status === 413) return t('messageTooLong')
   // Any other refusal: fixed words, never the core's sentence (it may name a person or a handle; C on #211).

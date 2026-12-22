@@ -171,7 +171,15 @@ describe('the HTTP face: the lot 1 routes', () => {
     expect(reasonOf(refused, chatFrench)).toBe('Votre rôle ne le permet pas : demandez à un owner ou un admin.')
     const missing = await face.messages('chn_9').catch((failure: unknown) => failure)
     // Any other refusal: fixed words, never the core's sentence (C on #211).
-    expect(reasonOf(missing, chatFrench)).toBe('l\'espace a refusé')
+    expect(reasonOf(missing, chatFrench)).toBe('L\'espace a refusé cette action.')
+    // The core's conflicts that say what to do keep their own fixed words (C on #211).
+    for (const [code, said] of [
+      ['too-many-skills', 'Un agent lit trois compétences au plus.'],
+      ['skill-changed', 'Cette compétence a été modifiée entre-temps : relisez-la avant de la changer.'],
+      ['schedule-running', 'Cette tâche est déjà en cours.'],
+    ] as const) {
+      expect(reasonOf(new ChatRefusal(`raw sentence for ${code}`, 409, code), chatFrench)).toBe(said)
+    }
   })
 })
 

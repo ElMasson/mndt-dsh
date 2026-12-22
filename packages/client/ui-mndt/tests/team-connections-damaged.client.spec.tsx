@@ -371,78 +371,86 @@ describe('« Mes connecteurs »: after a vault key rotation, and a refused DELET
 })
 
 describe('a role changed since its proposal (409 role-changed, contrat-roles-coeur §3)', () => {
-  it("the core's 409 role-changed: the contract's fixed words, never the core's sentence", async () => {
-    const lane: ChatChannel = {
-      id: 'lane_1',
-      name: 'lane',
-      title: '',
-      kind: 'solo',
-      members: [you],
-      agents: [],
-      connectors: [],
-      createdBy: you,
-      createdAt: at,
-    }
-    const card = {
-      id: 'apr_c1',
-      kind: 'propose_connection',
-      title: 'TITRE',
-      requestedBy: you,
-      requestedAt: at,
-      state: 'pending',
-      canDecide: true,
-      channelId: 'lane_1',
-      connectionProposal: { connector: 'lemlist', action: 'connect' },
-    } as unknown as ThreadCard
-    const chat = createMockChat(
-      {
-        you,
+  for (const [code, said] of [
+    ['role-changed', 'Le rôle a changé depuis cette proposition : redemande-la.'],
+    // C on #211: the skills' conflicts keep their own words, not the generic refusal.
+    ['too-many-skills', 'Un agent lit trois compétences au plus.'],
+    ['skill-changed', 'Cette compétence a été modifiée entre-temps : relisez-la avant de la changer.'],
+  ] as const) {
+    const said_ = said
+    it(`the core's 409 ${code}: fixed words, never the core's sentence`, async () => {
+      const lane: ChatChannel = {
+        id: 'lane_1',
+        name: 'lane',
+        title: '',
+        kind: 'solo',
+        members: [you],
         agents: [],
-        channels: [lane],
-        connections: ROWS,
-        cards: [card as never],
-      },
-      () => Date.parse(at),
-    )
-    const page: PageStateRow = {
-      you,
-      canWrite: true,
-      canAdmin: false,
-      missions: [],
-      briefs: [],
-      approvals: [],
-      memories: [],
-    }
-    const decide = vi.fn(async () => ({
-      ok: false,
-      status: 409,
-      code: 'role-changed',
-      error: 'role rol_cso is at version 3, not 2',
-    }))
-    const api = new Proxy(
-      {},
-      {
-        get: (_target, key) => {
-          if (key === 'state') return async () => page
-          if (key === 'members') return async () => []
-          if (key === 'decide') return decide
-          if (key === 'search')
-            return async () => ({ hits: [], memoryUnavailable: false })
-          return async () => {
-            throw new Error('non utilise')
-          }
+        connectors: [],
+        createdBy: you,
+        createdAt: at,
+      }
+      const card = {
+        id: 'apr_c1',
+        kind: 'propose_connection',
+        title: 'TITRE',
+        requestedBy: you,
+        requestedAt: at,
+        state: 'pending',
+        canDecide: true,
+        channelId: 'lane_1',
+        connectionProposal: { connector: 'lemlist', action: 'connect' },
+      } as unknown as ThreadCard
+      const chat = createMockChat(
+        {
+          you,
+          agents: [],
+          channels: [lane],
+          connections: ROWS,
+          cards: [card as never],
         },
-      },
-    ) as MndtFace
-    render(<CollabPage api={api} chat={chat} tc={chatFrench} team={{}} />)
-    const shown = await screen.findByTestId('chat-card', {}, { timeout: 5000 })
-    fireEvent.click(
-      await within(shown).findByRole('button', { name: 'Pas maintenant' }),
-    )
-    const said = await within(shown).findByRole('alert', {}, { timeout: 5000 })
-    expect(decide).toHaveBeenCalledTimes(1)
-    expect(said.textContent).toBe('Le rôle a changé depuis cette proposition : redemande-la.')
-  }, 20_000)
+        () => Date.parse(at),
+      )
+      const page: PageStateRow = {
+        you,
+        canWrite: true,
+        canAdmin: false,
+        missions: [],
+        briefs: [],
+        approvals: [],
+        memories: [],
+      }
+      const decide = vi.fn(async () => ({
+        ok: false,
+        status: 409,
+        code,
+        error: 'role rol_cso is at version 3, not 2',
+      }))
+      const api = new Proxy(
+        {},
+        {
+          get: (_target, key) => {
+            if (key === 'state') return async () => page
+            if (key === 'members') return async () => []
+            if (key === 'decide') return decide
+            if (key === 'search')
+              return async () => ({ hits: [], memoryUnavailable: false })
+            return async () => {
+              throw new Error('non utilise')
+            }
+          },
+        },
+      ) as MndtFace
+      render(<CollabPage api={api} chat={chat} tc={chatFrench} team={{}} />)
+      const shown = await screen.findByTestId('chat-card', {}, { timeout: 5000 })
+      fireEvent.click(
+        await within(shown).findByRole('button', { name: 'Pas maintenant' }),
+      )
+      const said = await within(shown).findByRole('alert', {}, { timeout: 5000 })
+      expect(decide).toHaveBeenCalledTimes(1)
+      expect(said.textContent).toBe(said_)
+    }, 20_000)
+  }
 })
 
 describe('a direct: an agent outside what every participant may use (agent-not-callable, contrat-directs-coeur §1)', () => {

@@ -38,8 +38,8 @@ export function endWordOf(kind: unknown, t: ChatTranslate): string | undefined {
 /**
  * @param turn - a turn as served (its status, its category).
  * @param t - the copy.
- * @returns the words after « n'a pas abouti : » for a failed turn; for a refused or cancelled one,
- * the host's own sentence; undefined when there is nothing to say.
+ * @returns the words after « n'a pas abouti : »: the host's sentence when the turn carries a category
+ * (#157), else « fin inattendue » for a failed turn; undefined when there is nothing to say.
  */
 export function turnEndWords(
   turn: { readonly status: string; readonly reason?: string | undefined; readonly reasonKind?: unknown },
@@ -49,8 +49,8 @@ export function turnEndWords(
   const sentence = turn.reason?.trim() ?? ''
   // With a category, the reason is the host's sentence (any category, an unknown one included).
   if (kind !== undefined) return sentence !== '' ? sentence : t(KINDS.get(kind) ?? 'endUnknown')
-  // Without one, a refused or cancelled turn keeps the host's sentence it always carried;
-  // a failed one is older, its reason possibly raw: never shown.
-  if (turn.status !== 'failed') return sentence === '' ? undefined : sentence
-  return t('endUnknown')
+  // Without one, the reason is never shown, whatever the status (C on #211): it may be the runtime's
+  // raw text. A refused or cancelled turn ends on its status line's own fixed words (nothing added);
+  // a failed one, « fin inattendue ».
+  return turn.status === 'failed' ? t('endUnknown') : undefined
 }
