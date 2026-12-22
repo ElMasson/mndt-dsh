@@ -588,86 +588,107 @@ export function revisionPrompt(first: string, draft: string, verifier: Agent, is
 /** The longest verifier answer read: beyond, unreadable (a verdict is one small object). */
 export const MAX_VERDICT_CHARS = 8_000
 
-/** The key of a verdict, however quoted or cased: a second one anywhere, even malformed, is a second verdict. */
-const OK_KEY = /["']ok["']\s*:/gi
+/** One code block wrapping the whole answer (```json … ```), taken off once. */
+const FENCE = /^```[a-zA-Z]*\s*\n([\s\S]*?)\n?\s*```$/
 
 /**
- * Where the object opened at `from` closes, in one pass: the `}` that balances it,
- * braces inside JSON strings not counted. Structure only.
- * @param text - any text. @param from - the index of a `{`.
- * @returns the index of its closing `}`, or -1 when it never closes.
+ * The keys of the object that is the whole text, as written (escapes kept), in one pass;
+ * undefined when the text is not one object or its top level cannot be read.
+ * @param text - the trimmed answer, `{` … `}`.
  */
-function closingOf(text: string, from: number): number {
+function topKeys(text: string): readonly string[] | undefined {
+  const keys: string[] = []
   let depth = 0
-  let inString = false
+  let from = -1
   let escaped = false
-  for (let at = from; at < text.length; at += 1) {
+  for (let at = 0; at < text.length; at += 1) {
     const char = text[at]
-    if (inString) {
+    if (from >= 0) {
       if (escaped) escaped = false
       else if (char === '\\') escaped = true
-      else if (char === '"') inString = false
+      else if (char === '"') {
+        // A string at the top level followed by `:` is a key.
+        if (depth === 1 && /^\s*:/.test(text.slice(at + 1, at + 32))) keys.push(text.slice(from + 1, at))
+        from = -1
+      }
       continue
     }
-    if (char === '"') inString = true
-    else if (char === '{') depth += 1
-    else if (char === '}') {
+    if (char === '"') from = at
+    else if (char === '{' || char === '[') depth += 1
+    else if (char === '}' || char === ']') {
       depth -= 1
-      if (depth === 0) return at
+      if (depth === 0 && at !== text.length - 1) return undefined
     }
   }
-  return -1
+  return depth === 0 && from < 0 ? keys : undefined
 }
 
 /**
- * Read a verifier's answer (C on #214, a rule rather than a choice between objects):
- * - longer than MAX_VERDICT_CHARS: unreadable;
- * - the key "ok" must appear ONCE in the whole text: one verdict. Twice or more (a
- *   verdict and an example, a refusal and a quoted ok, a cut one and a whole one):
- *   unreadable, never a pick;
- * - the object that carries it (from the nearest `{` before the key, balanced in one
- *   pass) must parse: `ok: true` is ok; `ok: false` with at least one remark is issues;
- *   anything else (no remark, a cut object, another value) is unreadable.
- * `"true"` / `"false"` written as strings are the same answer; `OK`, `"True"` are none.
- * Linear in the text. Unreadable is never a pass: the turn asks once more, then says
- * « non vérifiée ».
+ * Read a verifier's answer (C on #214, fourth pass: no more looking for a verdict in a text).
+ * The WHOLE answer, trimmed and taken out of one code block that wraps it, must be one JSON
+ * object whose keys are `ok` and `issues` and nothing else, each once, written plainly (no
+ * escape in a key): `ok` a boolean; `ok: true` with `issues` absent or empty is ok; `ok:
+ * false` with at least one remark (strings) is issues. Anything else, prose around included,
+ * is unreadable. One pass, bounded by MAX_VERDICT_CHARS.
  * @param text - the verifier's text.
  * @returns the verdict.
  */
 export function parseVerdict(text: string): Verdict {
   if (text.length > MAX_VERDICT_CHARS) return { kind: 'unreadable' }
-  const keys = [...text.matchAll(OK_KEY)]
-  if (keys.length !== 1) return { kind: 'unreadable' }
-  const from = text.lastIndexOf('{', keys[0]?.index ?? -1)
-  if (from < 0) return { kind: 'unreadable' }
-  const end = closingOf(text, from)
-  if (end < 0) return { kind: 'unreadable' }
+  let body = text.trim()
+  const fenced = FENCE.exec(body)
+  if (fenced !== null) body = (fenced[1] ?? '').trim()
+  if (!body.startsWith('{') || !body.endsWith('}')) return { kind: 'unreadable' }
+  const keys = topKeys(body)
+  if (keys === undefined || keys.some(key => key !== 'ok' && key !== 'issues') || new Set(keys).size !== keys.length || !keys.includes('ok')) {
+    return { kind: 'unreadable' }
+  }
   let value: unknown
   try {
-    value = JSON.parse(text.slice(from, end + 1))
+    value = JSON.parse(body)
   } catch {
     return { kind: 'unreadable' }
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return { kind: 'unreadable' }
-  const raw = (value as { ok?: unknown }).ok
-  const ok = raw === 'true' ? true : raw === 'false' ? false : raw
-  if (ok === true) return { kind: 'ok' }
-  if (ok !== false) return { kind: 'unreadable' }
-  const listed = (value as { issues?: unknown }).issues
-  const issues = Array.isArray(listed)
-    ? listed
-      .filter((issue): issue is string => typeof issue === 'string' && issue.trim() !== '')
-      // One line each: a remark never spans lines, so it cannot close the block
-      // it is quoted in and speak outside it.
-      .map(issue => issue.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, 400))
-      .filter(issue => issue !== '')
-      .slice(0, 5)
-    : []
-  return issues.length === 0 ? { kind: 'unreadable' } : { kind: 'issues', issues }
+  const { ok, issues } = value as { ok?: unknown; issues?: unknown }
+  if (typeof ok !== 'boolean') return { kind: 'unreadable' }
+  if (issues !== undefined && (!Array.isArray(issues) || issues.some(issue => typeof issue !== 'string'))) return { kind: 'unreadable' }
+  const remarks = ((issues ?? []) as string[])
+    // One line each: a remark never spans lines, so it cannot close the block it is quoted in.
+    .map(issue => issue.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, 400))
+    .filter(issue => issue !== '')
+  if (ok) return remarks.length === 0 && (issues === undefined || (issues as unknown[]).length === 0) ? { kind: 'ok' } : { kind: 'unreadable' }
+  return remarks.length === 0 ? { kind: 'unreadable' } : { kind: 'issues', issues: remarks.slice(0, 5) }
+}
+
+/**
+ * Whether a first answer said something negative (« false » in any case, or a remark in
+ * `issues`): its rewriting can then only be issues or unreadable, never ok (C on #214).
+ * @param text - the first answer.
+ */
+export function saidNegative(text: string): boolean {
+  return /false/i.test(text) || /issues["']?\s*:\s*\[\s*["']/i.test(text)
+}
+
+/**
+ * The verifier asked once more, its first answer given back to be rewritten, never judged again.
+ * @param checking - its first prompt. @param first - its first answer. @param mark - a mark drawn now.
+ * @returns the prompt.
+ */
+export function verdictRetryPrompt(checking: string, first: string, mark: string): string {
+  return [
+    checking,
+    '',
+    `Ta première réponse [${mark}] :`,
+    first.slice(0, MAX_VERDICT_CHARS),
+    `Fin de ta première réponse [${mark}].`,
+    '',
+    VERDICT_RETRY,
+  ].join('\n')
 }
 
 /** What the verifier is told when its first answer could not be read: once. */
-export const VERDICT_RETRY = 'Ta réponse précédente n’a pas pu être lue. Réponds seulement par l’objet JSON demandé, un seul, sans aucun texte autour.'
+export const VERDICT_RETRY = 'Elle n’a pas pu être lue. Réécris-la, sans changer ton jugement, en un seul objet JSON et rien d’autre : {"ok": true} ou {"ok": false, "issues": ["…"]}.'
 
 /**
  * What an unreadable verdict looked like, for the operator: its shape, never its words.
@@ -675,8 +696,8 @@ export const VERDICT_RETRY = 'Ta réponse précédente n’a pas pu être lue. R
  * @returns one line.
  */
 export function verdictShape(text: string): string {
-  const keys = text.length > MAX_VERDICT_CHARS ? -1 : [...text.matchAll(OK_KEY)].length
-  return keys < 0 ? `${text.length} chars, over the ${MAX_VERDICT_CHARS} read` : `${text.length} chars, the key "ok" ${keys} time(s)`
+  const body = text.trim()
+  return `${text.length} chars, ${body.startsWith('{') || body.startsWith('```') ? 'an object or a block first' : 'prose first'}`
 }
 
 /** One worker's part of a « en parallèle puis synthèse » turn. */

@@ -48,7 +48,8 @@ import {
   helpReadingPrompt,
   parseHelpReading,
   parseVerdict,
-  VERDICT_RETRY,
+  saidNegative,
+  verdictRetryPrompt,
   verdictShape,
   reasonKind,
   dateLine,
@@ -1337,18 +1338,31 @@ export class TurnScheduler {
               // Its shape alone: the operator can tell a cut answer from a prose one, never reading it.
               this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable (${verdictShape(checked.output.text)}): asked once more`)
               said(checked, verdict, ['verdict illisible, redemandé une fois'])
-              // Once more, the object alone (C on #214); its cost is the turn's, as its own step.
-              const again = await call(verifier, 'v2', `${checking}\n\n${VERDICT_RETRY}`, 'none').catch((error: unknown) => {
-                if (!(error instanceof Refusal) && !(error instanceof RouteUnreachable)) throw error
-                return undefined
-              })
-              if (again !== undefined) {
-                verdict = parseVerdict(again.output.text)
-                said(again, verdict)
-              }
-              if (verdict.kind === 'unreadable') {
-                notice = 'unverified-unreadable'
-                this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable twice${again === undefined ? '' : ` (${verdictShape(again.output.text)})`}: the draft published unverified`)
+              // Its own ceiling again, with what this turn already paid it (C on #214).
+              const ceiling = ceilingRefusal(verifier, prices,
+                spentThisMonth((await service.snapshot()).messages ?? [], verifier.id, new Date().toISOString()) + (checked.eur ?? 0))
+              if (ceiling !== undefined) {
+                notice = 'unverified-ceiling'
+                this.#log(`mndt: turn ${turn.id}: its verifier was not asked again: ${ceiling}`)
+              } else {
+                // Its first answer given back to be rewritten, never judged again; a negative one stays negative.
+                const negative = saidNegative(checked.output.text)
+                const again = await call(verifier, 'v2', verdictRetryPrompt(checking, checked.output.text, randomUUID().slice(0, 8)), 'none')
+                  .catch((error: unknown) => {
+                    if (!(error instanceof Refusal) && !(error instanceof RouteUnreachable)) throw error
+                    const failed = turnFailure(error, this.#log, `turn ${turn.id}: its verifier was not asked again`)
+                    notice = failed.kind === 'route-unreachable' ? 'unverified-route-unreachable' : 'unverified-ceiling'
+                    return undefined
+                  })
+                if (again !== undefined) {
+                  const reread = parseVerdict(again.output.text)
+                  verdict = negative && reread.kind === 'ok' ? { kind: 'unreadable' } : reread
+                  said(again, verdict, negative && reread.kind === 'ok' ? ['réécrit en ok alors que la première réponse était négative : non retenu'] : undefined)
+                  if (verdict.kind === 'unreadable') {
+                    notice = 'unverified-unreadable'
+                    this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable twice (${verdictShape(again.output.text)}): the draft published unverified`)
+                  }
+                }
               }
             } else {
               said(checked, verdict)
