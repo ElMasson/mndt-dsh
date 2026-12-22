@@ -8,7 +8,7 @@
  */
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, isMissionKind, ContextRefusal, CoordinationRefusal, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
+import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, DirectRefusal, isMissionKind, ContextRefusal, CoordinationRefusal, MAX_DIRECT_MEMBERS, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
 import { checkedScheduleProposal, instanceTimeZone, nextRuns, runsThisMonth, ScheduleRefusal, wallClock } from './core/index.ts'
 import type { Message, Schedule, ScheduleDestination, ScheduleProposal, ServedMessage } from './core/index.ts'
 import type {
@@ -466,7 +466,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // The channels whose cards nobody among their members may decide: they
       // rise to a decider (the cards alone, see visibility.ts).
       ...(decider
-        ? { channelsWithoutDecider: new Set(all.filter(channel => !channel.members.some(decides)).map(channel => channel.id)) }
+        // A direct is its people's alone: its cards never rise to a decider outside it.
+        ? { channelsWithoutDecider: new Set(all.filter(channel => channel.kind !== 'direct' && !channel.members.some(decides)).map(channel => channel.id)) }
         : {}),
       // On a team instance, missions and briefs are read by role (visibility.ts).
       ...(teamInstance
@@ -545,6 +546,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       if (!isRefusal(error)) return respond(500, { error: failure(error, 'internal error', `internal error on ${request.method} ${path}`) })
       const reason = failure(error, 'internal error', `internal error on ${request.method} ${path}`)
       if (error instanceof CoordinationRefusal) return respond(400, { error: reason, code: error.code })
+      if (error instanceof DirectRefusal) return respond(error.code === 'not-allowed' ? 403 : 400, { error: reason, code: error.code })
       if (error instanceof ContextRefusal) return respond(error.code === 'context-changed' ? 409 : 400, { error: reason, code: error.code })
       // One status per skill refusal, whichever route meets it (POST /agents, /agents/:id, /agents/:id/skills).
       if (error instanceof SkillRefusal) return respond(skillRefusalStatus(error.code), { error: reason, code: error.code })
@@ -848,6 +850,19 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       return respond(200, { message: served(message) })
     }
 
+    // A direct has no title, context, coordination nor settings (contract B5, §1).
+    if (channel.kind === 'direct' && request.method === 'POST' && parts.length === 3
+      && ['context', 'coordination', 'members', 'agents', 'connectors'].includes(parts[2] ?? '')) {
+      return respond(403, { error: 'a direct has no settings: open another to widen it', code: 'not-allowed' })
+    }
+
+    if (request.method === 'POST' && parts.length === 3 && parts[2] === 'leave') {
+      // Directs alone; the direct goes from the reader's channels, a system message says so.
+      if (channel.kind !== 'direct') return respond(403, { error: 'only a direct is left', code: 'not-allowed' })
+      await service.leaveDirect(channel.id, identity)
+      return { status: 204, body: undefined }
+    }
+
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'context') {
       // What the channel's agents are told about it reaches every turn: owners
       // and admins only, as for its connectors and its coordination.
@@ -991,6 +1006,38 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const org = options.org
         if (org === undefined) return respond(200, { name: '', slug: '' })
         return respond(200, { name: org.name, slug: org.slug, ...(org.env === undefined || org.env === '' ? {} : { env: org.env }) })
+      }
+
+      // ---- the agents' roles (contract B6): a catalogue per tenant, proposed by card. Until the
+      // propose_role card and the core's application of a role (§3, §5) land, the catalogue is
+      // served empty and no template is offered: a role shown but not applied would mislead.
+      if (request.method === 'GET' && path === '/roles') return respond(200, { roles: [] })
+      if (request.method === 'GET' && path === '/roles/templates') return respond(200, { templates: [] })
+      if (request.method === 'POST' && /^\/roles\/templates\/[^/]+\/propose$/.test(path)) {
+        const denied = await authorise(identity, 'rights.write')
+        if (denied !== undefined) return respond(403, { error: 'proposing a role is for those who administer rights', code: 'not-allowed' })
+        return respond(404, { error: 'no such role template', code: 'not-in-catalog' })
+      }
+
+      // ---- messages directs (contract B5): the limit is also the screen's probe.
+      if (request.method === 'GET' && path === '/directs/limits') return respond(200, { maxMembers: MAX_DIRECT_MEMBERS })
+      if (request.method === 'POST' && path === '/directs') {
+        const table = await grants.grants()
+        if (!table.ok) return unreadableGrants(table.reason)
+        // Anyone of the team opens a direct; a person the role table does not name cannot.
+        if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team', code: 'not-allowed' })
+        const raw = parseBody(request.body)
+        if (!Array.isArray(raw.members) || raw.members.some((member: unknown) => typeof member !== 'string')) {
+          return respond(400, { error: 'members is a list of e-mail addresses', code: 'not-a-member' })
+        }
+        try {
+          const opened = await service.openDirect(raw.members as string[], identity,
+            email => roleOf(table.grants, email.trim().toLowerCase()) !== undefined)
+          return respond(opened.created ? 201 : 200, { channel: opened.channel })
+        } catch (error) {
+          if (error instanceof DirectRefusal) return respond(error.code === 'not-allowed' ? 403 : 400, { error: error.message, code: error.code })
+          throw error
+        }
       }
 
       if (request.method === 'GET' && path === '/people') {

@@ -328,8 +328,11 @@ export interface RouteMark {
   readonly unreachable?: { readonly since: string; readonly until: string }
 }
 
-/** A team channel, or one person's own lane. */
-export type ChannelKind = 'team' | 'solo'
+/**
+ * A team channel, one person's own lane, or a direct: a conversation of a few
+ * people, readable by them alone, with no title, context, coordination nor settings.
+ */
+export type ChannelKind = 'team' | 'solo' | 'direct'
 
 /** A conversation shared by its members, people and agents. */
 export interface Channel {
@@ -746,6 +749,8 @@ export interface Message {
   readonly mission?: MessageMission
   /** On an agent's answer: what the host says of it, beside its text. */
   readonly notice?: MessageNotice
+  /** On a system message of a direct: a fact the screen says in a fixed sentence (someone left). */
+  readonly systemEvent?: { readonly kind: 'left'; readonly who: string }
 }
 
 /**

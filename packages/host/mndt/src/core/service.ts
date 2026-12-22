@@ -7,7 +7,7 @@
  * and an action that leaves the building never happens without a recorded human
  * decision.
  */
-import { Refusal } from './refusal.ts'
+import { DirectRefusal, Refusal } from './refusal.ts'
 import { ScheduleRefusal } from './schedule.ts'
 import type { Schedule, ScheduleCadence, ScheduleProposal } from './schedule.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -69,6 +69,39 @@ function plainMembers(members: readonly string[]): readonly string[] {
   const refused = members.filter(email => !isPlainAscii(email))
   if (refused.length > 0) throw new Refusal(`a member is a plain ASCII e-mail address: ${refused.length} refused`)
   return members
+}
+
+/** The most people a direct holds, its opener included (GET /directs/limits). */
+export const MAX_DIRECT_MEMBERS = 8
+
+/**
+ * The agents a direct's people may call (decision of Stéphane, 04/12): those that
+ * EVERY participant may use, an agent being usable by a person when it sits in a
+ * team channel they are in. Recomputed at each read, so a right that changes (an
+ * agent leaves a channel, a person leaves one) changes the direct too.
+ * @param state - the workbench. @param members - the direct's people.
+ * @returns the agents' ids, in the order the space lists its agents.
+ */
+export function callableAgents(state: Pick<WorkbenchState, 'channels' | 'agents'>, members: readonly string[]): readonly string[] {
+  const people = members.map(email => email.trim().toLowerCase())
+  if (people.length === 0) return []
+  const team = (state.channels ?? []).filter(channel => channel.kind === 'team')
+  const usable = (person: string): Set<string> =>
+    new Set(team.filter(channel => channel.members.some(member => member.toLowerCase() === person)).flatMap(channel => channel.agents))
+  const each = people.map(usable)
+  return (state.agents ?? [])
+    .filter(agent => agent.retiredAt === undefined && each.every(set => set.has(agent.id)))
+    .map(agent => agent.id)
+}
+
+/** @param state - the workbench. @param channel - a channel as kept. @returns it as served: a direct with its callable agents now. */
+function shownChannel(state: Pick<WorkbenchState, 'channels' | 'agents'>, channel: Channel): Channel {
+  return channel.kind === 'direct' ? { ...channel, agents: callableAgents(state, channel.members) } : channel
+}
+
+/** @param members - e-mails. @returns the set's key: lower case, sorted, once each. */
+function directKey(members: readonly string[]): string {
+  return [...new Set(members.map(email => email.trim().toLowerCase()))].sort().join('\n')
 }
 
 /** What a caller must say to ask for work. */
@@ -2140,7 +2173,9 @@ export class WorkbenchService {
 
   /** @param id - channel id. @returns the channel. */
   async channel(id: string): Promise<Channel | undefined> {
-    return ((await this.#ready()).channels ?? []).find(channel => channel.id === id)
+    const state = await this.#ready()
+    const found = (state.channels ?? []).find(channel => channel.id === id)
+    return found === undefined ? undefined : shownChannel(state, found)
   }
 
   /**
@@ -2151,8 +2186,93 @@ export class WorkbenchService {
    */
   async channelsOf(email: string): Promise<readonly Channel[]> {
     const lane = await this.laneOf(email)
-    const channels = (await this.#ready()).channels ?? []
-    return [lane, ...channels.filter(channel => channel.id !== lane.id && channel.members.includes(email))]
+    const state = await this.#ready()
+    const channels = state.channels ?? []
+    const theirs = channels.filter(channel => channel.id !== lane.id && channel.members.includes(email))
+    return [lane, ...theirs.map(channel => shownChannel(state, channel))]
+  }
+
+  /**
+   * Open the direct of exactly these people, the opener included, or give back the
+   * one they already share: never two directs for the same group (contract B5, §2).
+   * @param members - the others (the opener may be among them; case and repeats ignored).
+   * @param actor - who opens it.
+   * @param isMember - whether an address is a member of the space.
+   * @returns the direct, and whether it was created now.
+   */
+  openDirect(
+    members: readonly string[],
+    actor: string,
+    isMember: (email: string) => boolean,
+  ): Promise<{ readonly channel: Channel; readonly created: boolean }> {
+    const me = actor.trim().toLowerCase()
+    let people: readonly string[]
+    try {
+      people = [...new Set([me, ...plainMembers(members).map(email => email.trim().toLowerCase())])]
+    } catch {
+      return Promise.reject(new DirectRefusal('not-a-member'))
+    }
+    if (people.length < 2) return Promise.reject(new DirectRefusal('no-one-else'))
+    if (people.length > MAX_DIRECT_MEMBERS) return Promise.reject(new DirectRefusal('too-many-members'))
+    if (people.some(email => !isMember(email))) return Promise.reject(new DirectRefusal('not-a-member'))
+    const key = directKey(people)
+    return this.#write<{ readonly channel: Channel; readonly created: boolean }>((state) => {
+      const existing = (state.channels ?? []).find(channel => channel.kind === 'direct' && directKey(channel.members) === key)
+      if (existing !== undefined) return { state, event: [], value: { channel: shownChannel(state, existing), created: false } }
+      const id = this.#id('chn')
+      const channel: Channel = {
+        id,
+        name: `d-${id.slice(-8)}`,
+        title: '',
+        kind: 'direct',
+        members: people,
+        agents: [],
+        connectors: [],
+        createdBy: me,
+        createdAt: this.#at(),
+      }
+      const next = { ...state, channels: [...(state.channels ?? []), channel] }
+      return {
+        state: next,
+        event: { at: channel.createdAt, actor: me, action: 'channel.direct', subject: channel.id },
+        value: { channel: shownChannel(next, channel), created: true },
+      }
+    })
+  }
+
+  /**
+   * Leave a direct: the person goes from its people, and a system message says so
+   * (`systemEvent: left`, a fixed sentence on screen, never a free text).
+   * @param id - the direct. @param actor - one of its people.
+   */
+  leaveDirect(id: string, actor: string): Promise<void> {
+    const me = actor.trim().toLowerCase()
+    return this.#write((state) => {
+      const channel = (state.channels ?? []).find(candidate => candidate.id === id)
+      if (channel === undefined || !channel.members.includes(me)) throw new Refusal(`no channel ${id}`)
+      if (channel.kind !== 'direct') throw new DirectRefusal('not-allowed')
+      const at = this.#at()
+      const left: Channel = { ...channel, members: channel.members.filter(member => member !== me) }
+      const message: Message = {
+        id: this.#id('msg'),
+        channelId: id,
+        author: { kind: 'system' },
+        text: '',
+        mentions: [],
+        systemEvent: { kind: 'left', who: me },
+        createdAt: at,
+        updatedAt: at,
+      }
+      return {
+        state: {
+          ...state,
+          channels: (state.channels ?? []).map(candidate => (candidate.id === id ? left : candidate)),
+          messages: [...(state.messages ?? []), message],
+        },
+        event: { at, actor: me, action: 'channel.left', subject: id },
+        value: undefined,
+      }
+    })
   }
 
   /** @param email - the person. @returns their solo lane, created when absent. */
@@ -2256,6 +2376,8 @@ export class WorkbenchService {
     return this.#write((state) => {
       const channel = (state.channels ?? []).find(candidate => candidate.id === id)
       if (channel === undefined || !channel.members.includes(actor)) throw new Refusal(`no channel ${id}`)
+      // A direct keeps its people, its agents (computed) and no settings: widening it opens another.
+      if (channel.kind === 'direct') throw new DirectRefusal('not-allowed')
       if (channel.kind === 'solo' && ((change.addMembers ?? []).length > 0 || (change.removeMembers ?? []).length > 0)) {
         throw new Refusal('a solo lane has one person')
       }
@@ -2884,10 +3006,20 @@ export class WorkbenchService {
     const body = text.trim()
     if (body === '') return Promise.reject(new Refusal('a message needs text'))
     return this.#write((state) => {
-      const channel = (state.channels ?? []).find(candidate => candidate.id === channelId)
-      if (channel === undefined || !channel.members.includes(author)) throw new Refusal(`no channel ${channelId}`)
+      const kept = (state.channels ?? []).find(candidate => candidate.id === channelId)
+      if (kept === undefined || !kept.members.includes(author)) throw new Refusal(`no channel ${channelId}`)
+      // A direct left by everyone else is read, never written to.
+      if (kept.kind === 'direct' && kept.members.length < 2) throw new DirectRefusal('not-allowed')
+      // A direct's agents are those every participant may use, as of now.
+      const channel = shownChannel(state, kept)
       const agents = (state.agents ?? []).filter(agent => channel.agents.includes(agent.id) && agent.retiredAt === undefined)
       const mentions = mentionsOf(body, agents)
+      // In a direct, a mention of an agent outside the participants' intersection is refused
+      // whole (contract B5, §1): nothing kept, no turn, never run on a narrower right.
+      if (channel.kind === 'direct') {
+        const named = mentionsOf(body, (state.agents ?? []).filter(agent => agent.retiredAt === undefined))
+        if (named.some(agentId => !channel.agents.includes(agentId))) throw new DirectRefusal('agent-not-callable')
+      }
       const turns: Turn[] = mentions.map(agentId => ({ id: this.#id('trn'), agentId, status: 'queued' }))
       // An agent named that gets no turn is said, never silently dropped.
       const ignored = mentionsOf(body, state.agents ?? [])
