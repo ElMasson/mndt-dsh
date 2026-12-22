@@ -293,7 +293,23 @@ describe('a note to move shows its text, read as the reader may read it (beta, t
     expect(document.body.textContent).not.toContain('SQLITE')
   })
 
-  it('in a channel, read through the face without a scope', async () => {
+  it('in a channel, under the message that asked it: read through the face too (the WebMessage path)', async () => {
+    const asked = { id: 'msg_1', channelId: channel.id, author: { kind: 'human', email: you }, text: 'Déplace-la', mentions: [], createdAt: at, updatedAt: at }
+    const chat = createMockChat({ you, agents: [agent], channels: [channel], memory: [note], messages: [asked] }, () => Date.parse(at))
+    const memory = vi.spyOn(chat, 'memory' as never)
+    cleanup()
+    const cards = [{ ...move, channelId: channel.id, messageId: 'msg_1' }]
+    render(
+      <ChannelThread
+        chat={chat} channel={channel} agents={[agent]} cards={cards} canDecide onDecide={vi.fn()} t={chatFrench} pollMs={10_000}
+      />,
+    )
+    expect((await screen.findByTestId('memory-scope-text')).textContent).toBe('Sodiac paie à 60 jours.')
+    expect(screen.queryByTestId('loose-card')).toBeNull()
+    expect(memory).toHaveBeenCalledWith({})
+  })
+
+  it('in a channel, a free card (the looseCard path): read through the face without a scope', async () => {
     const chat = createMockChat({ you, agents: [agent], channels: [channel], memory: [note] }, () => Date.parse(at))
     const memory = vi.spyOn(chat, 'memory' as never)
     cleanup()
