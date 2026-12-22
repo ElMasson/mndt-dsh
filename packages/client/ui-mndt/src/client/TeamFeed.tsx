@@ -252,7 +252,65 @@ export interface WebCardProps {
  * a decision of the space); every other card is decided by its buttons.
  */
 export function WebCard(props: WebCardProps): ReactNode {
-  return props.card.kind === 'propose_connection' ? <ConnectionCard {...props} /> : <DecisionCard {...props} />
+  const state = cardStateOf(props.card.state)
+  const [open, setOpen] = useState(false)
+  const whole = props.card.kind === 'propose_connection' ? <ConnectionCard {...props} /> : <DecisionCard {...props} />
+  // In the thread, a decided card is one line at its place, opened on a click: the thread stays a
+  // conversation. Waiting, it stays whole; elsewhere (À traiter, Mémoire) it is always whole.
+  if (props.inThread !== true || (state !== 'approved' && state !== 'rejected')) return whole
+  return (
+    <div className="mw-card-folded" data-testid="card-decided" data-state={state}>
+      <button
+        type="button"
+        className="mw-card-line"
+        aria-expanded={open}
+        data-testid="card-decided-line"
+        onClick={() => { setOpen(!open) }}
+      >
+        <Icon name={state === 'approved' ? 'CheckCircle2' : 'XCircle'} size={14} />
+        <span>{decidedLineOf(props.card, state, props)}</span>
+      </button>
+      {open ? whole : undefined}
+    </div>
+  )
+}
+
+/**
+ * The one line of a decided card: who decided, when, and what (its note's text, or its fixed title).
+ * @returns « Validée par duke · 22 déc. 2026, 10:20 — Stéphane relit les factures le vendredi. »
+ */
+export function decidedLineOf(card: ThreadCard, state: 'approved' | 'rejected', props: Pick<WebCardProps, 'names' | 'roles' | 't'>): string {
+  const { t } = props
+  const by = card.decidedBy === undefined || card.decidedBy === '' ? undefined : shownName(card.decidedBy, props.names)
+  const date = when(card.decidedAt ?? '')
+  // A connection card is settled by the gesture itself: « Fait », as its whole card says.
+  if (card.kind === 'propose_connection' && state === 'approved') {
+    const done = t('proposeConnectionDone', { date })
+    const headline = cardHeadlineOf(card, props).trim()
+    return headline === '' ? done : `${done} — ${headline}`
+  }
+  const who = by === undefined
+    ? t(state === 'approved' ? 'cardLineApproved' : 'cardLineRejected', { date })
+    : t(state === 'approved' ? 'cardLineApprovedBy' : 'cardLineRejectedBy', { name: by, date })
+  const headline = cardHeadlineOf(card, props).trim()
+  // An empty title: the decision alone, never a dangling dash.
+  return headline === '' ? who : `${who} — ${headline}`
+}
+
+/** What a card is about, short: a note's own text, else the card's fixed title. */
+function cardHeadlineOf(card: ThreadCard, props: Pick<WebCardProps, 'roles' | 't'>): string {
+  const { t } = props
+  const memory = memoryProposalOf(card)
+  if (memory !== undefined) return memory.text.length > 140 ? `${memory.text.slice(0, 139).trimEnd()}…` : memory.text
+  if (card.kind === 'propose_agent') {
+    const proposal = proposalOf(card.proposal)
+    return proposal === undefined ? t('proposeAgentTitle', { name: '' }).trim() : t('proposeAgentTitle', { name: proposal.name })
+  }
+  if (card.kind === 'propose_role') return roleProposalTitle(roleProposalOf(card.roleProposal), props.roles, t)
+  if (card.kind === 'propose_schedule') return t('proposeScheduleTitle')
+  if (card.kind === 'propose_memory_scope') return t('proposeMemoryScopeTitle')
+  if (card.kind === 'propose_connection') return t('proposeConnectionTitle')
+  return card.title
 }
 
 /**

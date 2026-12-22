@@ -325,6 +325,11 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-decided { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border: 1px solid var(--mw-line); border-radius: 12px; background: var(--mw-surface); font-size: 14px; }
 :where(.mw-app) .mw-decided p { margin: 0; }
 :where(.mw-app) .mw-decided b { font-weight: 500; }
+:where(.mw-app) .mw-card-folded { display: flex; flex-direction: column; gap: 6px; }
+:where(.mw-app) .mw-card-line { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 10px; border: 1px solid var(--mw-line); border-radius: 10px; background: var(--mw-surface); color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+:where(.mw-app) .mw-card-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.mw-app) .mw-card-folded[data-state="approved"] .mw-card-line svg { color: var(--mw-success); }
+:where(.mw-app) .mw-card-folded[data-state="rejected"] .mw-card-line svg { color: var(--mw-slate); }
 :where(.mw-app) .mw-decided-reason { color: var(--mw-slate); white-space: pre-wrap; }
 :where(.mw-app) .mw-decide { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--mw-line); border-radius: 16px; background: var(--mw-card); }
 :where(.mw-app) .mw-decide-label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--mw-slate); }

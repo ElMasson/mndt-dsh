@@ -170,7 +170,7 @@ describe('a memory card being written (`writing`, #195)', () => {
     expect(card.getAttribute('data-state')).toBe('writing')
     expect(card.textContent).toContain('En cours d\'écriture')
     expect(screen.getByTestId('card-writing').textContent).toBe('Validée : la note s\'écrit dans la mémoire.')
-    expect(card.textContent).not.toContain('Rejetée')
+    expect(card.textContent).not.toContain('Refusée')
     expect(within(card).queryAllByRole('button')).toHaveLength(0)
   })
 
@@ -181,7 +181,7 @@ describe('a memory card being written (`writing`, #195)', () => {
       expect(card.getAttribute('data-state')).toBe('unknown')
       expect(within(card).getByTestId('card-state-unknown').textContent).toBe('Cette carte est dans un état que cette page ne connaît pas : rien à faire ici.')
       expect(card.textContent).toContain('État inconnu')
-      expect(card.textContent).not.toContain('Rejetée')
+      expect(card.textContent).not.toContain('Refusée')
       expect(within(card).queryAllByRole('button')).toHaveLength(0)
     }
   })
@@ -203,10 +203,11 @@ describe('a personal note\'s card born in a team channel', () => {
   it('shows once, in the person\'s lane; never in the team channel', async () => {
     await thread(lane)
     await waitFor(() => { expect(screen.getAllByTestId('chat-card')).toHaveLength(1) })
-    expect(within(screen.getByTestId('loose-cards')).getByTestId('chat-card')).toBeTruthy()
+    // At its date in the thread (α), never pinned in a block at the bottom.
+    expect(within(screen.getByTestId('loose-card')).getByTestId('chat-card')).toBeTruthy()
     await thread(channel)
     expect(screen.queryByTestId('chat-card')).toBeNull()
-    expect(screen.queryByTestId('loose-cards')).toBeNull()
+    expect(screen.queryByTestId('loose-card')).toBeNull()
   })
 })
 

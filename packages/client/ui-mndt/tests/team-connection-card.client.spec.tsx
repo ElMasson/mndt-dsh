@@ -239,7 +239,7 @@ describe('a card proposing to connect', () => {
       ),
     )
     expect(screen.getByTestId('chat-card-decision').textContent).toMatch(
-      /^Écarté · /u,
+      /^Refusée · /u,
     )
     expect(buttons()).toEqual([])
   })
@@ -589,7 +589,8 @@ describe('the whole way, on the team page and the double', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Déconnecter' }))
     fireEvent.click(within(screen.getByTestId('connection-card-leave')).getByRole('button', { name: 'Déconnecter' }))
     await waitFor(() => {
-      expect(screen.getByTestId('chat-card-decision').textContent).toMatch(/^Fait · /u)
+      // Done, the card folds into its line in the thread (α): « Fait », as the whole card says.
+      expect(screen.getByTestId('card-decided-line').textContent).toMatch(/^Fait · /u)
     }, { timeout: 5000 })
     expect(leave).toHaveBeenCalledTimes(1)
     expect(leave).toHaveBeenCalledWith('lemlist')

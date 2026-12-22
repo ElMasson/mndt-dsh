@@ -471,6 +471,8 @@ describe('the team channels of lot 1 in the page', () => {
     }, () => Date.parse(at))
     render(<CollabPage api={fakeFace()} chat={chat} />)
     fireEvent.click(within(await screen.findByTestId('chat-channels')).getByText('Compta'))
+    // Decided, it folds into one line in its thread (α); opened, the whole card.
+    fireEvent.click(await screen.findByTestId('card-decided-line'))
     const card = await screen.findByTestId('chat-card')
     expect(card.textContent).toContain('Relance Sodiac')
     expect(within(card).getByTestId('chat-card-decision').textContent).toMatch(/^Approved by /u)
