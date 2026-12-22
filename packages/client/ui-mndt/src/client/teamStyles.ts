@@ -361,6 +361,15 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-memory-help { margin: 0; font-size: 13px; color: var(--mw-slate); }
 :where(.mw-app) .mw-memory-none { margin: 0; font-size: 14px; color: var(--mw-slate); }
 :where(.mw-app) .mw-memory-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--mw-line); border-radius: 16px; background: var(--mw-card); font-size: 14px; }
+:where(.mw-app) .mw-memory-card { position: relative; }
+/* A note's « … », visible without hover (C on the recipe of 22/12: it was found by keyboard alone). */
+:where(.mw-app) .mw-note-menu { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+:where(.mw-app) .mw-note-more {
+  position: absolute; top: 6px; right: 8px; min-width: 28px; height: 28px; padding: 0 6px; border: 1px solid var(--mw-line);
+  border-radius: 6px; background: var(--mw-card); color: var(--mw-charcoal); font-size: 16px; line-height: 1; cursor: pointer;
+}
+:where(.mw-app) .mw-note-more:hover, :where(.mw-app) .mw-note-more[aria-expanded="true"] { background: var(--mw-surface); }
+:where(.mw-app) .mw-memory-card > .mw-memory-text { padding-right: 40px; }
 :where(.mw-app) .mw-memory-text { margin: 0; font-weight: 500; white-space: pre-wrap; }
 :where(.mw-app) .mw-memory-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 12px; color: var(--mw-slate); }
 @media (min-width: 1024px) { :where(.mw-app) .mw-memory-columns { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

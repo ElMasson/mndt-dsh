@@ -2125,6 +2125,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
             <MemoryScreen
               face={chat ?? {}}
               channels={chatChannels ?? []}
+              you={state.you}
               agents={chatAgents}
               names={team.names}
               title={t('shell.memory')}

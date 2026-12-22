@@ -338,6 +338,12 @@ export interface ChatFace {
   /** Erase a note for good (`DELETE /memory/:id`, owner). */
   eraseMemory?(id: string): Promise<void>
   /**
+   * Share the reader's own personal note with a channel they are a member of (`POST /memory/:id/scope`,
+   * `{ scope: { kind: 'group', id } }`): it becomes the channel's note. Refusals by code (not-personal,
+   * not-author, unknown-channel, not-a-member, not-found).
+   */
+  shareNote?(noteId: string, channelId: string): Promise<void>
+  /**
    * The reader's own connections (`GET /me/connections`, personal connectors), as served: read row
    * by row by connections.tsx. Never a value. Optional: the team page only.
    */
