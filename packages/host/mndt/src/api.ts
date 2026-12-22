@@ -2809,9 +2809,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
       if (options.connectorsAdmin !== undefined && isConnectorsPath(path)) {
         const denied = await authorise(identity, 'rights.write')
-        if (denied?.status === 403) return respond(403, { ...(denied.body as Record<string, unknown>), code: 'not-allowed' })
-        if (denied !== undefined) return denied
-        const answer = await connectorsRoute(options.connectorsAdmin, { ...request, path }, identity)
+        // Without the right, the route does not exist, opened or not: the answer below, word for word.
+        if (denied !== undefined && denied.status !== 403) return denied
+        const answer = denied === undefined ? await connectorsRoute(options.connectorsAdmin, { ...request, path }, identity) : undefined
         if (answer !== undefined) return answer
       }
 

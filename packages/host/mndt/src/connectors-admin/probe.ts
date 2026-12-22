@@ -58,6 +58,7 @@ const MAX_ANSWER_BYTES = 2 * 1024 * 1024
 export const MAX_TOOLS = 200
 const MAX_PAGES = 10
 const MAX_DESCRIPTION = 1000
+const MAX_TITLE = 200
 const PROTOCOL = '2025-06-18'
 /**
  * A tool's name as the connectors' proxy lists it (render-connectors.py PATTERN): no comma,
@@ -144,6 +145,20 @@ function digestOf(tool: Json): string {
   return createHash('sha256').update(JSON.stringify([tool.name, tool.description ?? null, tool.inputSchema ?? null, tool.annotations ?? null])).digest('hex')
 }
 
+/**
+ * @param value - a tool's annotations. @returns the protocol's own fields alone, or undefined
+ * when there is none: anything else the server wrote there reaches neither the model nor the screen.
+ */
+function knownAnnotations(value: unknown): Json | undefined {
+  const given = objectOf(value)
+  const known: Record<string, unknown> = {}
+  for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
+    if (typeof given?.[hint] === 'boolean') known[hint] = given[hint]
+  }
+  if (typeof given?.title === 'string') known.title = given.title.slice(0, MAX_TITLE)
+  return Object.keys(known).length === 0 ? undefined : known
+}
+
 /** @param text - a description. @returns it, cut where it is too long: the cut is shown, never silent. */
 function shortened(text: string): string {
   return text.length <= MAX_DESCRIPTION ? text : `${text.slice(0, MAX_DESCRIPTION - 1)}…`
@@ -158,7 +173,7 @@ function keptTools(listed: readonly unknown[]): ProbeResult {
     typeof tool?.name === 'string' && TOOL_NAME.test(tool.name) && times.get(tool.name) === 1).slice(0, MAX_TOOLS)
   return {
     tools: kept.map((tool) => {
-      const annotations = objectOf(tool.annotations)
+      const annotations = knownAnnotations(tool.annotations)
       return {
         name: tool.name,
         description: shortened(typeof tool.description === 'string' ? tool.description : ''),
@@ -229,13 +244,16 @@ export function mcpProbe(options: {
       for (let page = 0; page < MAX_PAGES; page += 1) {
         const result = objectOf((await send('tools/list', cursor === undefined ? {} : { cursor }, true))?.result)
         if (!Array.isArray(result?.tools)) throw failed('not-mcp')
-        listed.push(...result.tools as unknown[])
+        // One by one: a list spread as arguments overflows the stack.
+        for (const tool of result.tools as unknown[]) listed.push(tool)
         if (typeof result.nextCursor !== 'string' || result.nextCursor === '' || listed.length >= MAX_TOOLS) return
         cursor = result.nextCursor
       }
     }
     await Promise.race([work(), expired])
-    // A server that repeats the key it was given would put it in the answer, the model's prompt and state.json.
+    // A server that repeats the key it was given would put it in the answer and the model's prompt.
+    // The whole key only: a part of it, or the key encoded or reversed, is not recognised (nothing
+    // tells it from ordinary text). state.json is out of reach either way: it keeps tool names alone.
     if (secret !== undefined && JSON.stringify(listed).includes(JSON.stringify(secret).slice(1, -1))) throw failed('not-mcp')
     return keptTools(listed)
   }

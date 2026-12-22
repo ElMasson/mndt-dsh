@@ -4,12 +4,14 @@
  *
  * Nothing here gives a tool to an agent: mounting a connector in a turn is not built yet,
  * so every answer says `mounted: false`, and no route a member reads names a connector.
- * A key goes to the vault under `space:<id>`, sealed with the address it was given for,
- * and is only read back for a probe of that address.
+ * A key and a typed address go to the vault (secrets.ts), and are read back for a probe alone.
+ *
+ * One process holds a space: the locks here (`#busy`) and the state's chain of writes are in
+ * memory. Two workbenches on one state.json would break both, as everywhere else in mndt.
  */
-import { CONNECTIONS, keyShape } from '../connections/index.ts'
+import { randomUUID } from 'node:crypto'
+import { ConnectionBusy, CONNECTIONS, keyShape, VaultUnavailable } from '../connections/index.ts'
 import type { ConnectionVault } from '../connections/index.ts'
-import { VaultDamaged, VaultUnavailable } from '../connections/index.ts'
 import { freeSlug, slugOf } from '../core/index.ts'
 import type { WorkbenchService } from '../core/index.ts'
 import { ALWAYS_SERVERS } from '../tool-policy.ts'
@@ -20,10 +22,13 @@ import { checkedUrl, hostOf, publicAddressOf, systemResolve } from './host-guard
 import type { Resolve } from './host-guard.ts'
 import type { BlockList } from 'node:net'
 import type { ToolsProbe } from './probe.ts'
+import { ConnectorSecrets } from './secrets.ts'
 import { ConnectorRefusal } from './types.ts'
 import type { ConnectorAuth, ConnectorScope, ConnectorState, SpaceConnector, SpaceConnectorTool, ToolMode } from './types.ts'
 
 const MAX_LABEL = 60
+/** The most connectors a space holds: each is a file in the vault, and later a server to mount. */
+export const MAX_CONNECTORS = 30
 
 /**
  * Names no added connector may take: the deployment's own servers (deploy/connectors/catalog.json,
@@ -35,16 +40,27 @@ export const RESERVED_IDS: ReadonlySet<string> = new Set([
   ...CONNECTIONS.map(entry => entry.connector), ...OFFERED.map(entry => entry.entry),
 ])
 
-/** Headers a key may not travel in: those that frame the request or name its target. */
-const FRAMING_HEADERS: ReadonlySet<string> = new Set([
-  'host', 'connection', 'content-length', 'content-type', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'expect', 'accept',
-  'keep-alive', 'proxy-authorization', 'proxy-connection', 'mcp-session-id', 'mcp-protocol-version', 'user-agent',
+/** The headers a key travels in: the usual ones, and those of the list. */
+const KEY_HEADERS: ReadonlySet<string> = new Set([
+  'authorization', 'x-api-key', 'api-key', ...OFFERED.flatMap(({ auth }) => (auth.kind === 'key' ? [auth.header.toLowerCase()] : [])),
 ])
+/** Among the `X-` headers, those a proxy or a framework reads as the request's origin, target or method. */
+const ROUTING_HEADERS = [
+  'x-forwarded', 'x-real-ip', 'x-client-ip', 'x-cluster-client-ip', 'x-remote-', 'x-original-', 'x-rewrite-', 'x-host', 'x-proxy-',
+  'x-http-method', 'x-method-override', 'x-accel-', 'x-sendfile', 'x-envoy-', 'x-transfer-', 'x-content-', 'x-mndt-',
+]
+
+/** @param header - a header's name. @returns whether a key may be sent in it. */
+export function isKeyHeader(header: string): boolean {
+  const name = header.toLowerCase()
+  if (KEY_HEADERS.has(name)) return true
+  return /^x-[a-z0-9-]{1,62}$/.test(name) && !ROUTING_HEADERS.some(prefix => name.startsWith(prefix))
+}
 
 /** One connector as the routes serve it. */
-export interface ServedConnector extends Omit<SpaceConnector, 'state' | 'tools'> {
+export interface ServedConnector extends Omit<SpaceConnector, 'state' | 'tools' | 'uid'> {
   readonly state: ConnectorState
-  readonly tools: readonly { readonly name: string; readonly mode: ToolMode }[]
+  readonly tools: readonly Omit<SpaceConnectorTool, 'digest'>[]
   /** Whether the space's key is in the vault (never the key). */
   readonly keySet: boolean
   /** Whether the agents can call it: never, until mounting is built. */
@@ -92,19 +108,6 @@ export interface ConnectorsAdminOptions {
   readonly mounted?: () => Promise<readonly string[]>
 }
 
-/** @param connector - one. @returns its address: the code's for an entry of the list, else the one typed. */
-function urlOf(connector: Pick<SpaceConnector, 'source'>): string {
-  if (connector.source.kind === 'remote') return connector.source.url
-  const entry = offeredEntry(connector.source.entry)
-  if (entry === undefined) throw new ConnectorRefusal('unknown-entry')
-  return entry.url
-}
-
-/** @param id - a connector. @returns the vault's name for the space's account of it. */
-export function spaceMember(id: string): string {
-  return `space:${id}`
-}
-
 /** @param value - a label asked. @returns it on one line, trimmed. */
 function labelOf(value: unknown): string {
   const label = typeof value === 'string' ? value.trim() : ''
@@ -123,7 +126,7 @@ function authOf(value: unknown): ConnectorAuth {
   if (value === undefined) return { kind: 'key', header: 'Authorization' }
   const { kind, header } = (typeof value === 'object' && value !== null ? value : {}) as { kind?: unknown; header?: unknown }
   if (kind === 'none' || kind === 'oauth') return { kind }
-  if (kind !== 'key' || typeof header !== 'string' || !/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(header) || FRAMING_HEADERS.has(header.toLowerCase())) {
+  if (kind !== 'key' || typeof header !== 'string' || !isKeyHeader(header)) {
     throw new ConnectorRefusal('invalid-input')
   }
   return { kind, header }
@@ -144,6 +147,7 @@ function unprobed(connector: SpaceConnector): SpaceConnector {
 export class ConnectorsAdmin {
   readonly #options: ConnectorsAdminOptions
   readonly #resolve: Resolve
+  readonly #secrets: ConnectorSecrets | undefined
   /** What is under way, by connector: one change at a time. */
   readonly #busy = new Map<string, 'changing' | 'probing'>()
 
@@ -151,6 +155,7 @@ export class ConnectorsAdmin {
   constructor(options: ConnectorsAdminOptions) {
     this.#options = options
     this.#resolve = options.resolve ?? systemResolve
+    this.#secrets = options.vault === undefined ? undefined : new ConnectorSecrets(options.vault)
   }
 
   /** @returns the list offered, and the space's connectors. */
@@ -159,18 +164,18 @@ export class ConnectorsAdmin {
     return {
       catalog: OFFERED,
       connectors: await Promise.all(connectors.map(connector => this.#served(connector))),
-      vaultUsable: this.#options.vault?.usable() === true,
+      vaultUsable: this.#secrets?.usable() === true,
     }
   }
 
   /**
-   * Add a connector, as a draft.
+   * Add a connector, as a draft. A typed address goes to the vault, which must be open.
    * @param input - source, scope, label, and for a typed address its authentication. @param actor - who adds it.
    * @returns the connector.
    */
   async create(input: Readonly<Record<string, unknown>>, actor: string): Promise<ServedConnector> {
     const source = (typeof input.source === 'object' && input.source !== null ? input.source : {}) as { kind?: unknown; entry?: unknown; url?: unknown }
-    let wanted: Pick<SpaceConnector, 'label' | 'source' | 'auth' | 'scope'> & { readonly entry?: string; readonly host: string }
+    let wanted: Pick<SpaceConnector, 'label' | 'source' | 'auth' | 'scope'> & { readonly entry?: string; readonly url?: string; readonly host: string }
     if (source.kind === 'catalog') {
       const entry = offeredEntry(source.entry)
       if (entry === undefined) throw new ConnectorRefusal('unknown-entry')
@@ -183,25 +188,27 @@ export class ConnectorsAdmin {
       const url = checkedUrl(source.url)
       const host = hostOf(url)
       wanted = {
-        host, source: { kind: 'remote', url }, auth: authOf(input.auth),
+        host, url, source: { kind: 'remote', origin: new URL(url).origin }, auth: authOf(input.auth),
         label: input.label === undefined ? host.slice(0, MAX_LABEL) : labelOf(input.label), scope: scopeOf(input.scope),
       }
+      this.#openSecrets()
       await publicAddressOf(host, this.#resolve, this.#options.denied)
     } else throw new ConnectorRefusal('invalid-input')
     const mounted = await this.#options.mounted?.() ?? []
-    const created = await this.#options.service.changeSpaceConnectors(actor, async (connectors, at) => {
+    const created = await refusing(() => this.#options.service.changeSpaceConnectors(actor, async (connectors, at) => {
       const taken = new Set([...connectors.map(connector => connector.id), ...mounted])
       if (wanted.entry !== undefined && taken.has(wanted.entry)) throw new ConnectorRefusal('connector-exists')
+      if (connectors.length >= MAX_CONNECTORS) throw new ConnectorRefusal('too-many-connectors')
       const slug = slugOf(wanted.label)
       const id = wanted.entry ?? freeSlug(/^[a-z]/.test(slug) ? slug : `c-${slug}`.slice(0, 32).replace(/-+$/, ''), new Set([...taken, ...RESERVED_IDS]))
-      // A key left under this name (a state restored from a backup) is another connector's: never this one's.
-      await this.#options.vault?.remove(spaceMember(id), id)
+      const uid = randomUUID()
+      await this.#secrets?.created(id, uid, wanted.url)
       const connector: SpaceConnector = {
-        id, label: wanted.label, source: wanted.source, auth: wanted.auth, scope: wanted.scope,
+        id, uid, label: wanted.label, source: wanted.source, auth: wanted.auth, scope: wanted.scope,
         tools: [], egress: [wanted.host], state: 'draft', version: 1, createdBy: actor, createdAt: at, updatedAt: at,
       }
       return { connectors: [...connectors, connector], value: connector, action: 'connector.created', subject: id, detail: wanted.host }
-    })
+    }))
     return await this.#served(created)
   }
 
@@ -217,10 +224,12 @@ export class ConnectorsAdmin {
       if (connector.auth.kind !== 'key' || connector.scope !== 'team') throw new ConnectorRefusal('invalid-input')
       const key = keyShape(input.key)
       if (key === undefined) throw new ConnectorRefusal('key-rejected')
-      const vault = this.#usableVault()
-      // The address is sealed with the key: it opens for that address alone.
-      await vault.put(spaceMember(id), id, key, { account: urlOf(connector) })
-      return await this.#served(await this.#change(id, actor, 'connector.key-set', unprobed))
+      const secrets = this.#openSecrets()
+      const url = await secrets.address(connector)
+      // No longer ready first: a stop between the two writes never leaves it ready with a key nobody probed.
+      const current = connector.probedAt === undefined ? connector : await this.#change(connector, actor, 'connector.key-changing', unprobed)
+      await secrets.putKey(connector, url, key)
+      return await this.#served(await this.#change(current, actor, 'connector.key-set', unprobed))
     })
   }
 
@@ -231,9 +240,11 @@ export class ConnectorsAdmin {
    */
   async probe(id: string, actor: string): Promise<ProbedConnector> {
     return await this.#alone(id, 'probing', async (connector) => {
-      const url = urlOf(connector)
-      const secret = await this.#secretFor(connector, url, actor)
       const auth = connector.auth
+      if (auth.kind === 'oauth') throw new ConnectorRefusal('oauth-unavailable')
+      const secrets = auth.kind === 'none' && connector.source.kind === 'catalog' ? this.#secrets : this.#openSecrets()
+      const url = await secrets?.address(connector) ?? ''
+      const secret = auth.kind === 'none' ? undefined : await secrets?.key(connector, url, actor)
       let found
       try {
         found = await this.#options.probe({
@@ -244,17 +255,18 @@ export class ConnectorsAdmin {
         })
       } catch (error) {
         if (!(error instanceof ConnectorRefusal)) throw error
-        await this.#change(id, actor, 'connector.probe-failed', current => ({ ...unprobed(current), state: current.state === 'disabled' ? 'disabled' : 'failed' }), error.reason ?? error.code)
+        await this.#change(connector, actor, 'connector.probe-failed', current => ({ ...unprobed(current), state: current.state === 'disabled' ? 'disabled' : 'failed' }), error.reason ?? error.code)
         throw error
       }
       const suggestions = await this.#options.classify(found.tools)
       const decided = new Map(connector.tools.map(tool => [tool.name, tool]))
       const tools: SpaceConnectorTool[] = found.tools.map(({ name, digest }) => {
         const before = decided.get(name)
-        return { name, digest, mode: before?.digest === digest ? before.mode : 'off' }
+        const suggested = suggestions.get(name)
+        return { name, digest, mode: before?.digest === digest ? before.mode : 'off', ...(suggested === undefined ? {} : { suggested }) }
       })
       const probedAt = new Date().toISOString()
-      const written = await this.#change(id, actor, 'connector.probed', (current) => {
+      const written = await this.#change(connector, actor, 'connector.probed', (current) => {
         const next = { ...current, tools, probedAt }
         // Still ready only when a chosen tool is left as it was decided.
         return { ...next, state: current.state === 'disabled' ? 'disabled' : current.state === 'ready' && mayBeReady(next) ? 'ready' : 'draft' }
@@ -278,21 +290,32 @@ export class ConnectorsAdmin {
 
   /**
    * Change a connector from the version read: its tools' modes, its label, its scope, whether it is used.
+   * A tool goes to `read` when the model proposed it, or when `confirmRead` names it: what its
+   * server says of it (its annotations) is never enough.
    * @param id - the connector. @param input - baseVersion and what changes. @param actor - who decides.
    * @returns the connector.
    */
   async update(id: string, input: Readonly<Record<string, unknown>>, actor: string): Promise<ServedConnector> {
-    const { baseVersion, tools, label, scope, state, ...unknown } = input
+    const { baseVersion, tools, confirmRead, label, scope, state, ...unknown } = input
     if (!Number.isInteger(baseVersion) || Object.keys(unknown).length > 0 || (state !== undefined && state !== 'ready' && state !== 'disabled')) {
       throw new ConnectorRefusal('invalid-input')
     }
     const wantedLabel = label === undefined ? undefined : labelOf(label)
     const wantedScope = scope === undefined ? undefined : scopeOf(scope)
     const modes = tools === undefined ? new Map<string, ToolMode>() : modesOf(tools)
+    const confirmed = new Set(Array.isArray(confirmRead) ? confirmRead as unknown[] : [])
+    if ((confirmRead !== undefined && !Array.isArray(confirmRead)) || [...confirmed].some(name => modes.get(name as string) !== 'read')) {
+      throw new ConnectorRefusal('invalid-input')
+    }
     return await this.#alone(id, 'changing', async (read) => {
-      if (read.version !== baseVersion) throw new ConnectorRefusal('connector-changed')
+      if (state === 'ready' && read.auth.kind === 'key' && read.scope === 'team' && await this.#secrets?.held(id) !== true) {
+        throw new ConnectorRefusal('key-missing')
+      }
       const apply = (current: SpaceConnector): SpaceConnector => {
         if ([...modes.keys()].some(name => !current.tools.some(tool => tool.name === name))) throw new ConnectorRefusal('invalid-input')
+        if (current.tools.some(({ name, mode, suggested }) => modes.get(name) === 'read' && mode !== 'read' && suggested !== 'read' && !confirmed.has(name))) {
+          throw new ConnectorRefusal('read-unconfirmed')
+        }
         let next: SpaceConnector = {
           ...current, label: wantedLabel ?? current.label,
           tools: current.tools.map(tool => ({ ...tool, mode: modes.get(tool.name) ?? tool.mode })),
@@ -306,18 +329,25 @@ export class ConnectorsAdmin {
         }
         return next.state === 'ready' && !mayBeReady(next) ? { ...next, state: 'draft' } : next
       }
-      // Refused before anything is touched; then the space's key goes, when the scope leaves it.
-      apply(read)
-      if (wantedScope === 'personal' && read.scope === 'team') await this.#options.vault?.remove(spaceMember(id), id)
-      return await this.#served(await this.#change(id, actor, 'connector.updated', apply))
+      const changed = await this.#change({ uid: read.uid, id, version: baseVersion as number }, actor, 'connector.updated', apply)
+      // Once it is a draft again, the space's key goes with the scope it was for.
+      if (changed.scope !== read.scope) await this.#secrets?.removeKey(id)
+      return await this.#served(changed)
     })
   }
 
-  /** Remove a connector: its key, then its row and its name on the channels and agents. @param id - it. @param actor - who removes it. */
+  /**
+   * Remove a connector: out of use first, then its secrets, then its row and its name on the
+   * channels and agents. Stopped halfway, it is disabled, never ready without its key, and is
+   * removed by asking again. Needs no vault key: a closed vault never keeps one from going.
+   * @param id - it. @param actor - who removes it.
+   */
   async remove(id: string, actor: string): Promise<void> {
-    await this.#alone(id, 'changing', async () => {
-      // Needs no vault key: a closed vault never keeps a connector from being removed.
-      await this.#options.vault?.remove(spaceMember(id), id)
+    await this.#alone(id, 'changing', async (connector) => {
+      if (connector.state !== 'disabled') {
+        await this.#change(connector, actor, 'connector.disabled', current => ({ ...unprobed(current), state: 'disabled' }))
+      }
+      await this.#secrets?.removeAll(id)
       const mounted = await this.#options.mounted?.() ?? []
       await this.#options.service.changeSpaceConnectors(actor, connectors => ({
         connectors: connectors.filter(connector => connector.id !== id), value: undefined, action: 'connector.deleted', subject: id,
@@ -327,32 +357,10 @@ export class ConnectorsAdmin {
     })
   }
 
-  /** @returns the vault, when it can seal and open now. */
-  #usableVault(): ConnectionVault {
-    const vault = this.#options.vault
-    if (vault === undefined || !vault.usable()) throw new ConnectorRefusal('vault-unavailable')
-    return vault
-  }
-
-  /** @returns the key a probe sends: the space's, sealed for this very address, or the asker's own; none for an open server. */
-  async #secretFor(connector: SpaceConnector, url: string, actor: string): Promise<string | undefined> {
-    if (connector.auth.kind === 'none') return undefined
-    if (connector.auth.kind === 'oauth') throw new ConnectorRefusal('oauth-unavailable')
-    const vault = this.#usableVault()
-    const member = connector.scope === 'team' ? spaceMember(connector.id) : actor
-    try {
-      const secret = await vault.secret(member, connector.id)
-      const sealedFor = (await vault.connectionsOf(member)).get(connector.id)?.account
-      // A typed address, and the space's own key, only ever get the key sealed for them; a member's own
-      // key of a listed tool (« Mes connecteurs ») goes to the code's address for it.
-      const bound = connector.scope === 'team' || connector.source.kind === 'remote'
-      if (secret === undefined || (bound && sealedFor !== url)) throw new ConnectorRefusal('key-missing')
-      return secret
-    } catch (error) {
-      if (error instanceof VaultUnavailable) throw new ConnectorRefusal('vault-unavailable')
-      if (error instanceof VaultDamaged) throw new ConnectorRefusal('key-missing')
-      throw error
-    }
+  /** @returns the secrets, when the vault can seal and open now. */
+  #openSecrets(): ConnectorSecrets {
+    if (this.#secrets?.usable() !== true) throw new ConnectorRefusal('vault-unavailable')
+    return this.#secrets
   }
 
   /**
@@ -365,21 +373,24 @@ export class ConnectorsAdmin {
     try {
       const connector = (await this.#options.service.spaceConnectors()).find(candidate => candidate.id === id)
       if (connector === undefined) throw new ConnectorRefusal('unknown-connector')
-      return await work(connector)
-    } catch (error) {
-      throw error instanceof VaultUnavailable ? new ConnectorRefusal('vault-unavailable') : error
+      return await refusing(() => work(connector))
     } finally {
       this.#busy.delete(id)
     }
   }
 
-  /** Write one connector's change, its version moved. */
+  /**
+   * Write one connector's change, its version moved.
+   * @param read - the connector as it was read: compared inside the write, so a change made since is never lost.
+   */
   async #change(
-    id: string, actor: string, action: string, apply: (connector: SpaceConnector) => SpaceConnector, detail?: string,
+    read: Pick<SpaceConnector, 'id' | 'uid' | 'version'>, actor: string, action: string, apply: (connector: SpaceConnector) => SpaceConnector, detail?: string,
   ): Promise<SpaceConnector> {
     return await this.#options.service.changeSpaceConnectors(actor, (connectors, at) => {
+      const { id } = read
       const current = connectors.find(connector => connector.id === id)
-      if (current === undefined) throw new ConnectorRefusal('unknown-connector')
+      if (current?.uid !== read.uid) throw new ConnectorRefusal('unknown-connector')
+      if (current.version !== read.version) throw new ConnectorRefusal('connector-changed')
       const next = { ...apply(current), version: current.version + 1, updatedAt: at }
       return {
         connectors: connectors.map(connector => (connector.id === id ? next : connector)), value: next, action, subject: id,
@@ -390,16 +401,25 @@ export class ConnectorsAdmin {
 
   /** @param connector - one. @returns it as served: no fingerprint, no secret. */
   async #served(connector: SpaceConnector): Promise<ServedConnector> {
-    // A vault folder that cannot be read says « no key », never breaks the list.
-    const held = await this.#options.vault?.connectionsOf(spaceMember(connector.id)).catch(() => undefined)
-    const record = held?.get(connector.id)
+    const { uid: _uid, ...shown } = connector
     return {
-      ...connector,
+      ...shown,
       state: this.#busy.get(connector.id) === 'probing' ? 'probing' : connector.state,
-      tools: connector.tools.map(({ name, mode }) => ({ name, mode })),
-      keySet: record !== undefined && record.damaged !== true,
+      tools: connector.tools.map(({ digest: _digest, ...tool }) => tool),
+      keySet: await this.#secrets?.held(connector.id) === true,
       mounted: false,
     }
+  }
+}
+
+/** @param work - what touches the vault. @returns its result; the vault's own refusals said as this list's. */
+async function refusing<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work()
+  } catch (error) {
+    if (error instanceof VaultUnavailable) throw new ConnectorRefusal('vault-unavailable')
+    if (error instanceof ConnectionBusy) throw new ConnectorRefusal('connector-busy')
+    throw error
   }
 }
 

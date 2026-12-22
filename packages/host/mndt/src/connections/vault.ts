@@ -387,6 +387,28 @@ export class ConnectionVault {
   }
 
   /**
+   * Remove every member's connection to one connector (it leaves the space): each file of
+   * that name, whatever it holds, partial ones included. Needs no key.
+   * @param connector - the connector.
+   */
+  async removeConnector(connector: string): Promise<void> {
+    if (!FILE_NAME.test(connector)) throw new Error(`not a connector name: ${connector}`)
+    let folders: string[]
+    try {
+      folders = await readdir(this.#dir)
+    } catch (error) {
+      if (absent(error)) return
+      throw error
+    }
+    for (const name of folders) {
+      const folder = join(this.#dir, name)
+      const files = (await readdir(folder)).filter(file => file === `${connector}.json` || file.startsWith(`${connector}.json.`))
+      for (const file of files) await rm(join(folder, file), { force: true })
+      if (files.length > 0) await syncFolder(folder)
+    }
+  }
+
+  /**
    * Open a member's secret for a connector: for its launcher's call, and for the masking.
    * @returns the secret, or undefined when there is no connection.
    * @throws VaultUnavailable when no key is read; VaultDamaged when the file is not this

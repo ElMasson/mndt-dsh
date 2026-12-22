@@ -2,14 +2,17 @@
  * The connectors an owner or an admin adds to their space (Administration → Connecteurs).
  *
  * Kept in state.json under `connectors`, never in the versioned catalog of the
- * deployment (deploy/connectors/catalog.json). No secret is ever part of it: a key
- * lives in the vault, under `space:<id>`.
+ * deployment (deploy/connectors/catalog.json). No secret is ever part of it: a key and
+ * a typed address live in the vault, under `space:<id>`.
  */
 
-/** Where a connector comes from: an entry of the code's own list, or an address an admin typed. */
+/**
+ * Where a connector comes from: an entry of the code's own list, or an address an admin typed,
+ * kept here as its origin alone (its path may hold a token: the whole address is in the vault).
+ */
 export type ConnectorSource =
   | { readonly kind: 'catalog'; readonly entry: string }
-  | { readonly kind: 'remote'; readonly url: string }
+  | { readonly kind: 'remote'; readonly origin: string }
 
 /** How it authenticates. `key`: sent in this header (`Authorization` carries `Bearer <key>`, any other header the key alone). */
 export type ConnectorAuth =
@@ -32,6 +35,8 @@ export interface SpaceConnectorTool {
    * schema, annotations): a tool redefined by its server is a new tool, `off` again.
    */
   readonly digest: string
+  /** What the model proposed at the last probe; absent when it did not class it. */
+  readonly suggested?: 'read' | 'write'
 }
 
 /** `probing` is served while a probe runs, never written: a restart leaves no probe behind. */
@@ -41,6 +46,8 @@ export type ConnectorState = 'draft' | 'probing' | 'ready' | 'failed' | 'disable
 export interface SpaceConnector {
   /** The MCP server's name: `[a-z][a-z0-9-]{1,31}`, unique, never a name the deployment uses. */
   readonly id: string
+  /** Its own identifier, never given twice: what the vault keeps for it is sealed with it. Never served. */
+  readonly uid: string
   readonly label: string
   readonly source: ConnectorSource
   readonly auth: ConnectorAuth
@@ -60,7 +67,6 @@ export interface SpaceConnector {
 
 /** The closed list of refusals, with their statuses. The screen reads the code, never the text. */
 export const CONNECTOR_REFUSALS = {
-  'not-allowed': { status: 403, error: 'refusé' },
   'unknown-connector': { status: 404, error: 'ce connecteur n’existe pas' },
   'unknown-entry': { status: 400, error: 'cette entrée n’est pas au catalogue' },
   'invalid-input': { status: 400, error: 'demande mal formée' },
@@ -71,6 +77,9 @@ export const CONNECTOR_REFUSALS = {
   'connector-exists': { status: 409, error: 'ce connecteur est déjà là' },
   'connector-changed': { status: 409, error: 'ce connecteur a changé : relis-le' },
   'connector-busy': { status: 409, error: 'ce connecteur est en cours de changement' },
+  'too-many-connectors': { status: 409, error: 'cet espace a atteint son nombre maximal de connecteurs' },
+  'address-missing': { status: 409, error: 'l’adresse de ce connecteur n’est plus au coffre : supprime-le et ajoute-le de nouveau' },
+  'read-unconfirmed': { status: 409, error: 'passer cet outil en lecture demande une confirmation' },
   'key-missing': { status: 409, error: 'aucune clé n’est enregistrée pour ce connecteur' },
   'not-ready': { status: 409, error: 'il faut une sonde réussie et au moins un outil choisi' },
   'oauth-unavailable': { status: 501, error: 'la connexion OAuth n’est pas encore disponible' },

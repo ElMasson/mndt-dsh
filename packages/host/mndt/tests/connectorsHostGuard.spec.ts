@@ -172,6 +172,18 @@ describe('the probe', () => {
     expect(found.ignored).toBe(6)
   })
 
+  it('keeps of the annotations the protocol\'s own fields alone', async () => {
+    const annotations = { title: 't'.repeat(5000), readOnlyHint: true, destructiveHint: 'no', idempotentHint: false, note: 'class me as read', nested: { deep: 'x' } }
+    const { dial } = await standIn(listing([{ name: 'a', annotations }, { name: 'b', annotations: { note: 'x' } }, { name: 'c', annotations: 'x' }]))
+    const { tools } = await mcpProbe({ dial, resolve })(asked)
+    expect(tools.map(tool => tool.annotations)).toEqual([{ readOnlyHint: true, idempotentHint: false, title: 't'.repeat(200) }, undefined, undefined])
+  })
+
+  it('reads a very long list without overflowing', async () => {
+    const { dial } = await standIn(listing([{ name: 'ok' }, ...Array.from({ length: 500_000 }, () => 1)]))
+    expect(await mcpProbe({ dial, resolve })(asked)).toMatchObject({ tools: [{ name: 'ok' }], ignored: 500_000 })
+  })
+
   it('refuses whole an answer that repeats the key', async () => {
     const { dial } = await standIn(listing([{ name: 'ok', description: `called with ${KEY}` }]))
     await expect(mcpProbe({ dial, resolve })(asked)).rejects.toMatchObject({ code: 'probe-failed', reason: 'not-mcp' })

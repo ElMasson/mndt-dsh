@@ -830,4 +830,6 @@ Les routes `/admin/connectors` repondent 404 tant que l'environnement du workben
 - `MNDT_CONNECTORS_ADMIN=1` ;
 - `MNDT_CONNECTORS_DENY=<adresses ou plages, separees par des virgules>` : les adresses de l'instance elle-meme, la meme valeur que l'`EGRESS_DENY` du conteneur de sortie. Vide ou mal ecrite, les routes restent fermees et le journal web le dit.
 
+A un membre sans le droit d'administration, ces routes repondent 404 dans tous les cas. L'adresse complete d'un outil saisi et sa cle sont au coffre : `state.json` n'a que l'origine. Une reponse qui repete la cle entiere est refusee ; un fragment de cle, ou une cle encodee, n'est pas reconnu (rien ne permet de le faire de facon fiable) : donner a chaque connecteur une cle aux droits reduits. Un seul processus workbench par espace : les verrous et la chaine d'ecriture sont en memoire.
+
 A ne pas activer avant le lot 2 : un connecteur ajoute est range, sonde et regle, mais aucun agent ne peut encore s'en servir. `create-tenant.sh` ne pose pas ces variables. L'image precedente lit et conserve un `state.json` qui porte des connecteurs.

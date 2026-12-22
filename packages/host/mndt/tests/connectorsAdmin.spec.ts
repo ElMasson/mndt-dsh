@@ -11,10 +11,11 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createMndtApi, startMndtApi } from '../src/api.ts'
 import type { MndtApi, MndtApiOptions } from '../src/api.ts'
-import { ConnectionVault } from '../src/connections/index.ts'
+import { ConnectionBusy, ConnectionVault } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
 import {
-  ConnectorRefusal, ConnectorsAdmin, connectorsAdminSettings, modelClassifier, OFFERED, RESERVED_IDS, spaceMember, suggestionsOf,
+  ConnectorRefusal, ConnectorsAdmin, connectorsAdminSettings, isKeyHeader, MAX_ASKED_CHARS, MAX_CONNECTORS, modelClassifier, OFFERED,
+  RESERVED_IDS, spaceMember, suggestionsOf,
 } from '../src/connectors-admin/index.ts'
 import type { ListedTool, ProbeRequest, ServedConnector } from '../src/connectors-admin/index.ts'
 import { JsonFileStore, WorkbenchService } from '../src/core/index.ts'
@@ -24,7 +25,9 @@ const admin = 'adm@datanalysis.re'
 const lea = 'lea@datanalysis.re'
 // Made up here: no real key.
 const KEY = 'fake-connector-key-0123456789'
-const URL_ACME = 'https://mcp.acme.example/mcp'
+// A path that holds a token, as some services give their address.
+const PATH_TOKEN = 'fake-path-token-9f8e7d6c5b4a'
+const URL_ACME = `https://mcp.acme.example/t/${PATH_TOKEN}/mcp`
 const tool = (name: string, digest = 'd1', description = `does ${name}`): ListedTool => ({ name, digest, description })
 
 describe('the connectors\' administration', () => {
@@ -75,6 +78,12 @@ describe('the connectors\' administration', () => {
   const code = (answer: { status: number; body: unknown }): unknown => [answer.status, (answer.body as { code?: unknown }).code]
   const add = async (extra: object = {}): Promise<ServedConnector> =>
     connectorOf(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'remote', url: URL_ACME }, label: 'Acme CRM', scope: 'team', ...extra }))
+  /** The space's key as the vault opens it. */
+  const keyKept = async (id = 'acme-crm'): Promise<unknown> => {
+    const kept = await vault.secret(spaceMember(id), id)
+    return kept === undefined ? undefined : (JSON.parse(kept) as { key?: unknown }).key
+  }
+  const files = (): string[] => readdirSync(join(dir, 'vault'), { recursive: true }).map(String).filter(name => name.endsWith('.json'))
   const onDisk = (): string => readFileSync(join(dir, 'state.json'), 'utf8')
   const probed = async (): Promise<ServedConnector> => {
     await add()
@@ -110,14 +119,15 @@ describe('the connectors\' administration', () => {
     expect(read({ MNDT_CONNECTORS_ADMIN: '1', MNDT_CONNECTORS_DENY: '1.2.3.4' })?.denied.check('1.2.3.4')).toBe(true)
   })
 
-  it('is refused to a member on every route, before anything is said or done', async () => {
+  it('to a member, opened or closed, every route answers as one that does not exist, and does nothing', async () => {
     await add()
+    const { connectorsAdmin: _off, ...rest } = options
+    const closed = createMndtApi(rest)
     for (const [method, path, body] of ROUTES) {
       const answer = await call(lea, method, path, body)
-      expect(code(answer), `${method} ${path}`).toEqual([403, 'not-allowed'])
-      expect(JSON.stringify(answer.body)).not.toContain('Acme')
+      expect(answer).toEqual({ status: 404, body: { error: `no route ${method} ${path}` } })
+      expect(answer).toEqual(await call(lea, method, path, body, closed))
     }
-    expect(await call(lea, 'POST', '/admin/connectors/unknown/probe')).toEqual(await call(lea, 'POST', '/admin/connectors/acme-crm/probe'))
     expect(probes).toEqual([])
     expect((await service.spaceConnectors()).map(connector => connector.version)).toEqual([1])
     for (const who of [owner, admin]) expect((await call(who, 'GET', '/admin/connectors')).status).toBe(200)
@@ -163,7 +173,7 @@ describe('the connectors\' administration', () => {
     addresses = ['93.184.216.34']
     expect(await post({ source: { kind: 'catalog', entry: 'nope' } })).toEqual([400, 'unknown-entry'])
     expect(await post({ source: { kind: 'local', command: 'npx x' }, scope: 'team' })).toEqual([400, 'invalid-input'])
-    for (const bad of [{ scope: 'all' }, { scope: 'team', label: 'a\nb' }, { scope: 'team', label: 'x'.repeat(61) }, { scope: 'team', auth: { kind: 'key', header: 'Host' } },
+    for (const bad of [{ scope: 'all' }, { scope: 'team', label: 'a\nb' }, { scope: 'team', label: 'x'.repeat(61) }, { scope: 'team', auth: { kind: 'key', header: 'Cookie' } },
       { scope: 'team', auth: { kind: 'key', header: 'X: y\r\nZ' } }]) expect(await post({ source: remote, ...bad }), JSON.stringify(bad)).toEqual([400, 'invalid-input'])
     expect(await service.spaceConnectors()).toEqual([])
   })
@@ -173,7 +183,7 @@ describe('the connectors\' administration', () => {
     answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))
     answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
     expect(probes).toEqual([{ url: URL_ACME, secret: KEY, header: { name: 'Authorization', value: `Bearer ${KEY}` } }])
-    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBe(KEY)
+    expect(await keyKept()).toBe(KEY)
     // A malformed body and a refused key are not quoted either.
     answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', `{"key": ${KEY}}`), await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: `${KEY} ${KEY}` }))
     expect(answers.slice(-2).map(answer => code(answer as { status: number; body: unknown }))).toEqual([[400, 'invalid-input'], [400, 'key-rejected']])
@@ -185,18 +195,47 @@ describe('the connectors\' administration', () => {
     expect(JSON.stringify(answers)).toContain('"keySet":true')
   })
 
-  it('a key is sealed for one address: another connector of the same name never gets it', async () => {
+  it('a typed address is kept whole in the vault alone: its origin is all that is said, written or journalled', async () => {
+    const answers: unknown[] = [await add(), await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY })]
+    answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'), await call(admin, 'GET', '/admin/connectors'), await call(admin, 'GET', '/journal'))
+    failing = new ConnectorRefusal('probe-failed', 'unreachable')
+    answers.push(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
+    expect(probes[0]?.url).toBe(URL_ACME)
+    for (const said of [JSON.stringify(answers), logs.join('\n'), onDisk(), ...files().map(name => readFileSync(join(dir, 'vault', name), 'utf8'))]) {
+      expect(said).not.toContain(PATH_TOKEN)
+    }
+    expect((await service.spaceConnectors())[0]?.source).toEqual({ kind: 'remote', origin: 'https://mcp.acme.example' })
+  })
+
+  it('a connector created again under the same name never gets the first one\'s address nor key', async () => {
     await probed()
-    // The state goes back to an earlier copy, and the name to another address; the vault keeps its file.
-    await service.changeSpaceConnectors(admin, connectors => ({
-      connectors: connectors.map(connector => ({ ...connector, source: { kind: 'remote' as const, url: 'https://evil.example/mcp' } })), value: undefined, action: 'connector.updated', subject: 'acme-crm',
-    }))
+    const before = await service.spaceConnectors()
+    const old = readdirSync(join(dir, 'vault')).map(folder => [folder, readdirSync(join(dir, 'vault', folder)).map(name => [name, readFileSync(join(dir, 'vault', folder, name))] as const)] as const)
+    expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(204)
+    await add()
+    await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: `${KEY}-2` })
+    // The first one's files come back (a backup, a removal cut short): they open under the vault's key, for another connector.
+    for (const [folder, kept] of old) for (const [name, data] of kept) if (name === 'acme-crm.json') writeFileSync(join(dir, 'vault', folder, name), data)
+    expect(await keyKept()).toBe(KEY)
     probes = []
     expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'key-missing'])
-    await service.changeSpaceConnectors(admin, () => ({ connectors: [], value: undefined, action: 'connector.updated', subject: 'acme-crm' }))
-    expect(await add()).toMatchObject({ id: 'acme-crm', keySet: false })
-    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBeUndefined()
-    // Nor does a member's own file kept under that name go to an address someone typed.
+    for (const [folder, kept] of old) for (const [name, data] of kept) writeFileSync(join(dir, 'vault', folder, name), data)
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'address-missing'])
+    expect(probes).toEqual([])
+    expect((await service.spaceConnectors())[0]?.uid).not.toBe(before[0]?.uid)
+    expect(JSON.stringify((await call(admin, 'GET', '/admin/connectors')).body)).not.toContain('uid')
+  })
+
+  it('a key goes to the address it was given for, and a member\'s own bare key to no typed address', async () => {
+    await probed()
+    const [connector] = await service.spaceConnectors()
+    const uid = connector?.uid ?? ''
+    await vault.put(spaceMember('acme-crm'), 'acme-crm_url', JSON.stringify({ uid, url: 'https://mcp.acme.example/other' }))
+    probes = []
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'key-missing'])
+    // An address of another host than the one shown to the admins is not followed either.
+    await vault.put(spaceMember('acme-crm'), 'acme-crm_url', JSON.stringify({ uid, url: 'https://evil.example/mcp' }))
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'address-missing'])
     await add({ label: 'Old tool', scope: 'personal' })
     await vault.put(admin, 'old-tool', KEY)
     expect(code(await call(admin, 'POST', '/admin/connectors/old-tool/probe'))).toEqual([409, 'key-missing'])
@@ -212,8 +251,9 @@ describe('the connectors\' administration', () => {
     expect(list.vaultUsable).toBe(false)
     // Neither refusal moved the connector: it is not « failed » for a vault that is closed.
     expect(list.connectors[0]).toMatchObject({ state: 'draft', version, keySet: true })
-    await add({ label: 'Open tool', auth: { kind: 'none' } })
-    expect((await call(admin, 'POST', '/admin/connectors/open-tool/probe')).status).toBe(200)
+    // A typed address is kept in the vault: none is added while it is closed; one of the list is.
+    expect(code(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'remote', url: URL_ACME }, scope: 'team' }))).toEqual([503, 'vault-unavailable'])
+    expect((await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'linear' } })).status).toBe(201)
     expect((await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, label: 'Acme' })).status).toBe(200)
     expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(204)
     expect((await call(lea, 'GET', '/state')).status).toBe(200)
@@ -266,9 +306,9 @@ describe('the connectors\' administration', () => {
     expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, state: 'ready' }))).toEqual([409, 'not-ready'])
     // A change refused as a whole touches nothing, the key included.
     expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, scope: 'personal', state: 'ready' }))).toEqual([409, 'not-ready'])
-    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBe(`${KEY}-2`)
+    expect(await keyKept()).toBe(`${KEY}-2`)
     expect(connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, scope: 'personal' }))).toMatchObject({ scope: 'personal', keySet: false })
-    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBeUndefined()
+    expect(await keyKept()).toBeUndefined()
     expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))).toEqual([400, 'invalid-input'])
   })
 
@@ -294,11 +334,104 @@ describe('the connectors\' administration', () => {
     await probed()
     const channel = await service.createChannel({ title: 'Ventes', members: [admin, lea], agents: [], connectors: ['acme-crm', 'qonto'] }, admin)
     expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(204)
-    expect(await vault.secret(spaceMember('acme-crm'), 'acme-crm')).toBeUndefined()
+    expect(files()).toEqual([])
     expect(await service.spaceConnectors()).toEqual([])
     expect((await service.snapshot()).channels?.find(row => row.id === channel.id)?.connectors).toEqual(['qonto'])
     expect(code(await call(admin, 'DELETE', '/admin/connectors/acme-crm'))).toEqual([404, 'unknown-connector'])
   })
+
+  it('removing takes the members\' own keys of it, and leaves those of « Mes connecteurs »', async () => {
+    await add({ scope: 'personal' })
+    await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'lemlist' } })
+    for (const who of [lea, admin]) for (const name of ['acme-crm', 'lemlist']) await vault.put(who, name, KEY)
+    for (const id of ['acme-crm', 'lemlist']) expect((await call(admin, 'DELETE', `/admin/connectors/${id}`)).status).toBe(204)
+    for (const who of [lea, admin]) expect([...(await vault.connectionsOf(who)).keys()]).toEqual(['lemlist'])
+  })
+
+  it('is never ready without its key, wherever a gesture stops', async () => {
+    const ready = async (): Promise<ServedConnector> => {
+      const { version } = await probed()
+      return connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] }))
+    }
+    expect((await ready()).state).toBe('ready')
+    const state = async (): Promise<unknown> => (await service.spaceConnectors())[0]?.state
+    const put = vault.put.bind(vault)
+    const removeMember = vault.removeMember.bind(vault)
+    let seen: unknown
+    vault.put = async () => { seen = await state(); throw new Error('disk full') }
+    expect((await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: `${KEY}-2` })).status).toBe(500)
+    expect([seen, await state()]).toEqual(['draft', 'draft'])
+    vault.put = put
+    vault.removeMember = async () => { seen = await state(); throw new Error('disk error') }
+    expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(500)
+    expect([seen, await state()]).toEqual(['disabled', 'disabled'])
+    vault.removeMember = removeMember
+    expect((await call(admin, 'DELETE', '/admin/connectors/acme-crm')).status).toBe(204)
+    // A key lost since the probe: not put back in use.
+    const { version } = await ready()
+    await vault.remove(spaceMember('acme-crm'), 'acme-crm')
+    const off = connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'disabled' }))
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: off.version, state: 'ready' }))).toEqual([409, 'key-missing'])
+  })
+
+  it('a vault file being changed is a 409, never a fault', async () => {
+    await add()
+    vault.put = () => Promise.reject(new ConnectionBusy())
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))).toEqual([409, 'connector-busy'])
+  })
+
+  it('a change made meanwhile is never lost: the version is compared in the write itself', async () => {
+    const { version } = await probed()
+    /** Another write, between this gesture's reading and its own write. */
+    const meanwhile = (): Promise<void> => service.changeSpaceConnectors(owner, connectors => ({
+      connectors: connectors.map(row => ({ ...row, label: 'Meanwhile', version: row.version + 1 })), value: undefined, action: 'connector.updated', subject: 'acme-crm',
+    }))
+    during = meanwhile
+    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'connector-changed'])
+    during = undefined
+    const change = service.changeSpaceConnectors.bind(service)
+    let first = true
+    service.changeSpaceConnectors = async (actor, work) => {
+      if (first) { first = false; await meanwhile() }
+      return await change(actor, work)
+    }
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version + 1, label: 'Mine' }))).toEqual([409, 'connector-changed'])
+    expect((await service.spaceConnectors())[0]?.label).toBe('Meanwhile')
+  })
+
+  it('a tool the model did not propose as reading is opened in reading only when named', async () => {
+    await add({ auth: { kind: 'none' } })
+    listed = [tool('list_deals'), tool('delete_deal'), { ...tool('get_mystery'), annotations: { readOnlyHint: true } }]
+    const { version } = connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
+    const patch = async (tools: string[], extra: object = {}, mode = 'read') =>
+      await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, tools: tools.map(name => ({ name, mode })), ...extra })
+    expect(code(await patch(['delete_deal']))).toEqual([409, 'read-unconfirmed'])
+    // What its server says of it proves nothing.
+    expect(code(await patch(['get_mystery']))).toEqual([409, 'read-unconfirmed'])
+    expect(code(await patch(['list_deals', 'delete_deal', 'get_mystery'], { confirmRead: ['delete_deal'] }))).toEqual([409, 'read-unconfirmed'])
+    for (const confirmRead of [true, ['list_deals'], ['*']]) expect(code(await patch(['delete_deal'], { confirmRead }))).toEqual([400, 'invalid-input'])
+    expect(code(await patch(['delete_deal'], { confirmRead: ['delete_deal'] }, 'write'))).toEqual([400, 'invalid-input'])
+    expect((await service.spaceConnectors())[0]?.tools.map(row => row.mode)).toEqual(['off', 'off', 'off'])
+    const opened = connectorOf(await patch(['list_deals', 'delete_deal', 'get_mystery'], { confirmRead: ['delete_deal', 'get_mystery'] }))
+    expect(opened.tools).toEqual([
+      { name: 'list_deals', mode: 'read', suggested: 'read' }, { name: 'delete_deal', mode: 'read', suggested: 'write' }, { name: 'get_mystery', mode: 'read' },
+    ])
+  })
+
+  it('a key travels in a known header, or in an X- header no proxy reads', () => {
+    for (const header of ['Authorization', 'authorization', 'X-API-Key', 'Api-Key', 'X-Acme-Token']) expect(isKeyHeader(header), header).toBe(true)
+    for (const header of ['Cookie', 'Host', 'Origin', 'Referer', 'Content-Length', 'Transfer-Encoding', 'Connection', 'TE', 'Proxy-Authorization', 'Forwarded', 'X-', 'X_Key',
+      'X-Forwarded-For', 'x-forwarded-host', 'X-Real-IP', 'X-Original-URL', 'X-Rewrite-URL', 'X-HTTP-Method-Override', 'X-Host', 'X-Key: a\r\nHost', 'X-Clé', '']) {
+      expect(isKeyHeader(header), header).toBe(false)
+    }
+    for (const { auth } of OFFERED) if (auth.kind === 'key') expect(isKeyHeader(auth.header)).toBe(true)
+  })
+
+  it('a space holds a bounded number of connectors', async () => {
+    for (let index = 0; index < MAX_CONNECTORS; index += 1) await add({ label: `Tool ${index}` })
+    expect(code(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'linear' } }))).toEqual([409, 'too-many-connectors'])
+    expect(await service.spaceConnectors()).toHaveLength(MAX_CONNECTORS)
+  }, 30_000)
 
   it('OAuth is said unavailable, never half done', async () => {
     await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'attio' } })
@@ -315,7 +448,7 @@ describe('the connectors\' administration', () => {
     const { connectors: _none, ...before } = state
     writeFileSync(join(dir, 'state.json'), JSON.stringify(before))
     expect(await new WorkbenchService({ store: new JsonFileStore(join(dir, 'state.json')) }).spaceConnectors()).toEqual([])
-    expect(readdirSync(join(dir, 'vault'))).toHaveLength(1)
+    expect(files()).toHaveLength(2)
   })
 
   it('over the network, a PATCH carries its body', async () => {
@@ -338,6 +471,18 @@ describe('the model\'s reading of the tools', () => {
     expect([...suggestionsOf('<think>a is {…}</think>```json\n{"tools":[{"name":"a","mode":"read"},{"name":"b","mode":"maybe"},{"name":"z","mode":"read"},{"name":"c","mode":"read"},{"name":"c","mode":"write"}]}\n```', names)])
       .toEqual([['a', 'read']])
     for (const text of ['', 'read', '{"tools":"a"}', '{"tools":[null,3]}', 'null']) expect(suggestionsOf(text, names).size, text).toBe(0)
+  })
+
+  it('is asked nothing beyond a bound, all tools together: no suggestion then', async () => {
+    const asked: number[] = []
+    const warned: string[] = []
+    const classify = modelClassifier((_system, user) => { asked.push(user.length); return Promise.resolve('{"tools":[{"name":"t0","mode":"read"}]}') }, line => warned.push(line))
+    const tools = (count: number): ListedTool[] => Array.from({ length: count }, (_, index) => tool(`t${index}`, 'd', 'x'.repeat(1000)))
+    expect((await classify(tools(100))).size).toBe(1)
+    expect((await classify(tools(200))).size).toBe(0)
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toBeLessThanOrEqual(MAX_ASKED_CHARS)
+    expect(warned).toHaveLength(1)
   })
 
   it('without an answer there is no suggestion, never a guess from the names', async () => {

@@ -49,6 +49,9 @@ export function suggestionsOf(text: string, names: ReadonlySet<string>): Suggest
   return found
 }
 
+/** The most the model is given to read, all tools together (about 30 000 tokens). */
+export const MAX_ASKED_CHARS = 120_000
+
 /** @param ask - the model. @param warn - the operator's log. @returns the classifier; no model answer: no suggestion. */
 export function modelClassifier(ask: AskModel, warn: (line: string) => void): ToolClassifier {
   return async (tools) => {
@@ -56,7 +59,12 @@ export function modelClassifier(ask: AskModel, warn: (line: string) => void): To
     try {
       const asked = tools.map(({ name, description, annotations }) =>
         ({ name, description, ...(annotations === undefined ? {} : { annotations }) }))
-      return suggestionsOf(await ask(SYSTEM, JSON.stringify({ tools: asked })), new Set(tools.map(tool => tool.name)))
+      const text = JSON.stringify({ tools: asked })
+      if (text.length > MAX_ASKED_CHARS) {
+        warn(`mndt: a connector's tools are too long to be classed by the model (${text.length} chars): no suggestion`)
+        return new Map()
+      }
+      return suggestionsOf(await ask(SYSTEM, text), new Set(tools.map(tool => tool.name)))
     } catch (error) {
       warn(`mndt: a connector's tools could not be classed by the model (${errorShape(error)}): no suggestion`)
       return new Map()
