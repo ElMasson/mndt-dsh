@@ -411,24 +411,38 @@ describe('reading a verdict: structure only', () => {
   })
 
   it('finds the verdict among other braces, a sentence or a fence around it (recette of the eleventh)', () => {
-    // A sentence with braces before the object: the old reading took the first « { » to the last « } ».
     expect(parseVerdict('Je vérifie {le brouillon}. Verdict : {"ok": true}')).toEqual({ kind: 'ok' })
     expect(parseVerdict('Voici : {"ok": false, "issues": ["ajoute {la date}"]} Fin.'))
       .toEqual({ kind: 'issues', issues: ['ajoute {la date}'] })
-    // Two objects: the last one that carries « ok » is the verdict.
     expect(parseVerdict('{"draft": 1} puis {"ok": false, "issues": ["a"]}')).toEqual({ kind: 'issues', issues: ['a'] })
-    expect(parseVerdict('{"ok": true} {"note": "x"}')).toEqual({ kind: 'ok' })
-    // A boolean written as a string is the same answer.
+    // A stray brace or quote before the verdict never hides it (C on #214).
+    expect(parseVerdict('Je note la clé { ouverte. {"ok": true}')).toEqual({ kind: 'ok' })
+    expect(parseVerdict('Il a dit "bonjour. {"ok": true}')).toEqual({ kind: 'ok' })
+    expect(parseVerdict('```json\n{"ok": true}\n```')).toEqual({ kind: 'ok' })
+  })
+
+  it('fails closed: a refusal is never hidden by a quoted ok, a cut verdict is unreadable (C on #214)', () => {
+    // A refusal followed by an ok quoted as an example: the refusal stands.
+    expect(parseVerdict('{"ok": false, "issues": ["a"]} … contient {"ok": true} à titre d\'exemple.')).toEqual({ kind: 'issues', issues: ['a'] })
+    // An ok given as an example, then the real verdict cut off: unreadable, never ok.
+    expect(parseVerdict('Exemple {"ok": true} ; réponse : {"ok": false, "issues": ["ajoute')).toEqual({ kind: 'unreadable' })
+    expect(parseVerdict('{"ok": true} puis {')).toEqual({ kind: 'unreadable' })
+    // A refusal without remarks: nothing to correct, unreadable.
+    expect(parseVerdict('{"ok":false}')).toEqual({ kind: 'unreadable' })
+    expect(parseVerdict('{"ok": false, "issues": []} {"ok": true}')).toEqual({ kind: 'unreadable' })
+    // Decided: the key is « ok », its value a boolean or "true"/"false"; « OK », "True" are no verdict.
     expect(parseVerdict('{"ok": "true"}')).toEqual({ kind: 'ok' })
-    // Still unreadable: no « ok », a cut object, remarks missing.
+    expect(parseVerdict('{"OK": true}')).toEqual({ kind: 'unreadable' })
+    expect(parseVerdict('{"ok": "True"}')).toEqual({ kind: 'unreadable' })
     expect(parseVerdict('{"verdict": "bien"}')).toEqual({ kind: 'unreadable' })
-    expect(parseVerdict('{"ok": false, "issues": ["ajoute')).toEqual({ kind: 'unreadable' })
     expect(parseVerdict('{"ok": "peut-être"}')).toEqual({ kind: 'unreadable' })
+    // Two refusals: their remarks together, five at most.
+    expect(parseVerdict('{"ok": false, "issues": ["a"]} {"ok": false, "issues": ["b", "a"]}')).toEqual({ kind: 'issues', issues: ['a', 'b'] })
   })
 
   it('says an unreadable verdict by its shape, never its words', () => {
     const shape = verdictShape('secret {"ok": "peut-être"} {cassé')
-    expect(shape).toBe('33 chars, 1 object(s), 1 parsed as JSON, none with a boolean ok and remarks')
+    expect(shape).toBe('33 chars, 2 brace(s) opened, 0 verdict object(s), one cut off after the last')
     expect(shape).not.toContain('secret')
   })
 })

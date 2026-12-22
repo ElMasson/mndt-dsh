@@ -586,18 +586,17 @@ export function revisionPrompt(first: string, draft: string, verifier: Agent, is
 }
 
 /**
- * The JSON objects a text holds, outermost first, each the span between a `{` and
- * the `}` that balances it (braces inside JSON strings not counted). Structure only.
- * @param text - any text.
- * @returns the spans, in the order they start.
+ * Where the object opened at `from` closes: the `}` that balances it, braces inside
+ * JSON strings not counted. Each `{` is tried on its own, so a stray `{` or `"` earlier
+ * in the text never hides a sound object after it. Structure only.
+ * @param text - any text. @param from - the index of a `{`.
+ * @returns the index of its closing `}`, or -1 when it never closes.
  */
-function objectSpans(text: string): readonly string[] {
-  const spans: string[] = []
+function closingOf(text: string, from: number): number {
   let depth = 0
-  let from = -1
   let inString = false
   let escaped = false
-  for (let at = 0; at < text.length; at += 1) {
+  for (let at = from; at < text.length; at += 1) {
     const char = text[at]
     if (inString) {
       if (escaped) escaped = false
@@ -605,65 +604,88 @@ function objectSpans(text: string): readonly string[] {
       else if (char === '"') inString = false
       continue
     }
-    if (char === '"' && depth > 0) inString = true
-    else if (char === '{') {
-      if (depth === 0) from = at
-      depth += 1
-    } else if (char === '}' && depth > 0) {
+    if (char === '"') inString = true
+    else if (char === '{') depth += 1
+    else if (char === '}') {
       depth -= 1
-      if (depth === 0) spans.push(text.slice(from, at + 1))
+      if (depth === 0) return at
     }
   }
-  return spans
+  return -1
+}
+
+/** One object of the text that carries a verdict: where it ends, and what it says. */
+interface Said {
+  readonly end: number
+  readonly ok: boolean
+  readonly issues: readonly string[]
 }
 
 /**
- * One parsed object as a verdict, or nothing when it is not one.
  * @param value - a parsed JSON value.
- * @returns the verdict it says, if it says one.
+ * @returns the verdict it carries: `ok` exactly, a boolean, or `"true"` / `"false"` written as
+ * strings (the same answer); any other key or value (`OK`, `"True"`) is not one: fail closed.
  */
-function verdictOf(value: unknown): Verdict | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
+function saidOf(value: unknown, end: number): Said | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = (value as { ok?: unknown }).ok
-  // A boolean written as a string is still the same answer: format, not judgement.
   const ok = raw === 'true' ? true : raw === 'false' ? false : raw
-  if (ok === true) return { kind: 'ok' }
-  if (ok !== false) return undefined
+  if (typeof ok !== 'boolean') return undefined
   const listed = (value as { issues?: unknown }).issues
-  const issues = Array.isArray(listed)
+  const issues = !ok && Array.isArray(listed)
     ? listed
       .filter((issue): issue is string => typeof issue === 'string' && issue.trim() !== '')
       // One line each: a remark never spans lines, so it cannot close the block
       // it is quoted in and speak outside it.
       .map(issue => issue.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, 400))
       .filter(issue => issue !== '')
-      .slice(0, 5)
     : []
-  return issues.length === 0 ? { kind: 'unreadable' } : { kind: 'issues', issues }
+  return { end, ok, issues }
 }
 
 /**
- * Read a verifier's answer: the JSON object it was asked for. A model may put a
- * sentence, a code fence or another brace around it (the eleventh's recette: « verdict
- * illisible » under a sound answer): the LAST object of the text that carries `ok` is
- * the verdict. Structure only, no judgement: anything else is « unreadable », and the
- * draft goes out unverified, said as such.
+ * @param text - any text. @returns every object of it that carries a verdict, and whether a `{`
+ * opened after the last of them never closes (a verdict cut off).
+ */
+function verdictsIn(text: string): { readonly said: readonly Said[]; readonly cutAfter: boolean } {
+  const said: Said[] = []
+  const unclosed: number[] = []
+  for (let at = text.indexOf('{'); at >= 0; at = text.indexOf('{', at + 1)) {
+    const end = closingOf(text, at)
+    if (end < 0) { unclosed.push(at); continue }
+    let value: unknown
+    try {
+      value = JSON.parse(text.slice(at, end + 1))
+    } catch {
+      continue
+    }
+    const one = saidOf(value, end)
+    if (one !== undefined) said.push(one)
+  }
+  const last = said.reduce((max, one) => Math.max(max, one.end), -1)
+  return { said, cutAfter: unclosed.some(at => at > last) }
+}
+
+/**
+ * Read a verifier's answer: the JSON object it was asked for, wherever it stands in the
+ * text (a sentence, a code fence, a stray brace or quote around it: the eleventh's
+ * recette). Fails closed (C on #214):
+ * - a `{` opened after the last verdict and never closed: a verdict cut off, unreadable;
+ * - one `ok: false` anywhere: its remarks are the verdict (an `ok: true` quoted as an
+ *   example never hides them); `ok: false` with no remark is unreadable;
+ * - `ok: true` alone, as many times as it is said: ok.
+ * Structure only, no judgement: anything else is « unreadable », and the draft goes out
+ * unverified, said as such.
  * @param text - the verifier's text.
  * @returns the verdict.
  */
 export function parseVerdict(text: string): Verdict {
-  const spans = objectSpans(text)
-  for (let at = spans.length - 1; at >= 0; at -= 1) {
-    let value: unknown
-    try {
-      value = JSON.parse(spans[at] ?? '')
-    } catch {
-      continue
-    }
-    const verdict = verdictOf(value)
-    if (verdict !== undefined) return verdict
-  }
-  return { kind: 'unreadable' }
+  const { said, cutAfter } = verdictsIn(text)
+  if (said.length === 0 || cutAfter) return { kind: 'unreadable' }
+  const refused = said.filter(one => !one.ok)
+  if (refused.length === 0) return { kind: 'ok' }
+  const issues = [...new Set(refused.flatMap(one => one.issues))].slice(0, 5)
+  return issues.length === 0 ? { kind: 'unreadable' } : { kind: 'issues', issues }
 }
 
 /**
@@ -672,16 +694,9 @@ export function parseVerdict(text: string): Verdict {
  * @returns one line.
  */
 export function verdictShape(text: string): string {
-  const spans = objectSpans(text)
-  const parsed = spans.filter((span) => {
-    try {
-      JSON.parse(span)
-      return true
-    } catch {
-      return false
-    }
-  }).length
-  return `${text.length} chars, ${spans.length} object(s), ${parsed} parsed as JSON, none with a boolean ok and remarks`
+  const { said, cutAfter } = verdictsIn(text)
+  const opened = (text.match(/\{/g) ?? []).length
+  return `${text.length} chars, ${opened} brace(s) opened, ${said.length} verdict object(s)${cutAfter ? ', one cut off after the last' : ''}`
 }
 
 /** One worker's part of a « en parallèle puis synthèse » turn. */
