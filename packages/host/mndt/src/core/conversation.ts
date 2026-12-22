@@ -586,28 +586,52 @@ export function revisionPrompt(first: string, draft: string, verifier: Agent, is
 }
 
 /**
- * Read a verifier's answer: the JSON object it was asked for (the outermost
- * braces of its text). Structure only, no judgement: anything else is
- * « unreadable », and the draft goes out unverified, said as such.
- * @param text - the verifier's text.
- * @returns the verdict.
+ * The JSON objects a text holds, outermost first, each the span between a `{` and
+ * the `}` that balances it (braces inside JSON strings not counted). Structure only.
+ * @param text - any text.
+ * @returns the spans, in the order they start.
  */
-export function parseVerdict(text: string): Verdict {
-  const start = text.indexOf('{')
-  const end = text.lastIndexOf('}')
-  if (start < 0 || end <= start) return { kind: 'unreadable' }
-  let value: unknown
-  try {
-    value = JSON.parse(text.slice(start, end + 1))
-  } catch {
-    return { kind: 'unreadable' }
+function objectSpans(text: string): readonly string[] {
+  const spans: string[] = []
+  let depth = 0
+  let from = -1
+  let inString = false
+  let escaped = false
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"' && depth > 0) inString = true
+    else if (char === '{') {
+      if (depth === 0) from = at
+      depth += 1
+    } else if (char === '}' && depth > 0) {
+      depth -= 1
+      if (depth === 0) spans.push(text.slice(from, at + 1))
+    }
   }
-  const ok = (value as { ok?: unknown } | null)?.ok
+  return spans
+}
+
+/**
+ * One parsed object as a verdict, or nothing when it is not one.
+ * @param value - a parsed JSON value.
+ * @returns the verdict it says, if it says one.
+ */
+function verdictOf(value: unknown): Verdict | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = (value as { ok?: unknown }).ok
+  // A boolean written as a string is still the same answer: format, not judgement.
+  const ok = raw === 'true' ? true : raw === 'false' ? false : raw
   if (ok === true) return { kind: 'ok' }
-  if (ok !== false) return { kind: 'unreadable' }
-  const raw = (value as { issues?: unknown }).issues
-  const issues = Array.isArray(raw)
-    ? raw
+  if (ok !== false) return undefined
+  const listed = (value as { issues?: unknown }).issues
+  const issues = Array.isArray(listed)
+    ? listed
       .filter((issue): issue is string => typeof issue === 'string' && issue.trim() !== '')
       // One line each: a remark never spans lines, so it cannot close the block
       // it is quoted in and speak outside it.
@@ -616,6 +640,48 @@ export function parseVerdict(text: string): Verdict {
       .slice(0, 5)
     : []
   return issues.length === 0 ? { kind: 'unreadable' } : { kind: 'issues', issues }
+}
+
+/**
+ * Read a verifier's answer: the JSON object it was asked for. A model may put a
+ * sentence, a code fence or another brace around it (the eleventh's recette: « verdict
+ * illisible » under a sound answer): the LAST object of the text that carries `ok` is
+ * the verdict. Structure only, no judgement: anything else is « unreadable », and the
+ * draft goes out unverified, said as such.
+ * @param text - the verifier's text.
+ * @returns the verdict.
+ */
+export function parseVerdict(text: string): Verdict {
+  const spans = objectSpans(text)
+  for (let at = spans.length - 1; at >= 0; at -= 1) {
+    let value: unknown
+    try {
+      value = JSON.parse(spans[at] ?? '')
+    } catch {
+      continue
+    }
+    const verdict = verdictOf(value)
+    if (verdict !== undefined) return verdict
+  }
+  return { kind: 'unreadable' }
+}
+
+/**
+ * What an unreadable verdict looked like, for the operator: its shape, never its words.
+ * @param text - the verifier's text.
+ * @returns one line.
+ */
+export function verdictShape(text: string): string {
+  const spans = objectSpans(text)
+  const parsed = spans.filter((span) => {
+    try {
+      JSON.parse(span)
+      return true
+    } catch {
+      return false
+    }
+  }).length
+  return `${text.length} chars, ${spans.length} object(s), ${parsed} parsed as JSON, none with a boolean ok and remarks`
 }
 
 /** One worker's part of a « en parallèle puis synthèse » turn. */

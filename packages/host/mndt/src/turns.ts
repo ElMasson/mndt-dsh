@@ -48,6 +48,7 @@ import {
   helpReadingPrompt,
   parseHelpReading,
   parseVerdict,
+  verdictShape,
   reasonKind,
   dateLine,
   instanceTimeZone,
@@ -1323,7 +1324,12 @@ export class TurnScheduler {
             steps.push({ role: 'verifier', agentId: verifier.id, verdict: 'skipped', notes: [checked.skipped] })
           } else {
             const verdict = parseVerdict(checked.output.text)
-            if (verdict.kind === 'unreadable') notice = 'unverified-unreadable'
+            if (verdict.kind === 'unreadable') {
+              notice = 'unverified-unreadable'
+              // Its shape alone: the operator can tell a cut answer from a prose one, never reading it.
+              const shape = verdictShape(checked.output.text)
+              this.#log(`mndt: turn ${turn.id}: the verdict of @${verifier.handle} was unreadable (${shape}): the draft published unverified`)
+            }
             steps.push({
               role: 'verifier', agentId: verifier.id, ...playedFields(checked), verdict: verdict.kind,
               ...(verdict.kind === 'issues' ? { notes: verdict.issues } : {}),

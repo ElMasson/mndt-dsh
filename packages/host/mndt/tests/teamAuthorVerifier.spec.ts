@@ -3,6 +3,7 @@ import {
   MemoryStore,
   WorkbenchService,
   parseVerdict,
+  verdictShape,
   spentThisMonth,
 } from '../src/core/index.ts'
 import type { Message, PriceGrid } from '../src/core/index.ts'
@@ -407,6 +408,28 @@ describe('reading a verdict: structure only', () => {
     expect(parseVerdict('{"ok": false}')).toEqual({ kind: 'unreadable' })
     expect(parseVerdict('oui')).toEqual({ kind: 'unreadable' })
     expect(parseVerdict('{ cassé')).toEqual({ kind: 'unreadable' })
+  })
+
+  it('finds the verdict among other braces, a sentence or a fence around it (recette of the eleventh)', () => {
+    // A sentence with braces before the object: the old reading took the first « { » to the last « } ».
+    expect(parseVerdict('Je vérifie {le brouillon}. Verdict : {"ok": true}')).toEqual({ kind: 'ok' })
+    expect(parseVerdict('Voici : {"ok": false, "issues": ["ajoute {la date}"]} Fin.'))
+      .toEqual({ kind: 'issues', issues: ['ajoute {la date}'] })
+    // Two objects: the last one that carries « ok » is the verdict.
+    expect(parseVerdict('{"draft": 1} puis {"ok": false, "issues": ["a"]}')).toEqual({ kind: 'issues', issues: ['a'] })
+    expect(parseVerdict('{"ok": true} {"note": "x"}')).toEqual({ kind: 'ok' })
+    // A boolean written as a string is the same answer.
+    expect(parseVerdict('{"ok": "true"}')).toEqual({ kind: 'ok' })
+    // Still unreadable: no « ok », a cut object, remarks missing.
+    expect(parseVerdict('{"verdict": "bien"}')).toEqual({ kind: 'unreadable' })
+    expect(parseVerdict('{"ok": false, "issues": ["ajoute')).toEqual({ kind: 'unreadable' })
+    expect(parseVerdict('{"ok": "peut-être"}')).toEqual({ kind: 'unreadable' })
+  })
+
+  it('says an unreadable verdict by its shape, never its words', () => {
+    const shape = verdictShape('secret {"ok": "peut-être"} {cassé')
+    expect(shape).toBe('33 chars, 1 object(s), 1 parsed as JSON, none with a boolean ok and remarks')
+    expect(shape).not.toContain('secret')
   })
 })
 
