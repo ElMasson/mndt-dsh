@@ -292,4 +292,22 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect((await call('POST', `/approvals/${group.id}/decide`, 'owner', { decision: 'rejected', reason: 'pas utile' })).body).toMatchObject({ approval: { state: 'rejected' } })
   })
 
+
+  it('a note-moving card is asked by the note\'s author alone: author-only otherwise, whatever the turn reads (C on #213)', async () => {
+    const base = memory.ready()
+    if (base === undefined) throw new Error('no base')
+    const lane = await service.laneOf(operator)
+    run((await service.postMessage(lane.id, operator, '@compta déplace cette note')).id, lane.id)
+    // A personal note the turn would read, but written by someone else: never carded.
+    const note = vi.spyOn(base, 'note').mockResolvedValueOnce({
+      id: 'mem_other', scope: { kind: 'person', id: operator }, kind: 'fact', text: 'x', createdBy: viewer, createdAt: '2026-12-22T00:00:00.000Z',
+    } as never)
+    try {
+      const refused = await propose({ noteId: 'mem_other', scope: 'company', minRole: 'viewer' }, 'propose_memory_scope')
+      expect([refused.status, refused.body.field]).toEqual([400, 'author-only'])
+    } finally {
+      note.mockRestore()
+      run((await service.postMessage(channel.id, operator, '@compta retiens ça')).id)
+    }
+  })
 })

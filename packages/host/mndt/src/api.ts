@@ -1575,7 +1575,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             throw error
           }
           if (memoryScopeProposal !== undefined) {
-            const invalid = (field: 'note-unreadable' | 'same-scope' | 'lane-target' | 'not-personal') =>
+            const invalid = (field: 'note-unreadable' | 'same-scope' | 'lane-target' | 'not-personal' | 'author-only') =>
               respond(400, { error: CARD_REFUSALS[field], code: 'memory-card-invalid', field })
             const here = await service.channel(thread.channelId)
             if (here === undefined) return respond(400, { error: `a ${kind} card is asked from a channel turn` })
@@ -1596,6 +1596,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             }
             if (read === undefined) return invalid('note-unreadable')
             if (read.scope.kind !== 'person') return invalid('not-personal')
+            // The one author check of a note-moving card (C on #213): its requester must be the note's
+            // author, who alone decides it; never a card about someone else's note.
+            if (read.createdBy !== (asker ?? '')) return invalid('author-only')
             if (read.scope.kind === memoryScopeProposal.scope.kind && read.scope.id === memoryScopeProposal.scope.id) return invalid('same-scope')
           }
         }
