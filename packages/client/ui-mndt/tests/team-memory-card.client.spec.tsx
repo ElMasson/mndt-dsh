@@ -275,8 +275,16 @@ describe('a note to move shows its text, read as the reader may read it (beta, t
     expect(readNotes).toHaveBeenCalledTimes(1)
   })
 
+  it('not among the notes the reader may read: neither text nor error', async () => {
+    const readNotes = vi.fn(async () => ({ notes: [{ ...note, id: 'mem_8' }] }))
+    show(readNotes)
+    await waitFor(() => { expect(readNotes).toHaveBeenCalledTimes(1) })
+    await Promise.resolve()
+    expect(screen.queryByTestId('memory-scope-text')).toBeNull()
+    expect(screen.queryByTestId('memory-scope-unread')).toBeNull()
+  })
+
   it.each([
-    ['not among the notes the reader may read', async () => ({ notes: [{ ...note, id: 'mem_8' }] })],
     ['an answer that is no list', async () => ({ notes: 'illisible' })],
     ['a refusal', async () => { throw new Error('SQLITE_BUSY /srv/memory.db') }],
   ])('%s: a fixed line, never a raw reason', async (_, readNotes) => {

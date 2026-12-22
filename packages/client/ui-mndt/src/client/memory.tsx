@@ -265,12 +265,13 @@ export function memoryScopeProposalOf(card: object): MemoryScopeProposal | undef
 
 /**
  * @param raw - `GET /memory` as served. @param noteId - the note a move is about.
- * @returns its text, or undefined when the answer does not hold it readable.
+ * @returns whether the answer is a readable list, and the note's text when it is among it.
  */
-export function noteTextIn(raw: unknown, noteId: string): string | undefined {
+export function noteTextIn(raw: unknown, noteId: string): { readonly listed: boolean; readonly text?: string } {
   const rows = recordOf(raw)?.notes
-  if (!Array.isArray(rows)) return undefined
-  return rows.map(noteOf).find(n => n?.id === noteId)?.text
+  if (!Array.isArray(rows)) return { listed: false }
+  const text = rows.map(noteOf).find(n => n?.id === noteId)?.text
+  return text === undefined ? { listed: true } : { listed: true, text }
 }
 
 /** The whole move, read-only: the note's text, where it goes, and who reads it there. */

@@ -450,7 +450,12 @@ function DecisionCard(props: WebCardProps): ReactNode {
     let live = true
     setMoved(undefined)
     readNotes().then(
-      (raw) => { if (live) setMoved({ text: noteTextIn(raw, moveNote) }) },
+      (raw) => {
+        if (!live) return
+        // Not among the notes this reader may read (an admin closing an abandoned card): nothing said.
+        const read = noteTextIn(raw, moveNote)
+        setMoved(read.text === undefined && read.listed ? undefined : { text: read.text })
+      },
       () => { if (live) setMoved({ text: undefined }) },
     )
     return () => { live = false }
