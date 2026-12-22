@@ -154,7 +154,7 @@ describe('the agent sheet, after review of #81', { timeout: 20_000 }, () => {
     await chat.updateAgent?.('agt_2', { instructions: 'Changé ailleurs.' })
     type(form, 'À quoi il sert', 'Ma version.')
     fireEvent.click(within(form).getByRole('button', { name: 'Enregistrer' }))
-    expect((await within(form).findByRole('alert')).textContent).toBe('Cet agent a été modifié entre-temps : rouvrez sa fiche pour le voir tel qu\'il est.')
+    expect((await within(form).findByRole('alert')).textContent).toBe('Cet agent a été modifié entre-temps : rouvre sa fiche pour le voir tel qu\'il est.')
     expect((await chat.agents()).find(a => a.id === 'agt_2')?.instructions).toBe('Changé ailleurs.')
   })
 
@@ -164,7 +164,7 @@ describe('the agent sheet, after review of #81', { timeout: 20_000 }, () => {
     fireEvent.click(within(view).getByRole('button', { name: 'Voir Qwen' }))
     fireEvent.click(within(await screen.findByTestId('agent-sheet')).getByRole('button', { name: 'Modifier' }))
     const form = await screen.findByTestId('agent-form')
-    expect(within(form).getByRole('alert').textContent).toBe('Retirez d\'abord dolibarr, qui n\'est plus branché.')
+    expect(within(form).getByRole('alert').textContent).toBe('Retire d\'abord dolibarr, qui n\'est plus branché.')
     expect(off(form, 'Enregistrer')).toBe(true)
     fireEvent.click(within(form).getByRole('button', { name: /Retirer dolibarr/u }))
     expect(within(form).queryByRole('alert')).toBeNull()

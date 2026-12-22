@@ -36,7 +36,7 @@ const draw = (turn: ChatTurn, you?: string): HTMLElement | null => {
 describe('what a turn did on its actor\'s computer (#180)', () => {
   it('the actor unfolds each action, without query, argument nor link, and the last capture', () => {
     const box = draw(turnOf({}), 'Sophie@Datanalysis.re')
-    expect(box?.querySelector('summary')?.textContent).toBe('A utilisé votre ordinateur · 2 pages · 1 commande · 1 geste')
+    expect(box?.querySelector('summary')?.textContent).toBe('A utilisé ton ordinateur · 2 pages · 1 commande · 1 geste')
     expect(screen.getAllByTestId('machine-action')).toHaveLength(4)
     expect(box?.textContent).toContain('Mon espace · impots.gouv.fr/espace')
     expect(box?.textContent).toContain('commande · curl')
@@ -69,7 +69,7 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
     draw(turnOf({}), actor)
     fireEvent.click(screen.getByRole('button', { name: 'Agrandir la capture', hidden: true }))
     expect(screen.getByRole('button', { name: 'Réduire la capture', hidden: true })).toBeTruthy()
-    fireEvent.error(screen.getByAltText('Dernière capture de votre ordinateur pendant ce tour'))
+    fireEvent.error(screen.getByAltText('Dernière capture de ton ordinateur pendant ce tour'))
     expect(screen.getByTestId('capture-gone').textContent).toBe('La capture n\'est plus gardée.')
   })
 

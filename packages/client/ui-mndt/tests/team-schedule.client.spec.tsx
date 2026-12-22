@@ -99,7 +99,7 @@ describe('the propose_schedule card', () => {
     expect(screen.getByTestId('schedule-where').textContent).toBe('la lane de Stéphane')
     cleanup()
     draw(card({ scheduleProposal: { ...schedule, destination: { kind: 'channel', channelId: 'chn_other' } } }))
-    expect(screen.getByTestId('schedule-where').textContent).toBe('un canal que vous ne lisez pas')
+    expect(screen.getByTestId('schedule-where').textContent).toBe('un canal que tu ne lis pas')
   })
 
   it('an unreadable proposal can only be refused, and says why', () => {
@@ -170,7 +170,7 @@ describe('the list of a channel\'s tasks', { timeout: 20_000 }, () => {
     expect((await screen.findByTestId('schedule-missed')).textContent).toBe('2 passages manqués')
     vi.spyOn(chat, 'pauseSchedule').mockRejectedValue(new ChatRefusal('x is viewer', 403, 'not-allowed'))
     fireEvent.click(screen.getByRole('button', { name: 'Mettre en pause' }))
-    expect((await screen.findByRole('alert')).textContent).toBe('Vous ne pouvez pas faire cela sur cette tâche.')
+    expect((await screen.findByRole('alert')).textContent).toBe('Tu ne peux pas faire cela sur cette tâche.')
   })
 
   it('rows the page cannot read are dropped', () => {
@@ -190,7 +190,7 @@ describe('a core that serves no tasks route', () => {
     cleanup()
     vi.spyOn(chat, 'schedules').mockRejectedValue(new ChatRefusal('ECONNRESET 10.0.0.4:8443 internal', 500))
     render(<ScheduleList face={chat} query={{ channelId: 'chn_1' }} agents={[assistant]} t={chatFrench} />)
-    expect((await screen.findByRole('alert')).textContent).toBe('Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.')
+    expect((await screen.findByRole('alert')).textContent).toBe('Les tâches ne répondent pas pour l\'instant : réessaie dans un moment.')
   })
 })
 
@@ -254,7 +254,7 @@ describe('a refusal never shows the served or thrown message', { timeout: 20_000
       vi.spyOn(chat, 'pauseSchedule').mockRejectedValue(failure)
       fireEvent.click(await screen.findByRole('button', { name: 'Mettre en pause' }))
       const alert = await screen.findByRole('alert')
-      expect(alert.textContent).toBe('Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.')
+      expect(alert.textContent).toBe('Les tâches ne répondent pas pour l\'instant : réessaie dans un moment.')
       expect(alert.textContent).not.toMatch(/sk-live|10\.0\.0\.4/u)
     }
   })

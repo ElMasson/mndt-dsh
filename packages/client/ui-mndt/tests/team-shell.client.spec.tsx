@@ -155,7 +155,7 @@ describe('the page in the team frame', () => {
     render(<CollabPage api={face(state({ approvals: [], memories: [] }))} team={{}} />)
     const nav = await screen.findByTestId('side-nav')
     fireEvent.click(within(nav).getByRole('button', { name: 'À traiter' }))
-    expect(screen.getByTestId('team-pending').textContent).toContain('Rien ne requiert votre attention pour le moment.')
+    expect(screen.getByTestId('team-pending').textContent).toContain('Rien ne requiert ton attention pour le moment.')
     fireEvent.click(within(nav).getByRole('button', { name: 'Mémoire' }))
     expect(screen.getByTestId('team-memory').textContent).toContain('Rien n\'est encore mémorisé.')
   })
@@ -349,7 +349,7 @@ describe('a channel in the team frame, as mndt-web draws it', () => {
     fireEvent.click(within(screen.getByTestId('side-nav')).getByRole('button', { name: 'Ma lane' }))
     await waitFor(() => { expect(screen.getByRole('heading', { level: 1, name: 'Ma lane' })).toBeTruthy() })
     const lane = screen.getAllByTestId('channel-mode').find(p => p.textContent?.startsWith('Conversation'))
-    expect(lane?.textContent).toBe('Conversation avec vos agents Visible par vous seul. Aucun agent ne lit encore votre lane.')
+    expect(lane?.textContent).toBe('Conversation avec tes agents Visible par toi uniquement. Aucun agent ne lit encore ta lane.')
   })
 
   it('on a narrow screen, « Contexte » opens the card over the page and closes it', async () => {
@@ -390,7 +390,7 @@ describe('À traiter and Mémoire, as mndt-web draws them', () => {
   it('says when nothing waits, in the empty box of mndt-web', async () => {
     render(<CollabPage api={face(state({ approvals: [] }))} team={{}} />)
     fireEvent.click(within(await screen.findByTestId('side-nav')).getByRole('button', { name: 'À traiter' }))
-    expect(screen.getByTestId('team-pending').querySelector('.mw-empty-state')?.textContent).toBe('Rien ne requiert votre attention pour le moment.')
+    expect(screen.getByTestId('team-pending').querySelector('.mw-empty-state')?.textContent).toBe('Rien ne requiert ton attention pour le moment.')
   })
 })
 
@@ -442,7 +442,7 @@ describe('Agents and Réglages, as mndt-web draws them', () => {
     }) as MndtFace
     render(<CollabPage api={refusal} tc={chatFrench} team={{ owner: true }} />)
     fireEvent.click(within(await screen.findByTestId('side-nav')).getByRole('button', { name: 'Tâches planifiées' }))
-    expect(await screen.findByText('Les tâches planifiées ne se lisent pas pour l\'instant : réessayez dans un moment.')).toBeTruthy()
+    expect(await screen.findByText('Les tâches planifiées ne se lisent pas pour l\'instant : réessaie dans un moment.')).toBeTruthy()
     expect(screen.queryByText('not found')).toBeNull()
   })
 })
@@ -566,7 +566,7 @@ describe('the channel panel, by pills', () => {
     const dolibarr = await within(panel).findByRole('button', { name: 'Retirer dolibarr du canal, non branché' })
     expect(dolibarr.getAttribute('aria-disabled')).toBe('false')
     fireEvent.click(pill(panel, 'Ajouter office365 au canal'))
-    expect((await within(panel).findByRole('alert')).textContent).toBe('Retirez d\'abord dolibarr, qui n\'est plus branché.')
+    expect((await within(panel).findByRole('alert')).textContent).toBe('Retire d\'abord dolibarr, qui n\'est plus branché.')
     fireEvent.click(dolibarr)
     // Out of the channel, it stays shown as mounted-but-off: greyed, and it cannot be added back.
     const back = await within(panel).findByRole('button', { name: 'Ajouter dolibarr au canal, non branché' })
@@ -583,7 +583,7 @@ describe('the channel panel, by pills', () => {
     }
     const panel = await open(refusing)
     fireEvent.click(await within(panel).findByRole('button', { name: 'Ajouter office365 au canal' }))
-    expect((await within(panel).findByRole('alert')).textContent).toBe('Votre rôle ne le permet pas : demandez à un owner ou un admin.')
+    expect((await within(panel).findByRole('alert')).textContent).toBe('Ton rôle ne le permet pas : demande à un owner ou un admin.')
     expect(pill(panel, 'Ajouter office365 au canal').getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(pill(panel, 'Ajouter @analyste au canal'))
     await waitFor(() => { expect(within(panel).getAllByRole('alert').map(a => a.textContent)).toContain('Ce connecteur n\'est pas branché : zzz.') })
@@ -608,7 +608,7 @@ describe('the channel panel, by pills', () => {
       expect(button.getAttribute('aria-disabled')).toBe('true')
       expect((button as HTMLButtonElement).disabled).toBe(false)
     }
-    expect(within(panel).getAllByText('Votre rôle ne permet pas de modifier ce canal.').length).toBe(2)
+    expect(within(panel).getAllByText('Ton rôle ne permet pas de modifier ce canal.').length).toBe(2)
   })
 
   it('says when no connector is mounted at all', async () => {
@@ -628,7 +628,7 @@ describe('Ma lane as a first screen, and a new member\'s arrival', { timeout: 20
     const chat = createMockChat({ you, agents: [agent], channels: [lane, team] }, () => Date.parse(at))
     render(<CollabPage api={face(state())} chat={chat} tc={chatFrench} team={{}} />)
     const welcome = await screen.findByTestId('lane-welcome', {}, { timeout: 5000 })
-    expect(within(welcome).getByText('Votre lane')).toBeTruthy()
+    expect(within(welcome).getByText('Ta lane')).toBeTruthy()
     fireEvent.click(within(welcome).getByRole('button', { name: 'Écrire à @assistant' }))
     const box = screen.getByRole('textbox', { name: /Écrivez|agents/u })
     await waitFor(() => { expect(box instanceof HTMLTextAreaElement && box.value).toBe('@assistant ') })
@@ -671,9 +671,9 @@ describe('Ma lane as a first screen, and a new member\'s arrival', { timeout: 20
     const chat = createMockChat({ you, agents: [agent], channels: [{ ...lane, agents: [] }] }, () => Date.parse(at))
     render(<CollabPage api={face(state())} chat={chat} tc={chatFrench} team={{}} />)
     const welcome = await screen.findByTestId('lane-welcome', {}, { timeout: 5000 })
-    expect(within(welcome).getByTestId('welcome-no-channel').textContent).toBe('Vous n\'êtes encore dans aucun canal d\'équipe : un owner ou un admin vous y ajoute.')
+    expect(within(welcome).getByTestId('welcome-no-channel').textContent).toBe('Tu n\'es encore dans aucun canal d\'équipe : un owner ou un admin t\'y ajoute.')
     // Someone who may add one gets the gesture, not a sentence sending them to themselves.
-    expect(within(welcome).getByText('Aucun agent ne lit encore votre lane. Ajoutez-en un :')).toBeTruthy()
+    expect(within(welcome).getByText('Aucun agent ne lit encore ta lane. Ajoutes-en un :')).toBeTruthy()
     fireEvent.click(within(within(welcome).getByTestId('lane-add-agents')).getByRole('button', { name: 'Ajouter @assistant au canal' }))
     await waitFor(async () => { expect((await chat.channels())[0]?.agents).toEqual(['agt_1']) })
   })
@@ -682,7 +682,7 @@ describe('Ma lane as a first screen, and a new member\'s arrival', { timeout: 20
     const chat = createMockChat({ you, agents: [agent], channels: [{ ...lane, agents: [] }] }, () => Date.parse(at))
     render(<CollabPage api={face(state({ canWrite: false }))} chat={chat} tc={chatFrench} team={{}} />)
     const welcome = await screen.findByTestId('lane-welcome', {}, { timeout: 5000 })
-    expect(within(welcome).getByText('Aucun agent ne lit encore votre lane : un owner ou un admin en ajoute un.')).toBeTruthy()
+    expect(within(welcome).getByText('Aucun agent ne lit encore ta lane : un owner ou un admin en ajoute un.')).toBeTruthy()
     expect(within(welcome).queryByTestId('lane-add-agents')).toBeNull()
   })
 
@@ -707,7 +707,7 @@ describe('Ma lane as a first screen, and a new member\'s arrival', { timeout: 20
     render(<CollabPage api={face(state())} chat={chat} tc={chatFrench} team={{ name: 'Sophie Marion' }} />)
     const arrival = await screen.findByTestId('team-arrival', {}, { timeout: 5000 })
     expect(within(arrival).getByRole('heading').textContent).toBe('Bienvenue, Sophie Marion')
-    expect(arrival.textContent).toContain('un owner ou un admin ouvre votre accès')
+    expect(arrival.textContent).toContain('un owner ou un admin ouvre ton accès')
   })
 })
 
@@ -725,7 +725,7 @@ describe('À traiter lists the agents\' open questions (GET /escalations)', { ti
     await waitFor(() => { expect(within(nav).getByLabelText('1 en attente')).toBeTruthy() })
     fireEvent.click(within(nav).getByRole('button', { name: /À traiter/u }))
     const question = await screen.findByTestId('pending-question')
-    expect(question.textContent).toContain('Question pour vous : Quel montant retenir ?')
+    expect(question.textContent).toContain('Question pour toi : Quel montant retenir ?')
     fireEvent.click(within(question).getByRole('button', { name: 'Répondre dans # compta' }))
     expect(await screen.findByRole('heading', { name: '# compta' })).toBeTruthy()
   })
@@ -746,9 +746,9 @@ describe('an open question answered where it is read (À traiter)', { timeout: 2
     expect(within(item).getByTestId('pending-question-where').textContent).toMatch(/^# compta · /u)
     // The button stays active: an empty answer is said.
     fireEvent.click(within(item).getByRole('button', { name: 'Répondre et clore ce fil' }))
-    expect(within(item).getByRole('alert').textContent).toBe('Écrivez votre réponse avant de l\'envoyer.')
+    expect(within(item).getByRole('alert').textContent).toBe('Écris ta réponse avant de l\'envoyer.')
     expect(post).not.toHaveBeenCalled()
-    fireEvent.change(within(item).getByRole('textbox', { name: 'Votre réponse' }), { target: { value: 'HT.' } })
+    fireEvent.change(within(item).getByRole('textbox', { name: 'Ta réponse' }), { target: { value: 'HT.' } })
     fireEvent.click(within(item).getByRole('button', { name: 'Répondre et clore ce fil' }))
     await waitFor(() => { expect(post).toHaveBeenCalledWith('chn_1', 'HT.', 'msg_2') })
   })
@@ -802,7 +802,7 @@ describe('a new team channel no agent reads', { timeout: 20_000 }, () => {
     const chat = createMockChat({ you, agents: [assistant], channels: [fresh] }, () => Date.parse(at))
     render(<CollabPage api={face(state())} chat={chat} tc={chatFrench} team={{}} />)
     const welcome = await screen.findByTestId('channel-welcome', {}, { timeout: 5000 })
-    expect(within(welcome).getByText('Aucun agent ne lit encore ce canal. Ajoutez-en un :')).toBeTruthy()
+    expect(within(welcome).getByText('Aucun agent ne lit encore ce canal. Ajoutes-en un :')).toBeTruthy()
     fireEvent.click(within(within(welcome).getByTestId('channel-add-agents')).getByRole('button', { name: 'Ajouter @assistant au canal' }))
     await waitFor(async () => { expect((await chat.channels()).find(c => c.id === 'chn_1')?.agents).toEqual(['agt_1']) })
     await waitFor(() => { expect(screen.queryByTestId('channel-welcome')).toBeNull() })
@@ -967,7 +967,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     const [first] = await screen.findAllByTestId('scheduled-row')
     fireEvent.click(within(first as HTMLElement).getByRole('button', { name: 'Lancer maintenant' }))
     const alert = await within(first as HTMLElement).findByRole('alert')
-    expect(alert.textContent).toBe('Elle n\'a pas pu être lancée : réessayez dans un moment.')
+    expect(alert.textContent).toBe('Elle n\'a pas pu être lancée : réessaie dans un moment.')
   })
 
   it('a 200 that says it failed reads a fixed sentence, never the rest of the text', async () => {
@@ -999,7 +999,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     fireEvent.click(button)
     expect(calls).toBe(1)
     release()
-    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('Elle n\'a pas pu être lancée : réessayez dans un moment.')
+    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('Elle n\'a pas pu être lancée : réessaie dans un moment.')
     await waitFor(() => { expect(within(first as HTMLElement).getByRole('button', { name: 'Lancer maintenant' }).hasAttribute('disabled')).toBe(false) })
   })
 
@@ -1008,7 +1008,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     fireEvent.click(within(await open(true, api)).getByRole('button', { name: 'Tâches planifiées' }))
     const rows = await screen.findAllByTestId('scheduled-row')
     fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Activer' }))
-    expect((await within(rows[1] as HTMLElement).findByRole('alert')).textContent).toBe('Elle n\'a pas pu être modifiée : réessayez dans un moment.')
+    expect((await within(rows[1] as HTMLElement).findByRole('alert')).textContent).toBe('Elle n\'a pas pu être modifiée : réessaie dans un moment.')
   })
 
   it('the last run reads lastRunAt first, else lastFiredDate, else nothing', async () => {
@@ -1065,13 +1065,13 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     const field = within(first as HTMLElement).getByLabelText('Nouvelle heure pour Briefing du matin')
     fireEvent.change(field, { target: { value: '06:45' } })
     fireEvent.keyDown(field, { key: 'Enter' })
-    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('L\'heure n\'a pas pu être changée : réessayez dans un moment.')
+    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('L\'heure n\'a pas pu être changée : réessaie dans un moment.')
     // An hour the field cannot hold (emptied) is said, and never sent: the core would make it 07:30.
     fireEvent.click(within(first as HTMLElement).getByTestId('scheduled-hour'))
     const again = within(first as HTMLElement).getByLabelText('Nouvelle heure pour Briefing du matin')
     fireEvent.change(again, { target: { value: '' } })
     fireEvent.keyDown(again, { key: 'Enter' })
-    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('Cette heure est illisible : écrivez-la comme 07:30.')
+    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('Cette heure est illisible : écris-la comme 07:30.')
     expect(saved).toEqual([])
   })
 
@@ -1153,7 +1153,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     const field = within(first as HTMLElement).getByLabelText('Nouvelle heure pour Briefing du matin')
     fireEvent.change(field, { target: { value: '06:45' } })
     fireEvent.keyDown(field, { key: 'Enter' })
-    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('Cette heure est illisible : écrivez-la comme 07:30.')
+    expect((await within(first as HTMLElement).findByRole('alert')).textContent).toBe('Cette heure est illisible : écris-la comme 07:30.')
   })
 })
 

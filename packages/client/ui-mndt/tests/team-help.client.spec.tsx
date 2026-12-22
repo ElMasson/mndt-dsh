@@ -84,10 +84,10 @@ describe('the help under a turn', () => {
     const help = read({ state: 'done', request, advices, reading: { verdict: 'escalate', retained: '', why: 'avis divergents' },
       escalation: { question: 'Quel montant retenir ?', summary: 'A dit 1 640 €, B dit 1 460 €.', messageId: 'msg_9' } })
     render(<HelpThread help={help} agents={agents} onAnswer={onAnswer} canAnswer t={chatFrench} />)
-    expect(screen.getByTestId('help-state').textContent).toBe('une question pour vous')
+    expect(screen.getByTestId('help-state').textContent).toBe('une question pour toi')
     const question = screen.getByTestId('help-question')
-    expect(question.textContent).toContain('Question pour vous : Quel montant retenir ?')
-    fireEvent.change(within(question).getByRole('textbox', { name: 'Votre réponse' }), { target: { value: '1 640 €' } })
+    expect(question.textContent).toContain('Question pour toi : Quel montant retenir ?')
+    fireEvent.change(within(question).getByRole('textbox', { name: 'Ta réponse' }), { target: { value: '1 640 €' } })
     fireEvent.click(within(question).getByRole('button', { name: 'Répondre et clore ce fil' }))
     await waitFor(() => { expect(onAnswer).toHaveBeenCalledWith('1 640 €', 'msg_9') })
   })
@@ -131,7 +131,7 @@ describe('who answers, and when (#113)', () => {
   it('while the help runs, a member closes it by answering the turn\'s own message', async () => {
     const onAnswer = vi.fn(async () => undefined)
     render(<HelpThread help={read({ state: 'advising', request, advices })} agents={agents} onAnswer={onAnswer} originMessageId="msg_1" canAnswer t={chatFrench} />)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Votre réponse' }), { target: { value: 'Prenez 1 640 €.' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Ta réponse' }), { target: { value: 'Prenez 1 640 €.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Répondre et clore ce fil' }))
     await waitFor(() => { expect(onAnswer).toHaveBeenCalledWith('Prenez 1 640 €.', 'msg_1') })
   })
@@ -174,10 +174,10 @@ describe('a help ended without a reading (#116)', () => {
 })
 
 describe('a question waiting is never hidden by « close sans lecture »', () => {
-  it('done without a reading but with an unanswered escalation: « une question pour vous » and its field', () => {
+  it('done without a reading but with an unanswered escalation: « une question pour toi » and its field', () => {
     const help = read({ state: 'done', request, advices: [], skipped: [{ reason: 'redémarrage' }], escalation: { question: 'Que faire ?', messageId: 'msg_9' } })
     render(<HelpThread help={help} agents={agents} onAnswer={vi.fn()} originMessageId="msg_1" canAnswer t={chatFrench} />)
-    expect(screen.getByTestId('help-state').textContent).toBe('une question pour vous')
+    expect(screen.getByTestId('help-state').textContent).toBe('une question pour toi')
     expect(screen.getByRole('button', { name: 'Répondre et clore ce fil' })).toBeTruthy()
   })
 })
@@ -192,10 +192,10 @@ describe('a help\'s authors only once read and no question waits (#119)', () => 
 })
 
 describe('a question shown once, under the message that publishes it', () => {
-  it('the turn says « une question pour vous » without its box when the question is shown below', () => {
+  it('the turn says « une question pour toi » without its box when the question is shown below', () => {
     const help = read({ state: 'done', request, advices, reading: { verdict: 'escalate' }, escalation: { question: 'HT ?', messageId: 'msg_9' } })
     render(<HelpThread help={help} agents={agents} onAnswer={vi.fn()} canAnswer questionBelow t={chatFrench} />)
-    expect(screen.getByTestId('help-state').textContent).toBe('une question pour vous')
+    expect(screen.getByTestId('help-state').textContent).toBe('une question pour toi')
     expect(screen.queryByTestId('help-question')).toBeNull()
   })
 
@@ -219,9 +219,9 @@ describe('a question shown once, under the message that publishes it', () => {
       />,
     )
     const box = screen.getByTestId('pending-question')
-    expect(box.textContent).toContain('Question pour vous : HT ?')
+    expect(box.textContent).toContain('Question pour toi : HT ?')
     expect(screen.queryByTestId('pending-question-where')).toBeNull()
-    fireEvent.change(within(box).getByRole('textbox', { name: 'Votre réponse' }), { target: { value: 'Oui.' } })
+    fireEvent.change(within(box).getByRole('textbox', { name: 'Ta réponse' }), { target: { value: 'Oui.' } })
     fireEvent.click(within(box).getByRole('button', { name: 'Répondre et clore ce fil' }))
     await waitFor(() => { expect(onAnswer).toHaveBeenCalledWith('Oui.', 'msg_9') })
   })

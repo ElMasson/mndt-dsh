@@ -52,14 +52,14 @@ describe('« Mon ordinateur »', () => {
   it('every computer taken: one fixed sentence, never the served text', async () => {
     draw(face('stopped', { startMachine: async () => { throw new ChatRefusal('les 4 ordinateurs sont occupés sk-live', 409, 'machines-busy') } }))
     fireEvent.click(await screen.findByRole('button', { name: 'Démarrer' }))
-    expect((await screen.findByTestId('machine-error')).textContent).toBe('Les 4 ordinateurs de l\'espace sont occupés : réessayez dans un moment.')
+    expect((await screen.findByTestId('machine-error')).textContent).toBe('Les 4 ordinateurs de l\'espace sont occupés : réessaie dans un moment.')
   })
 
   it('another failure reads the generic sentence', async () => {
     draw(face('stopped', { startMachine: async () => { throw new TypeError('Failed to fetch https://10.0.0.4') } }))
     fireEvent.click(await screen.findByRole('button', { name: 'Démarrer' }))
     const said = await screen.findByTestId('machine-error')
-    expect(said.textContent).toBe('Votre ordinateur ne répond pas pour l\'instant : réessayez dans un moment.')
+    expect(said.textContent).toBe('Ton ordinateur ne répond pas pour l\'instant : réessaie dans un moment.')
   })
 
   it('two clicks make one call', async () => {

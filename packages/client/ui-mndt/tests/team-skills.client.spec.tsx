@@ -67,7 +67,7 @@ describe('the space\'s skills in the Agents view', { timeout: 20_000 }, () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Enregistrer' }))
     // Said in the editor, with who and the new text; « Enregistrer » off: a second click writes nothing.
     const stale = await within(section).findByTestId('skill-stale')
-    expect(stale.textContent).toContain('Modifiée entre-temps par stephane@datanalysis.re : relisez avant d\'enregistrer.')
+    expect(stale.textContent).toContain('Modifiée entre-temps par stephane@datanalysis.re : relis avant d\'enregistrer.')
     expect(stale.textContent).toContain('autre')
     const save = within(section).getByRole('button', { name: 'Enregistrer' })
     expect(save instanceof HTMLButtonElement && save.disabled).toBe(true)
@@ -153,8 +153,8 @@ describe('a pasted SKILL.md: what it lacks, said precisely before sending', () =
     const say = (md: string): string | undefined => skillProblem(md, chatFrench)
     expect(say('name: Litiges\n---\nÉcouter.')).toBe('La première ligne doit être « --- », puis « name: … », puis « --- ».')
     expect(say('---\nname: Litiges\nÉcouter.')).toBe('L\'en-tête doit se terminer par une ligne « --- » seule.')
-    expect(say('---\ndescription: x\n---\nÉcouter.')).toBe('Il manque le nom : ajoutez « name: … » dans l\'en-tête.')
-    expect(say('---\nname: Litiges\n---\n')).toBe('Il manque le texte après l\'en-tête : écrivez ce que l\'agent doit savoir.')
+    expect(say('---\ndescription: x\n---\nÉcouter.')).toBe('Il manque le nom : ajoute « name: … » dans l\'en-tête.')
+    expect(say('---\nname: Litiges\n---\n')).toBe('Il manque le texte après l\'en-tête : écris ce que l\'agent doit savoir.')
     expect(say('---\nname: Litiges\n---\nÉcouter.')).toBeUndefined()
   })
 
@@ -214,7 +214,7 @@ describe('attaching from a card never erases a change made meanwhile (#144)', { 
     const devis = within(section).getAllByTestId('skill')[1]
     if (devis === undefined) throw new Error('no skill')
     fireEvent.click(within(within(devis).getByTestId('skill-attach')).getByRole('button', { name: 'Attacher à @analyste' }))
-    expect((await within(section).findByRole('alert')).textContent).toBe('Les compétences de cet agent ont été modifiées entre-temps : relisez.')
+    expect((await within(section).findByRole('alert')).textContent).toBe('Les compétences de cet agent ont été modifiées entre-temps : relis-les.')
     expect(update).not.toHaveBeenCalled()
     expect((await chat.agents())[0]?.skills).toEqual(['relances', 'rapports'])
     // The refusal reloaded the agents: « rapports », attached elsewhere, now shows pressed here.

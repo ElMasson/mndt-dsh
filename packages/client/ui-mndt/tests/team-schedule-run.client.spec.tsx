@@ -66,10 +66,10 @@ describe('run a task now', () => {
       ['schedule-running', 409, 'Cette tâche est déjà en cours.'],
       ['ceiling-reached', 409, 'Le plafond de son agent ne le permet pas, ou son modèle n\'a pas de tarif.'],
       ['agent-retired', 409, 'Son agent n\'est plus là.'], ['agent-left', 409, 'Son agent n\'est plus là.'],
-      ['requester-left', 409, 'Son demandeur n\'y a plus accès.'], ['not-allowed', 403, 'Vous ne pouvez pas faire cela sur cette tâche.'],
-      ['constructor', 409, 'Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.'],
+      ['requester-left', 409, 'Son demandeur n\'y a plus accès.'], ['not-allowed', 403, 'Tu ne peux pas faire cela sur cette tâche.'],
+      ['constructor', 409, 'Les tâches ne répondent pas pour l\'instant : réessaie dans un moment.'],
       [undefined, 404, 'Cette tâche n\'existe plus.'],
-      ['agent-busy', 409, 'Son agent est occupé par une autre tâche : réessayez dans un instant.'],
+      ['agent-busy', 409, 'Son agent est occupé par une autre tâche : réessaie dans un instant.'],
       ['route-unreachable', 409, 'la route du modèle ne répond pas'],
     ] as const) {
       await draw({ schedules: async () => [task()], runSchedule: async () => { throw new ChatRefusal('sk-live 10.0.0.4', status, code) } })
@@ -146,13 +146,13 @@ describe('Tâches planifiées, every task the reader may read', () => {
       <ScheduledScreen
         api={{ automations } as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations={false}
         missions={[{ id: 'm' } as never]}
-        tasks={{ face: { schedules }, agents: [], where: d => (d.kind === 'lane' ? 'ma lane' : 'un canal que vous ne lisez pas') }}
+        tasks={{ face: { schedules }, agents: [], where: d => (d.kind === 'lane' ? 'ma lane' : 'un canal que tu ne lis pas') }}
       />
     ))
     const lines = await screen.findAllByTestId('schedule-row')
     expect(schedules).toHaveBeenCalledWith({})
     expect(lines.map(l => l.textContent)).toEqual([
-      expect.stringContaining('Résultat dans ma lane'), expect.stringContaining('Résultat dans un canal que vous ne lisez pas'),
+      expect.stringContaining('Résultat dans ma lane'), expect.stringContaining('Résultat dans un canal que tu ne lis pas'),
     ])
     expect(automations).not.toHaveBeenCalled()
     expect(screen.queryByRole('alert')).toBeNull()
@@ -200,7 +200,7 @@ describe('C on #187', () => {
     await draw({ schedules: async () => [task()], runSchedule: async () => { throw new ChatRefusal('sk-live 10.0.0.4 boom', 409, 'quota-exploded') } })
     click()
     const said = (await screen.findByRole('alert')).textContent ?? ''
-    expect(said).toBe('Les tâches ne répondent pas pour l\'instant : réessayez dans un moment.')
+    expect(said).toBe('Les tâches ne répondent pas pour l\'instant : réessaie dans un moment.')
     expect(document.body.textContent).not.toMatch(/sk-live|10\.0\.0\.4|quota/u)
   })
 })
