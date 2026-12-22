@@ -99,6 +99,14 @@ async function start(allowDecide: boolean, memory = false): Promise<Harness> {
   }
 }
 
+/** @param harness - the tool server. @param ids - the answers awaited. @returns once each has come (5 s at most). */
+async function answered(harness: Harness, ids: readonly number[]): Promise<void> {
+  for (let tries = 0; tries < 100; tries += 1) {
+    if (ids.every(id => harness.messages().some(message => message.id === id))) return
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+}
+
 test('does not offer the decision tool to a mission', async () => {
   const harness = await start(false)
   const names = harness.messages().find(message => message.id === 2)?.result?.tools?.map(tool => tool.name) ?? []
@@ -193,7 +201,7 @@ test('no propose_* nor request_approval answer gives the model a card\'s id (C o
   calls.forEach(([name, args], index) => {
     harness.send({ jsonrpc: '2.0', id: 100 + index, method: 'tools/call', params: { name, arguments: args } })
   })
-  await new Promise(resolve => setTimeout(resolve, 1500))
+  await answered(harness, calls.map((_call, index) => 100 + index))
   const answers = calls.map((_call, index) => harness.messages().find(message => message.id === 100 + index)?.result?.content?.[0]?.text ?? '')
   expect(answers.filter(text => text.startsWith('pending approval'))).toHaveLength(calls.length)
   for (const text of answers) expect(text).not.toContain('apr_')
@@ -209,7 +217,7 @@ test('the tools that need a card\'s id get it, with the rule never to write one 
   calls.forEach(([name, args], index) => {
     harness.send({ jsonrpc: '2.0', id: 200 + index, method: 'tools/call', params: { name, arguments: args } })
   })
-  await new Promise(resolve => setTimeout(resolve, 1500))
+  await answered(harness, calls.map((_call, index) => 200 + index))
   const answers = calls.map((_call, index) => harness.messages().find(message => message.id === 200 + index)?.result?.content?.[0]?.text ?? '')
   for (const text of answers) {
     expect(text).toContain('apr_test')
