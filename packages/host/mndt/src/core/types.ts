@@ -607,6 +607,11 @@ export interface Turn {
   readonly memoryRead?: { readonly count: number; readonly byScope: Readonly<Partial<Record<'person' | 'group' | 'company' | 'agent', number>>> }
   /** The memory could not be read for this turn: said, never read as « nothing remembered ». */
   readonly memoryUnavailable?: true
+  /**
+   * How many steps its trace holds (traces.ts): the trace itself is a file of its own,
+   * served by its route to each reader with their rights of the moment, never here.
+   */
+  readonly traceSteps?: number
   readonly startedAt?: string
   readonly finishedAt?: string
 }

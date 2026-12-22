@@ -6,7 +6,7 @@
  * service, so the page and the HTTP face never disagree about the state, and it
  * starts the HTTP face only when the deployment gives it a port.
  */
-import { ConnectionVault, missingConnections, unsafeVaultEnv, vaultApiOf, VaultKeySource } from './connections/index.ts'
+import { ConnectionVault, keysOf, missingConnections, unsafeVaultEnv, vaultApiOf, VaultKeySource } from './connections/index.ts'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -35,6 +35,7 @@ import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
 import { migrateBriefing, readingTools } from './briefing-task.ts'
 import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
+import { purgeTraces, tracesFolder } from './traces.ts'
 import { readModelRoles } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 import { existsSync, readFileSync } from 'node:fs'
@@ -355,6 +356,8 @@ export class WorkbenchGateway extends TypertRemoteService {
       ...(enforced
         ? { connections: { missing: (actor: string, servers: readonly string[]) => missingConnections(vault, actor, servers) } }
         : {}),
+      // A turn's trace is masked with its actor's keys before it is written (traces.ts).
+      traceKeys: (actor: string) => keysOf(vault, actor),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
@@ -411,6 +414,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),
         capturesDir: capturesFolder(dirname(this.statePath)),
+        tracesDir: tracesFolder(dirname(this.statePath)),
         schedulePath: this.schedulePath,
         automationsPath: this.automationsPath,
         schedulerAt: () => this.#schedulerAt,
@@ -486,6 +490,12 @@ export class WorkbenchGateway extends TypertRemoteService {
           if (dropped > 0) warnOperator(ctx, `mndt: what ${dropped} run(s) did on computers forgotten, past ${keptDays} days`)
         }).catch((error: unknown) => {
           warnOperatorDaily(ctx, 'activity-purge', `mndt: the old activity on computers could not be forgotten (${day}): ${errorShape(error)}`, day)
+        })
+        // The turns' traces past their 30 days: counted before and after, in their folder only.
+        purgeTraces(tracesFolder(dirname(this.statePath)), now).then((counted) => {
+          if (counted.dropped > 0) warnOperator(ctx, `mndt: traces purge: ${counted.before} before, ${counted.after} after, ${counted.dropped} dropped`)
+        }).catch((error: unknown) => {
+          warnOperatorDaily(ctx, 'traces-purge', `mndt: the old traces could not be dropped (${day}): ${errorShape(error)}`, day)
         })
         ownFolder(captures).then(() => purgeCaptures(captures, now, keptDays)).then((dropped) => {
           if (dropped > 0) warnOperator(ctx, `mndt: ${dropped} capture(s) of computers dropped, past their ${keptDays} days`)

@@ -59,7 +59,7 @@ touch "$root/.mndt-rehearsal"
 # session index in memory: a kept stack also restarts its workbench.
 unplant_live() {
   [ "${planted_live:-0}" = 1 ] || return 0
-  docker exec -u 0 $project-workbench sh -c 'rm -rf /state/channels/chn_other /state/channels/chn_probe "/state/home/sessions/--state-channels-chn_other-files--" \
+  docker exec -u 0 $project-workbench sh -c 'rm -rf /state/channels/chn_other /state/channels/chn_probe "/state/home/sessions/--state-channels-chn_other-files--" /state/traces/chn_probe \
     /tmp/probe-tools /tmp/dsh-subprocess-other /dev/shm/canary /etc/mndt-probe-searched.conf' >/dev/null 2>&1
   planted_live=0
   unplanted_live=1
@@ -557,7 +557,9 @@ printf '{ "CANARY_SECRET_tokens": { "user": "nobody@datanalysis.re" } }\n' > "$d
 printf 'CANARY_SECRET_connector_env=1\n' > "$data/connectors/probe-canary.env"
 printf 'CANARY_SECRET_tools_data\n' > "$data/tools/canary-facts.md"
 docker exec -u 0 $project-workbench sh -c 'mkdir -p /state/channels/chn_other/files /state/home/sessions/--state-channels-chn_other-files-- /state/channels/chn_probe/files /tmp/probe-tools /tmp/dsh-subprocess-other \
+    /state/traces/chn_probe \
   && echo CANARY_SECRET_other_channel > /state/channels/chn_other/files/note.txt \
+  && echo CANARY_SECRET_trace_own > /state/traces/chn_probe/trn_canary.json \
   && echo CANARY_SECRET_transcript > /state/home/sessions/--state-channels-chn_other-files--/turn.jsonl \
   && echo CANARY_SECRET_spill > /tmp/dsh-subprocess-other/stdout \
   && echo CANARY_SECRET_dev_shm > /dev/shm/canary && echo "# CANARY_SEARCHED_etc" > /etc/mndt-probe-searched.conf'

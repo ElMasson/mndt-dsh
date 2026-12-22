@@ -133,6 +133,7 @@ describe('the host never asks a reasoning effort', () => {
     'deploy/rehearsal/fake-llm.mjs': 'logs the effort each call sent (rehearse.sh scaleway-reasoning-none)',
     'deploy/rehearsal/rehearse.sh': 'checks those logs (scaleway-reasoning-none)',
     'deploy/rehearsal/expected-checks-rehearse.txt': 'names that check',
+    'src/traces.ts': 'reads the « reasoning » blocks a session already produced, for the turn\'s trace; it calls no model and asks no effort',
   }
   const COMMENT = /^\s*(\/\/|\/\*|\*|#)/
   const SPOKEN = /effort|thinking|reasoning/i

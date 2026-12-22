@@ -3020,6 +3020,21 @@ export class WorkbenchService {
    * @param limit - at most this many, the latest ones.
    * @returns the messages.
    */
+  /**
+   * The history past a page: the messages of a channel strictly before one, in order.
+   * @param channelId - the channel. @param before - a message of it. @param limit - at most this many.
+   * @returns them and whether older ones remain, or undefined when the message is not in the channel.
+   */
+  async messagesBefore(
+    channelId: string, before: string, limit: number,
+  ): Promise<{ readonly messages: readonly Message[]; readonly more: boolean } | undefined> {
+    const all = ((await this.#ready()).messages ?? []).filter(message => message.channelId === channelId)
+    const at = all.findIndex(message => message.id === before)
+    if (at < 0) return undefined
+    const from = Math.max(0, at - limit)
+    return { messages: all.slice(from, at), more: from > 0 }
+  }
+
   async messages(channelId: string, after?: string, limit = 200): Promise<readonly Message[]> {
     const all = ((await this.#ready()).messages ?? []).filter(message => message.channelId === channelId)
     const from = after === undefined ? 0 : all.findIndex(message => message.id === after) + 1

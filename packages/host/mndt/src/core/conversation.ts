@@ -395,6 +395,23 @@ function memoryScopeLine(channel: Channel): string {
 }
 
 /**
+ * @param channel - the turn's channel. @param history - its messages. @param asked - the message.
+ * @returns the messages of the history a turn's prompt carries, in order: the trace
+ * labels its steps with them (traces.ts), so one selection serves both.
+ */
+export function promptHistory(channel: Channel, history: readonly Message[], asked: Message): Message[] {
+  return history
+    .filter(
+      m =>
+        m.channelId === channel.id &&
+        m.id !== asked.id &&
+        m.deletedAt === undefined &&
+        m.createdAt <= asked.createdAt,
+    )
+    .slice(-HISTORY)
+}
+
+/**
  * The prompt of one turn: the agent's framing, this channel's last messages,
  * and the message that mentions it. Nothing from any other channel.
  * @param agent - the agent.
@@ -415,15 +432,7 @@ export function turnPrompt(
   unreachable: readonly string[] = [],
   memory?: TurnMemory,
 ): string {
-  const earlier = history
-    .filter(
-      m =>
-        m.channelId === channel.id &&
-        m.id !== asked.id &&
-        m.deletedAt === undefined &&
-        m.createdAt <= asked.createdAt,
-    )
-    .slice(-HISTORY)
+  const earlier = promptHistory(channel, history, asked)
     // A question put to the team is the escalation's, not in the text: given
     // back here, the agents of the next turns still read it.
     .map(m => `[${speaker(m, agents)}] ${m.text}${escalationQuestion(m, history)}`)

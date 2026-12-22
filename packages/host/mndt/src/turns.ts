@@ -68,6 +68,10 @@ import {
   routeKey,
 } from './core/index.ts'
 import type { MessageNotice, TurnFailureKind, TurnMemory } from './core/index.ts'
+import { MEMORY_NOTES, promptHistory } from './core/index.ts'
+import { ALWAYS_SERVERS } from './tool-policy.ts'
+import { liveTraceEnd, liveTraceStart, partOf, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
+import type { TraceListener, TraceOrigin, TracePart } from './traces.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
 
 /**
@@ -103,6 +107,8 @@ type StepCall = ((
 ) => Promise<Answered>) & {
   /** @returns the agent as the step with this suffix plays it: its role's model. */
   readonly played: (who: Agent, suffix: string) => Player
+  /** The turn's trace, when it is kept: a worker's notes are added to it. */
+  readonly trace?: TurnTrace
 }
 
 /** An agent as a step plays it, on the model its role takes (model-roles.ts). */
@@ -158,6 +164,8 @@ export class RouteUnreachable extends Error {
 /** Everything one turn gives the engine. */
 export interface TurnInput {
   readonly turnId: string
+  /** What the runner hands on of this call's sessions, for the turn's trace (traces.ts). */
+  readonly trace?: TraceListener
   readonly agent: Agent
   readonly channel: Channel
   /** The mentioning person, for the connectors that act on their behalf (O365). */
@@ -247,6 +255,14 @@ export interface TurnSchedulerOptions {
    * Absent: every server runs on the space's own account, as before.
    */
   readonly connections?: { readonly missing: (actor: string, servers: readonly string[]) => Promise<readonly string[]> }
+  /**
+   * The actor's own keys, for the masking of a turn's trace before it is written
+   * (traces.ts). Absent: the space keeps no keys, the key shapes alone are masked.
+   * Throwing: the trace keeps no content (each step masked for every reader).
+   */
+  readonly traceKeys?: (actor: string) => Promise<readonly string[]>
+  /** Whether the turns' traces are kept (default: yes, under <dataDir>/traces). */
+  readonly traces?: boolean
 }
 
 /** @param dataDir - the data root. @param channelId - the channel. @returns its folder. */
@@ -457,6 +473,7 @@ export class TurnScheduler {
       const name = worker === undefined ? workerId : `@${worker.handle}`
       // Each worker reads the memory as itself (its own agent's notes, the channel's, the company's).
       const workerMemory = worker === undefined ? undefined : await this.#memoryFor(worker, channel, message)
+      traceNotes(call.trace, workerMemory, 'worker')
       const prompt = worker === undefined ? '' : `${turnPrompt(worker, channel, history, message, agents, await service.promptMarkOf(channel.id),
         await this.#skillsFor(worker), await this.unreachablePeers(), workerMemory)}\n\n${WORKER_FRAME}`
       const why = worker === undefined
@@ -1033,6 +1050,28 @@ export class TurnScheduler {
     const fellSoFar = (): Partial<Pick<Turn, 'fallbackFrom'>> => (fell.size === 0 ? {} : { fallbackFrom: [...fell] })
     // What its agent read of the memory, once read (counts, never texts).
     let remembered: TurnMemory | undefined
+    // Its trace while it runs (traces.ts): written once, at its end.
+    let trace: TurnTrace | undefined
+    /**
+     * Keep its trace, once, whatever its end. A write that fails is said without
+     * content and never fails the turn.
+     * @param finishedAt - its end. @returns how many steps the state learns.
+     */
+    const keepTrace = async (finishedAt: string): Promise<Partial<Pick<Turn, 'traceSteps'>>> => {
+      const held = trace
+      trace = undefined
+      if (held === undefined) return {}
+      liveTraceEnd(turn.id)
+      const kept = held.finish(finishedAt)
+      if (kept.steps.length === 0) return {}
+      try {
+        await writeTrace(tracesFolder(dataDir), kept)
+      } catch (error) {
+        this.#log(`mndt: trace of turn ${turn.id} not kept (${error instanceof Error ? error.name : 'error'})`)
+        return {}
+      }
+      return { traceSteps: kept.steps.length }
+    }
     /** @returns the tools refused during the turn (taken once: the turn settles once). */
     const refusedSoFar = (): Partial<Pick<Turn, 'toolRefusals'>> => {
       const refused = takeToolRefusals(turn.id)
@@ -1050,13 +1089,22 @@ export class TurnScheduler {
     /** @param reason - the host's sentence. @param kind - its kind: a stop, or a turn gone stale. */
     const cancel = async (reason: string, kind: TurnFailureKind = 'cancelled'): Promise<void> => {
       // Its message deleted, or its agent gone: nothing of it is kept.
-      if (kind === 'stale') takeMachineActivity(turn.id)
-      else await keepMachine()
+      const finishedAt = new Date().toISOString()
+      let traced: Partial<Pick<Turn, 'traceSteps'>> = {}
+      if (kind === 'stale') {
+        takeMachineActivity(turn.id)
+        trace = undefined
+        liveTraceEnd(turn.id)
+      } else {
+        await keepMachine()
+        traced = await keepTrace(finishedAt)
+      }
       await service.updateTurn(messageId, turn.id, {
         status: 'cancelled',
         reason,
         reasonKind: kind,
-        finishedAt: new Date().toISOString(),
+        finishedAt,
+        ...traced,
         ...spentSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
@@ -1126,6 +1174,18 @@ export class TurnScheduler {
       ...(actor === '' ? {} : { actor }),
       ...(missing.length === 0 ? {} : { missingConnection: [...missing] }),
     })
+    if (this.#options.traces !== false) {
+      // The actor's keys for the masking: unread, the trace keeps no content (fails closed).
+      let known: readonly string[] | undefined = []
+      if (this.#options.traceKeys !== undefined && actor !== '') {
+        known = await this.#options.traceKeys(actor).catch((error: unknown) => {
+          this.#log(`mndt: trace of turn ${turn.id} kept without content: its actor's keys were not read (${error instanceof Error ? error.name : 'error'})`)
+          return undefined
+        })
+      }
+      trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known)
+      liveTraceStart(turn.id, trace)
+    }
     // Its estimate is reserved for as long as it runs (spend-reservations.ts).
     const ownReserve = Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent))
     const release = reserveSpend(agent.id, ownReserve)
@@ -1138,6 +1198,13 @@ export class TurnScheduler {
       const channelMark = await service.promptMarkOf(channel.id)
       const cut = await this.unreachablePeers()
       remembered = await this.#memoryFor(agent, channel, message)
+      // What the prompt carries: its channel, the messages of its history, the message, the notes.
+      trace?.read([
+        { kind: 'channel', channelId: channel.id },
+        ...promptHistory(channel, history, message).map((kept): TraceOrigin => ({ kind: 'message', channelId: channel.id, messageId: kept.id })),
+        { kind: 'message', channelId: channel.id, messageId: message.id },
+      ])
+      traceNotes(trace, remembered, 'answer')
       const prompt = turnPrompt(agent, channel, history, message, agents, channelMark, await this.#skillsFor(agent), cut, remembered)
       // The space's models by role, read now: a policy that does not read refuses the turn, said.
       const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
@@ -1216,6 +1283,13 @@ export class TurnScheduler {
           prompt: `${text}${missingSentence}\n\n${dateLine((this.#options.now ?? (() => new Date()))(), this.#options.timeZone ?? instanceTimeZone(undefined).timeZone)}`,
           cwd: channelFolder(dataDir, channel.id),
           servers: tools === 'none' ? [] : turnServers(who, channel).filter(server => !lacking.has(server)),
+          ...(trace === undefined
+            ? {}
+            : {
+              trace: trace.listener(partOf(suffix), tools === 'none'
+                ? []
+                : [...turnServers(who, channel).filter(server => !lacking.has(server)), ...(tools === 'all' ? ALWAYS_SERVERS : [])]),
+            }),
           ...(tools === 'all' ? {} : { tools }),
           ...(budgetEur === undefined || price === undefined ? {} : { budget: { eur: budgetEur, price } }),
           signal: controller.signal,
@@ -1232,7 +1306,7 @@ export class TurnScheduler {
           model: `${player.provider}/${player.model}`,
           ...(fallbackFrom === undefined ? {} : { fallbackFrom }),
         }
-      }, { played })
+      }, { played, ...(trace === undefined ? {} : { trace }) })
       // « En parallèle puis synthèse »: a turn of the channel's synthesizer has each
       // worker answer on its own (its own connectors, its own ceiling), then the
       // synthesizer assembles their parts with NO tool. Bounded: 2 to 4 workers,
@@ -1428,9 +1502,12 @@ export class TurnScheduler {
         await service.reply(channel.id, messageId, { kind: 'agent', agentId: agent.id }, published, turn.id, notice)
       }
       await keepMachine()
+      const doneAt = new Date().toISOString()
+      const traced = await keepTrace(doneAt)
       await service.updateTurn(messageId, turn.id, {
         status: 'done',
-        finishedAt: new Date().toISOString(),
+        finishedAt: doneAt,
+        ...traced,
         ...(output.sessionId === undefined
           ? {}
           : { sessionId: output.sessionId }),
@@ -1454,11 +1531,14 @@ export class TurnScheduler {
       // turn serves the host's sentence for its kind.
       const failed = turnFailure(error, this.#log, `turn ${turn.id} of @${agent.handle} failed`)
       await keepMachine()
+      const failedAt = new Date().toISOString()
+      const traced = await keepTrace(failedAt)
       await service.updateTurn(messageId, turn.id, {
         status: 'failed',
         reason: failed.reason,
         reasonKind: failed.kind,
-        finishedAt: new Date().toISOString(),
+        finishedAt: failedAt,
+        ...traced,
         ...spentSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
@@ -1467,8 +1547,20 @@ export class TurnScheduler {
     } finally {
       release()
       this.#running.delete(turn.id)
+      liveTraceEnd(turn.id)
     }
   }
+}
+
+/**
+ * @param trace - a turn's trace, when kept. @param memory - what a call's prompt read of the memory.
+ * @param part - the call. A note the trace cannot name (no id) leaves what follows to the actor alone.
+ */
+function traceNotes(trace: TurnTrace | undefined, memory: TurnMemory | undefined, part: TracePart): void {
+  if (trace === undefined || memory === undefined || 'unavailable' in memory) return
+  const ids = memory.notes.slice(0, MEMORY_NOTES).map(note => note.id)
+  trace.notes(ids.filter((id): id is string => id !== undefined), part)
+  if (ids.some(id => id === undefined)) trace.read([{ kind: 'actor' }])
 }
 
 /** @param text - a sentence. @returns it without its final punctuation, for a list that ends it once. */
