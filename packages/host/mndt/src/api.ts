@@ -8,7 +8,7 @@
  */
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, DirectRefusal, isMissionKind, ContextRefusal, CoordinationRefusal, MAX_DIRECT_MEMBERS, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
+import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, DIRECT_CARDS, DirectRefusal, needsApproval, isMissionKind, ContextRefusal, CoordinationRefusal, MAX_DIRECT_MEMBERS, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
 import { checkedScheduleProposal, instanceTimeZone, nextRuns, runsThisMonth, ScheduleRefusal, wallClock } from './core/index.ts'
 import type { Message, Schedule, ScheduleDestination, ScheduleProposal, ServedMessage } from './core/index.ts'
 import type {
@@ -1528,8 +1528,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (denied !== undefined) return denied
         }
         const kind = input.kind
-        if (kind !== 'send-email' && kind !== 'publish' && kind !== 'spend' && kind !== 'delete' && kind !== 'propose_agent' && kind !== 'propose_context'
-          && kind !== 'propose_schedule' && kind !== 'propose_memory' && kind !== 'propose_memory_scope' && kind !== 'propose_connection') {
+        // The one list of actions (APPROVAL_ACTIONS): a new kind is known here and in DIRECT_CARDS at once.
+        if (typeof kind !== 'string' || !needsApproval(kind)) {
           return respond(400, { error: `unknown approval kind: ${String(kind)}` })
         }
         // A propose_agent card carries the agent to create: the fields of POST /agents,
@@ -1560,6 +1560,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const run = request.headers?.['x-mndt-run']
         const turn = options.turns?.current()
         const thread = turn !== undefined && run !== undefined && run === turn.turnId ? turn : undefined
+        // A direct holds only the cards DIRECT_CARDS allows (C on #213): refused here, and again at approval.
+        if (thread !== undefined && DIRECT_CARDS[kind] === 'refused' && (await service.channel(thread.channelId))?.kind === 'direct') {
+          return respond(400, { error: 'cette carte ne se propose pas dans un message direct : propose-la dans un canal ou une lane', code: 'not-in-direct' })
+        }
         // A propose_context card carries the new text and the version it was
         // written from; its channel is the running turn's, never what a request says.
         const rawContext = typeof input.contextProposal === 'object' && input.contextProposal !== null ? input.contextProposal as Record<string, unknown> : undefined
@@ -1595,11 +1599,6 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (kind === 'propose_schedule') {
           if (thread === undefined) return respond(400, { error: 'a propose_schedule card is asked from a channel turn' })
           const where = await service.channel(thread.channelId)
-          // No task is scheduled from a direct (C on #213): it would run later outside its people's
-          // intersection of agents, on whoever's rights then. Asked in a channel or a lane instead.
-          if (where?.kind === 'direct') {
-            return respond(400, { error: 'une tâche planifiée se propose dans un canal ou une lane, pas dans un message direct', code: 'not-in-direct' })
-          }
           const destination: ScheduleDestination = where?.kind === 'solo' && where.members[0] !== undefined
             ? { kind: 'lane', member: where.members[0] }
             : { kind: 'channel', channelId: thread.channelId }

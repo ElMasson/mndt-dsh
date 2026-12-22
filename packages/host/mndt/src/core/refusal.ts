@@ -14,7 +14,7 @@ export class Refusal extends Error {
 }
 
 /** Why a direct was not opened, left or written to: one code of the closed list (contract B5, §2 and §4). */
-export type DirectRefusalCode = 'too-many-members' | 'not-a-member' | 'no-one-else' | 'not-allowed' | 'agent-not-callable' | 'invalid-members'
+export type DirectRefusalCode = 'too-many-members' | 'not-a-member' | 'no-one-else' | 'not-allowed' | 'agent-not-callable' | 'invalid-members' | 'not-in-direct'
 
 /** A refusal about a direct, with its code: the screen reads the code, never the words. */
 export class DirectRefusal extends Refusal {

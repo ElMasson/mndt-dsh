@@ -2,7 +2,7 @@ import type { Server } from 'node:http'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { callableAgents, MAX_DIRECT_MEMBERS, MemoryStore, turnPrompt, WorkbenchService } from '../src/core/index.ts'
+import { APPROVAL_ACTIONS, callableAgents, DIRECT_CARDS, MAX_DIRECT_MEMBERS, MemoryStore, turnPrompt, WorkbenchService } from '../src/core/index.ts'
 import type { Channel, Message } from '../src/core/index.ts'
 import { startMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
@@ -200,10 +200,10 @@ describe('messages directs (contract B5)', () => {
       kind: 'propose_schedule', title: 'Point', payload: {}, requestedBy: operator, channelId: direct.id, requestedByAgent: { id: shared, handle: 'commun' },
       scheduleProposal: { ...schedule, agentId: shared, destination: { kind: 'channel', channelId: direct.id } },
     } as never)
-    await expect(service.approveScheduleProposal(card.id, owner)).rejects.toThrow('not an agent of its channel now')
+    await expect(service.approveScheduleProposal(card.id, owner)).rejects.toThrow('not-in-direct')
   })
 
-  it('a direct\'s card never rises to a decider outside it (C on #213, I-2)', async () => {
+  it('a direct\'s card never rises to a decider outside it: channelsWithoutDecider leaves directs out (api.ts readerIn; C on #213, I-2)', async () => {
     const { call, agent, teamChannel, service, run } = bench()
     const shared = await agent('commun')
     await teamChannel('general', [operator, viewer], [shared])
@@ -247,6 +247,11 @@ describe('messages directs (contract B5)', () => {
     const prompt = turnPrompt(state.agents?.[0] as never, direct, [], asked, state.agents ?? [], 'mark', [], [], { notes: [] })
     expect(prompt).toContain('note de cette conversation directe')
     expect(prompt).not.toContain('Dans ce canal d’équipe')
+    // A note served in a direct is said as its conversation's, never « du canal ».
+    const served = turnPrompt(state.agents?.[0] as never, direct, [], asked, state.agents ?? [], 'mark', [], [],
+      { notes: [{ kind: 'fact', scope: 'group', text: 'Relances le lundi.' }] })
+    expect(served).toContain('- (fait, de cette conversation directe) Relances le lundi.')
+    expect(served).not.toContain('du canal) Relances')
   })
 
   it('leaving stops what the leaver set going there: their queued turns and pending cards (C on #213, S-6)', async () => {
@@ -267,6 +272,42 @@ describe('messages directs (contract B5)', () => {
     expect(after.find(one => one.id === theirs.id)?.turns?.[0]?.status).toBe('queued')
     expect(stopped).toContainEqual({ messageId: mine.id })
     expect((await service.snapshot()).approvals.find(one => one.id === card.id)).toMatchObject({ state: 'rejected', decidedBy: operator })
+  })
+
+  it('every card kind is allowed or refused in a direct, one line each, at its creation and at its approval (C on #213)', async () => {
+    // A new kind of card fails here until DIRECT_CARDS says what a direct does with it.
+    expect(Object.keys(DIRECT_CARDS).sort()).toEqual([...APPROVAL_ACTIONS].sort())
+    expect(Object.entries(DIRECT_CARDS).filter(([, rule]) => rule === 'refused').map(([kind]) => kind).sort())
+      .toEqual(['propose_agent', 'propose_context', 'propose_schedule'])
+    const { call, agent, teamChannel, service, run } = bench()
+    const shared = await agent('commun')
+    await teamChannel('general', [operator, viewer], [shared])
+    const direct = (await call('POST', '/directs', 'operator', { members: [viewer] })).body.channel as Channel
+    run(await service.postMessage(direct.id, operator, '@commun une carte'), shared, 'commun')
+    const bodies: Record<string, Record<string, unknown>> = {
+      'send-email': { title: 'Relance', payload: { to: 'a@b.fr' } },
+      publish: { title: 'Publier', payload: {} },
+      spend: { title: 'Dépense', payload: { amount: 10 } },
+      delete: { title: 'Supprimer', payload: {} },
+      propose_agent: { payload: {}, proposal: { name: 'Relances', handle: 'relances', provider: 'deepseek', model: 'deepseek-v4.1-flash' } },
+      propose_context: { payload: {}, contextProposal: { text: 'Client : Orange.', baseVersion: 0 } },
+      propose_schedule: { payload: {}, schedule: { title: 'Point', instructions: 'Fais le point.', cadence: { kind: 'weekly', weekday: 1, time: '08:00' } } },
+      propose_memory: { payload: {}, memory: { kind: 'fact', text: 'Une note.', scope: 'group' } },
+      propose_memory_scope: { payload: {}, memory: { noteId: 'mem_1', scope: 'group' } },
+      propose_connection: { payload: {}, connectionProposal: { connector: 'qonto', action: 'connect' } },
+    }
+    for (const kind of APPROVAL_ACTIONS) {
+      const answer = await call('POST', '/approvals', 'operator', { kind, ...bodies[kind] }, { 'x-mndt-run': 'run_1' })
+      if (DIRECT_CARDS[kind] === 'refused') expect([kind, answer.status, answer.body.code]).toEqual([kind, 400, 'not-in-direct'])
+      else expect([kind, answer.body.code]).not.toEqual([kind, 'not-in-direct'])
+    }
+    // At approval too: a context card filed in a direct another way (an older core) is never applied.
+    const card = await service.requestApproval({
+      kind: 'propose_context', title: 'Contexte', payload: {}, requestedBy: operator, channelId: direct.id,
+      requestedByAgent: { id: shared, handle: 'commun' }, contextProposal: { text: 'Client : Orange.', baseVersion: 0 },
+    } as never)
+    await expect(service.approveContextProposal(card.id, operator)).rejects.toThrow('not-in-direct')
+    await expect(service.decideApproval(card.id, operator, 'approved')).rejects.toThrow('not-in-direct')
   })
 
   it('a malformed members field says invalid-members (C on #213, S-7)', async () => {

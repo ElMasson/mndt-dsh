@@ -11,7 +11,7 @@ import { DirectRefusal, Refusal } from './refusal.ts'
 import { ScheduleRefusal } from './schedule.ts'
 import type { Schedule, ScheduleCadence, ScheduleProposal } from './schedule.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { coordinationAgents, emptyState, isMissionKind, needsApproval } from './types.ts'
+import { coordinationAgents, DIRECT_CARDS, emptyState, isMissionKind, needsApproval } from './types.ts'
 import type {
   Agent,
   AgentProposal,
@@ -92,6 +92,17 @@ export function callableAgents(state: Pick<WorkbenchState, 'channels' | 'agents'
   return (state.agents ?? [])
     .filter(agent => agent.retiredAt === undefined && each.every(set => set.has(agent.id)))
     .map(agent => agent.id)
+}
+
+/**
+ * @param state - the workbench. @param approval - a card.
+ * @throws DirectRefusal not-in-direct when its channel is a direct and its kind may not be there (DIRECT_CARDS).
+ */
+function assertCardInChannel(state: Pick<WorkbenchState, 'channels'>, approval: Pick<Approval, 'kind' | 'channelId'>): void {
+  const channel = approval.channelId === undefined
+    ? undefined
+    : (state.channels ?? []).find(candidate => candidate.id === approval.channelId)
+  if (channel?.kind === 'direct' && DIRECT_CARDS[approval.kind] === 'refused') throw new DirectRefusal('not-in-direct')
 }
 
 /**
@@ -1101,6 +1112,7 @@ export class WorkbenchService {
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
       if (approval.kind !== 'propose_context' || approval.contextProposal === undefined) throw new Refusal(`approval ${id} proposes no context`)
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
+      assertCardInChannel(state, approval)
       const channel = (state.channels ?? []).find(candidate => candidate.id === approval.channelId)
       if (channel === undefined || !channel.members.includes(actor.trim())) throw new Refusal(`no channel ${String(approval.channelId)}`)
       const at = this.#at()
@@ -1204,6 +1216,7 @@ export class WorkbenchService {
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
       if (readable !== undefined && !readable(state, approval)) throw new UnreadableApproval(id)
       if (approval.kind !== 'propose_schedule' || approval.scheduleProposal === undefined) throw new Refusal(`approval ${id} proposes no task`)
+      assertCardInChannel(state, approval)
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
       const proposal = approval.scheduleProposal
       const agent = (state.agents ?? []).find(candidate => candidate.id === proposal.agentId)
@@ -1710,6 +1723,7 @@ export class WorkbenchService {
       if (approval === undefined) throw new Refusal(`no approval ${id}`)
       if (readable !== undefined && !readable(state, approval)) throw new UnreadableApproval(id)
       if (approval.kind !== 'propose_agent' || approval.proposal === undefined) throw new Refusal(`approval ${id} proposes no agent`)
+      assertCardInChannel(state, approval)
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
       const proposal = approval.proposal
       const refusal = agentRefusal(proposal)
@@ -1761,6 +1775,7 @@ export class WorkbenchService {
       if (approval.state !== 'pending') throw new Refusal(`approval ${id} is already ${approval.state}`)
       // `writing` is a memory card's approval alone: decided, its note to write.
       if (decision === 'writing' && approval.kind !== 'propose_memory' && approval.kind !== 'propose_memory_scope') throw new Refusal('cannot decide that')
+      if (decision !== 'rejected') assertCardInChannel(state, approval)
       const at = this.#at()
       const { noteRefused: _refused, ...undecided } = approval
       const next: Approval = {
