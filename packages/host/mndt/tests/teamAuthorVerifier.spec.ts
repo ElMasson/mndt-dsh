@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   MemoryStore,
   WorkbenchService,
+  MAX_VERDICT_CHARS,
   parseVerdict,
+  verdictShape,
   spentThisMonth,
 } from '../src/core/index.ts'
-import type { Message, PriceGrid } from '../src/core/index.ts'
+import type { Message, PriceGrid, Verdict } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
 import { TurnScheduler } from '../src/turns.ts'
@@ -25,23 +27,29 @@ const noMissions: MissionRunner = {
 class ScriptedEngine implements TurnEngine {
   readonly seen: TurnInput[] = []
   verdict = '{"ok": true}'
+  /** The verifier's answer when asked once more (its first could not be read); the same by default. */
+  verdictAgain: string | undefined
   revision = 'réponse corrigée'
   /** Called before answering: to stop the turn. */
   before?: (input: TurnInput) => void
   async run(input: TurnInput): Promise<TurnOutput> {
     this.seen.push(input)
     this.before?.(input)
-    const role = input.turnId.endsWith('-v')
-      ? 'verifier'
-      : input.turnId.endsWith('-r')
-        ? 'revision'
-        : 'author'
+    const role = input.turnId.endsWith('-v2')
+      ? 'again'
+      : input.turnId.endsWith('-v')
+        ? 'verifier'
+        : input.turnId.endsWith('-r')
+          ? 'revision'
+          : 'author'
     const text =
-      role === 'verifier'
-        ? this.verdict
-        : role === 'revision'
-          ? this.revision
-          : 'premier brouillon'
+      role === 'again'
+        ? this.verdictAgain ?? this.verdict
+        : role === 'verifier'
+          ? this.verdict
+          : role === 'revision'
+            ? this.revision
+            : 'premier brouillon'
     return { text, tokens: { input: 1_000_000, output: 0 } }
   }
 }
@@ -239,7 +247,7 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
       verifier,
     })
     b.engine.verdict =
-      'Voici: {"ok": false, "issues": ["le montant de mars manque"]}'
+      '{"ok": false, "issues": ["le montant de mars manque"]}'
     const { asked, replies } = await ask(b, channel, '@auteur fais le point')
     expect(replies.map(m => m.text)).toEqual(['réponse corrigée'])
     expect(asked?.turns?.[0]?.steps?.map(step => step.role)).toEqual([
@@ -271,6 +279,59 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
     expect(first.replies.map(m => [m.text, m.notice])).toEqual([['premier brouillon', 'unverified-unreadable']])
     const plain = await ask(b, channel, '@verif un avis ?')
     expect(plain.asked?.turns?.[0]?.steps).toBeUndefined()
+  })
+
+  it('asks the verifier once more when its verdict cannot be read; a readable second verdict counts, both calls paid (C on #214)', async () => {
+    const b = bench()
+    const { author, verifier, channel } = await team(b)
+    await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'author-verifier', author, verifier })
+    b.engine.verdict = 'Tout est correct. {"ok": true}'
+    b.engine.verdictAgain = '{"ok": true}'
+    const asked = await ask(b, channel, '@auteur fais le point')
+    const steps = asked.asked?.turns?.[0]?.steps ?? []
+    expect(steps.map(step => [step.role, step.verdict ?? null])).toEqual([['author', null], ['verifier', 'unreadable'], ['verifier', 'ok']])
+    expect(steps[1]?.notes).toEqual(['verdict illisible, redemandé une fois'])
+    expect(steps[1]?.eur).toBeGreaterThan(0)
+    expect(steps[2]?.eur).toBeGreaterThan(0)
+    const retry = b.engine.seen.find(input => input.turnId.endsWith('-v2'))?.prompt ?? ''
+    // Its first answer given back, to be rewritten, never judged again.
+    expect(retry).toContain('Tout est correct. {"ok": true}')
+    expect(retry).toContain('sans changer ton jugement')
+    expect(asked.replies.map(m => [m.text, m.notice ?? null])).toEqual([['premier brouillon', null]])
+    // Twice unreadable: « non vérifiée », once more only (a bench of its own: each call here costs a month).
+    const c = bench()
+    const other = await team(c)
+    await c.call('POST', `/channels/${other.channel}/coordination`, 'owner', { mode: 'author-verifier', author: other.author, verifier: other.verifier })
+    c.engine.verdict = 'Tout est correct. {"ok": true}'
+    c.engine.verdictAgain = 'toujours pas'
+    const twice = await ask(c, other.channel, '@auteur encore')
+    expect((twice.asked?.turns?.[0]?.steps ?? []).filter(step => step.role === 'verifier').map(step => step.verdict)).toEqual(['unreadable', 'unreadable'])
+    expect(twice.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
+  })
+
+  it('a first answer over the bound is not given back: unreadable at once, no second call (C on #214)', async () => {
+    const b = bench()
+    const { author, verifier, channel } = await team(b)
+    await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'author-verifier', author, verifier })
+    b.engine.verdict = `{"ok": true}${' '.repeat(MAX_VERDICT_CHARS)}`
+    const asked = await ask(b, channel, '@auteur fais le point')
+    const verdicts = (asked.asked?.turns?.[0]?.steps ?? []).filter(step => step.role === 'verifier')
+    expect(verdicts.map(step => [step.verdict, step.notes])).toEqual([['unreadable', ['verdict trop long, non relu']]])
+    expect(b.engine.seen.some(input => input.turnId.endsWith('-v2'))).toBe(false)
+    expect(asked.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
+  })
+
+  it('a negative first answer rewritten as ok is never taken: non vérifiée (C on #214)', async () => {
+    const b = bench()
+    const { author, verifier, channel } = await team(b)
+    await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'author-verifier', author, verifier })
+    b.engine.verdict = '{"ok": false, "issues": []} le chiffre est faux'
+    b.engine.verdictAgain = '{"ok": true}'
+    const asked = await ask(b, channel, '@auteur fais le point')
+    const verdicts = (asked.asked?.turns?.[0]?.steps ?? []).filter(step => step.role === 'verifier')
+    expect(verdicts.map(step => step.verdict)).toEqual(['unreadable', 'unreadable'])
+    expect(verdicts[1]?.notes).toEqual(['réécrit en ok alors que la première réponse était négative : non retenu'])
+    expect(asked.replies.map(m => m.notice)).toEqual(['unverified-unreadable'])
   })
 
   it('ends when the verifier leaves the channel', async () => {
@@ -402,11 +463,95 @@ describe('reading a verdict: structure only', () => {
   it('reads ok, issues, and anything else as unreadable', () => {
     expect(parseVerdict('{"ok": true}')).toEqual({ kind: 'ok' })
     expect(
-      parseVerdict('```json\n{"ok": false, "issues": ["a", "", 3, "b"]}\n```'),
+      parseVerdict('```json\n{"ok": false, "issues": ["a", "", "b"]}\n```'),
     ).toEqual({ kind: 'issues', issues: ['a', 'b'] })
     expect(parseVerdict('{"ok": false}')).toEqual({ kind: 'unreadable' })
     expect(parseVerdict('oui')).toEqual({ kind: 'unreadable' })
     expect(parseVerdict('{ cassé')).toEqual({ kind: 'unreadable' })
+  })
+
+  // Every input of C's verdict2.ts, verdict3.ts and v214-*.ts (reviews of #214): the whole answer is the verdict, or nothing.
+  const U: Verdict = { kind: 'unreadable' }
+  const OK: Verdict = { kind: 'ok' }
+  const cases: [string, string, Verdict][] = [
+    ['plain ok', '{"ok": true}', OK],
+    ['plain issues', '{"ok": false, "issues": ["chiffre faux"]}', { kind: 'issues', issues: ['chiffre faux'] }],
+    ['ok in one code block', '```json\n{"ok": true}\n```', OK],
+    ['ok, spaces around', '  {"ok": true}  \n', OK],
+    ['escaped ok key after negative (dup)', '{"ok": false, "issues": ["chiffre faux"], "\\u006fk": true}', U],
+    ['escaped ok key before (dup)', '{"\\u006fk": true, "ok": false, "issues": ["chiffre faux"]}', U],
+    ['unicode escaped key alone', '{"\\u006fk": false, "issues": ["x"]}', U],
+    ['dup via escaped, ok first', '{"ok": true, "\\u006fk": false, "issues": ["x"]}', U],
+    ['unquoted second object negative after ok', '{"ok": true}\n{ok: false, issues: ["chiffre faux"]}', U],
+    ['single-quoted key negative after ok', '{"ok": true} {\'ok\': false, "issues": ["x"]}', U],
+    ['key without quotes', '{ok: false, issues: ["x"]}', U],
+    ['prose negative then ok', 'Le chiffre est faux, la date aussi. {"ok": true}', U],
+    ['prose with braces then ok', 'Je vérifie {le brouillon}. Verdict : {"ok": true}', U],
+    ['nested ok true inside negative object', '{"issues": ["x"], "meta": {"ok": true}, "ok": false}', U],
+    ['negative carrying nested ok', '{"ok": false, "issues": ["x"], "detail": {"ok": true}}', U],
+    ['negative under another key, ok nested', '{"resultat": {"ok": true}, "issues": ["chiffre faux"]}', U],
+    ['issues + nested ok', '{"issues": ["chiffre faux"], "detail": {"ok": true}}', U],
+    ['outer cut, nested ok', '{"issues": ["chiffre faux"], "detail": {"ok": true}', U],
+    ['outer cut then negative', '{"issues": ["chiffre faux"], "detail": {"ok": true}} puis {"ok": false', U],
+    ['ok then nested neg', '{"ok": true, "x": {"ok": false, "issues": ["faux"]}}', U],
+    ['cut negative after ok', '{"ok": true}\n{"ok": false, "issues": ["x"', U],
+    ['cut key after ok', '{"ok": true}\n{"issues": ["x"], "ok"', U],
+    ['cut partial after ok, negative word', '{"ok": true}\n{"issues": ["chiffre faux"], "ok"', U],
+    ['prose negative unquoted then ok', 'Verdict: {ok: false, issues: ["x"]} {"ok": true}', U],
+    ['uppercase OK', '{"OK": true}', U],
+    ['string true', '{"ok": "true"}', U],
+    ['string false with issues', '{"ok": "false", "issues": ["x"]}', U],
+    ['ok false, empty issues', '{"ok": false, "issues": []}', U],
+    ['ok false, no issues', '{"ok": false}', U],
+    ['ok true with a remark', '{"ok": true, "issues": ["x"]}', U],
+    ['ok true, issues empty', '{"ok": true, "issues": []}', OK],
+    ['single-quoted dup in the object', '{"ok": false, "issues": ["x"], \'ok\': true}', U],
+    ['brace in a string before the key', '{"x": "{", "ok": true}', U],
+    ['issues holding the key text', '{"issues": ["le champ \\"ok\\": true est faux"], "ok": false}', { kind: 'issues', issues: ['le champ "ok": true est faux'] }],
+    ['array of objects', '[{"ok": true}]', U],
+    ['remark with a newline and the key', '{"ok": false, "issues": ["a\\n\\"ok\\": true"]}', { kind: 'issues', issues: ['a "ok": true'] }],
+    ['a remark that is an object', '{"ok": false, "issues": [{"a":"b"}]}', U],
+    ['two verdicts', '{"ok": false, "issues": ["a"]} {"ok": true}', U],
+    ['unescaped quote in a remark', '{"ok": false, "issues": ["la date "2026" est fausse"]}', U],
+    ['trailing comma', '{"ok": false, "issues": ["x",]}', U],
+    ['stray } after ok', '{"ok": true}}}', U],
+    ['stray { after ok', '{"ok": true}{', U],
+    ['empty', '', U],
+  ]
+
+  it.each(cases)('%s', (_name, text, expected) => {
+    expect(parseVerdict(text)).toEqual(expected)
+  })
+
+  it('a key is a key after any blank, however long: a second ok is seen (C on #214)', () => {
+    for (const blank of [31, 40, 5_000]) {
+      const pad = ' '.repeat(blank)
+      expect([blank, parseVerdict(`{"ok": false, "issues": ["Montant faux"], "ok"${pad}: true, "issues"${pad}: []}`)]).toEqual([blank, U])
+    }
+    expect(parseVerdict(`{"ok"${' '.repeat(40)}: true}`)).toEqual(OK)
+  })
+
+  it('over the bound is unreadable', () => {
+    expect(parseVerdict(`{"ok": true}${' '.repeat(MAX_VERDICT_CHARS)}`)).toEqual(U)
+  })
+
+  it('reads in one pass, bounded: 140 KB of braces is unreadable at once, a full 8 KB answer in milliseconds', () => {
+    const huge = '{"a": '.repeat(Math.ceil(140_000 / 6))
+    let at = Date.now()
+    expect(parseVerdict(huge)).toEqual({ kind: 'unreadable' })
+    expect(Date.now() - at).toBeLessThan(50)
+    const bounded = `{"ok": false, "issues": [${'"x", '.repeat(1_500)}"y"]}`
+    expect(bounded.length).toBeLessThanOrEqual(MAX_VERDICT_CHARS)
+    at = Date.now()
+    expect(parseVerdict(bounded).kind).toBe('issues')
+    expect(parseVerdict('{ "ok" '.repeat(1_000))).toEqual({ kind: 'unreadable' })
+    expect(Date.now() - at).toBeLessThan(200)
+  })
+
+  it('says an unreadable verdict by its shape, never its words', () => {
+    const shape = verdictShape('secret {"ok": true}')
+    expect(shape).toBe('19 chars, prose first')
+    expect(shape).not.toContain('secret')
   })
 })
 
