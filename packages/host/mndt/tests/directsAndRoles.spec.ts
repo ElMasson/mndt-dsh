@@ -301,6 +301,21 @@ describe('messages directs (contract B5)', () => {
       if (DIRECT_CARDS[kind] === 'refused') expect([kind, answer.status, answer.body.code]).toEqual([kind, 400, 'not-in-direct'])
       else expect([kind, answer.body.code]).not.toEqual([kind, 'not-in-direct'])
     }
+    // Memory cards of a direct: their people's notes and this direct's only, never the company's nor an agent's (C on #213).
+    const memory = async (kind: string, scope: string, extra: Record<string, unknown> = {}) => (await call('POST', '/approvals', 'operator',
+      { kind, payload: {}, memory: kind === 'propose_memory' ? { kind: 'fact', text: 'Privé.', scope, ...extra } : { noteId: 'mem_1', scope, ...extra } },
+      { 'x-mndt-run': 'run_1' })).body.code
+    for (const kind of ['propose_memory', 'propose_memory_scope']) {
+      expect([kind, await memory(kind, 'company', { minRole: 'viewer' })]).toEqual([kind, 'not-in-direct'])
+      expect([kind, await memory(kind, 'agent')]).toEqual([kind, 'not-in-direct'])
+      expect([kind, await memory(kind, 'group')]).not.toEqual([kind, 'not-in-direct'])
+    }
+    expect(await memory('propose_memory', 'person')).not.toBe('not-in-direct')
+    const companyCard = await service.requestApproval({
+      kind: 'propose_memory', title: 'Mémoire', payload: {}, requestedBy: operator, channelId: direct.id, requestedByAgent: { id: shared, handle: 'commun' },
+      memoryProposal: { kind: 'fact', text: 'Privé.', scope: { kind: 'company', id: 'datanalysis' }, audience: { minRole: 'viewer', domains: [] } },
+    } as never)
+    await expect(service.decideApproval(companyCard.id, owner, 'writing')).rejects.toThrow('not-in-direct')
     // At approval too: a context card filed in a direct another way (an older core) is never applied.
     const card = await service.requestApproval({
       kind: 'propose_context', title: 'Contexte', payload: {}, requestedBy: operator, channelId: direct.id,
@@ -308,6 +323,20 @@ describe('messages directs (contract B5)', () => {
     } as never)
     await expect(service.approveContextProposal(card.id, operator)).rejects.toThrow('not-in-direct')
     await expect(service.decideApproval(card.id, operator, 'approved')).rejects.toThrow('not-in-direct')
+  })
+
+  it('a card that moves a note is its author\'s alone: never a channel\'s nor a decider\'s (C on #213)', async () => {
+    const { call, agent, teamChannel, service } = bench()
+    const shared = await agent('commun')
+    const general = await teamChannel('general', [operator, viewer], [shared])
+    const card = await service.requestApproval({
+      kind: 'propose_memory_scope', title: 'Déplacer une note', payload: {}, requestedBy: operator, channelId: general,
+      requestedByAgent: { id: shared, handle: 'commun' }, memoryScopeProposal: { noteId: 'mem_perso', scope: { kind: 'group', id: general } },
+    } as never)
+    const listed = async (who: string) => ((await call('GET', '/approvals', who)).body.approvals as { id: string }[]).map(one => one.id)
+    expect(await listed('operator')).toContain(card.id)
+    expect(await listed('viewer')).not.toContain(card.id)
+    expect(await listed('owner')).not.toContain(card.id)
   })
 
   it('a malformed members field says invalid-members (C on #213, S-7)', async () => {

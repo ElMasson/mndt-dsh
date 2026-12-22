@@ -98,12 +98,23 @@ export function callableAgents(state: Pick<WorkbenchState, 'channels' | 'agents'
  * @param state - the workbench. @param approval - a card.
  * @throws DirectRefusal not-in-direct when its channel is a direct and its kind may not be there (DIRECT_CARDS).
  */
-function assertCardInChannel(state: Pick<WorkbenchState, 'channels'>, approval: Pick<Approval, 'kind' | 'channelId'>): void {
+function assertCardInChannel(
+  state: Pick<WorkbenchState, 'channels'>,
+  approval: Pick<Approval, 'kind' | 'channelId' | 'memoryProposal' | 'memoryScopeProposal'>,
+): void {
   const channel = approval.channelId === undefined
     ? undefined
     : (state.channels ?? []).find(candidate => candidate.id === approval.channelId)
-  if (channel?.kind === 'direct' && DIRECT_CARDS[approval.kind] === 'refused') throw new DirectRefusal('not-in-direct')
+  if (channel?.kind !== 'direct') return
+  if (DIRECT_CARDS[approval.kind] === 'refused') throw new DirectRefusal('not-in-direct')
+  // A direct's words never go to the company's nor an agent's memory by a card (C on #213):
+  // its people's own notes (person) and this direct's (group) alone.
+  const scope = (approval.memoryProposal ?? approval.memoryScopeProposal)?.scope.kind
+  if (scope !== undefined && !DIRECT_MEMORY_SCOPES.has(scope)) throw new DirectRefusal('not-in-direct')
 }
+
+/** The scopes a memory card of a direct may name: its people's own notes, and this direct's. */
+export const DIRECT_MEMORY_SCOPES: ReadonlySet<string> = new Set(['person', 'group'])
 
 /**
  * The one way the core reads a channel's agents (C on #213): a direct is kept with

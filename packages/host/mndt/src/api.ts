@@ -8,7 +8,7 @@
  */
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, DIRECT_CARDS, DirectRefusal, needsApproval, isMissionKind, ContextRefusal, CoordinationRefusal, MAX_DIRECT_MEMBERS, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
+import { DEFAULT_EUR_PER_COUNCIL_TURN, DEFAULT_EUR_PER_PARALLEL_TURN, DIRECT_CARDS, DIRECT_MEMORY_SCOPES, DirectRefusal, needsApproval, isMissionKind, ContextRefusal, CoordinationRefusal, MAX_DIRECT_MEMBERS, HelpRefusal, runsOf, servedMessage, SkillRefusal, UnreadableApproval } from './core/index.ts'
 import { checkedScheduleProposal, instanceTimeZone, nextRuns, runsThisMonth, ScheduleRefusal, wallClock } from './core/index.ts'
 import type { Message, Schedule, ScheduleDestination, ScheduleProposal, ServedMessage } from './core/index.ts'
 import type {
@@ -1613,6 +1613,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         let memoryProposal: MemoryProposal | undefined
         let memoryScopeProposal: MemoryScopeProposal | undefined
         if (kind === 'propose_memory' || kind === 'propose_memory_scope') {
+          // From a direct: its people's notes and this direct's alone, never the company's nor an agent's (C on #213).
+          const askedScope = typeof input.memory === 'object' && input.memory !== null ? (input.memory as Record<string, unknown>).scope : undefined
+          if (thread !== undefined && typeof askedScope === 'string' && !DIRECT_MEMORY_SCOPES.has(askedScope)
+            && (await service.channel(thread.channelId))?.kind === 'direct') {
+            return respond(400, { error: 'depuis un message direct, une note reste personnelle ou de cette conversation', code: 'not-in-direct' })
+          }
           if (options.memory === undefined) return respond(503, { error: 'cet espace n’a pas de mémoire', code: 'no-memory' })
           if (thread === undefined) return respond(400, { error: `a ${kind} card is asked from a channel turn` })
           const asked = ((await service.messages(thread.channelId)).find(m => m.id === thread.messageId))?.author
@@ -1625,6 +1631,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (error instanceof MemoryCardRefusal) return respond(400, { error: CARD_REFUSALS[error.code], code: 'memory-card-invalid', field: error.code })
             throw error
           }
+
         }
         // A connection card (contract of 04/12, §4): the turn's actor's own account, filed in their lane.
         let connectionProposal: ConnectionProposal | undefined
