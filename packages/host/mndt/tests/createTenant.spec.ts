@@ -101,6 +101,13 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     expect([run().status, run().stderr]).toEqual([1, expect.stringContaining('is not a plain file')])
     rmSync(reader, { recursive: true })
     expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    // A reader that names the API's origin is refused before anything is written (C on #209, V3).
+    writeFileSync(reader, 'SCW_SECRET_KEY=x\nMNDT_VAULT_API=http://fakesm:8000\n', { mode: 0o600 })
+    const named = run()
+    expect([named.status, named.stderr]).toEqual([1, expect.stringContaining('names MNDT_VAULT_API, which is never read from it')])
+    expect(named.stderr).not.toContain('fakesm')
+    expect(readFileSync(composeFile, 'utf8')).toBe(bare)
+    rmSync(reader)
     // Mode 600, owned by who renders: mounted read-only in the workbench alone, outside /state and /etc, with its variables.
     writeFileSync(reader, 'SCW_SECRET_KEY=x\n', { mode: 0o600 })
     const on = run()
@@ -159,7 +166,7 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
       expect(refused.stderr).not.toContain('secret-value')
     }
     // Every form Compose's env_file reads (C on #209), and two that are not the name.
-    for (const line of ['NODE_OPTIONS: --x', 'NODE_OPTIONS', 'export NODE_OPTIONS=--x', '  NODE_OPTIONS = --x', '\tNODE_OPTIONS=--x', 'NODE_OPTIONS=--x\r']) {
+    for (const line of ['NODE_OPTIONS: --x', 'NODE_OPTIONS', 'NODE_OPTIONS # a comment', 'export NODE_OPTIONS=--x', '  NODE_OPTIONS = --x', '\tNODE_OPTIONS=--x', 'NODE_OPTIONS=--x\r']) {
       writeFileSync(modelEnv, `${before}\n${line}\n`)
       expect([JSON.stringify(line), run().status]).toEqual([JSON.stringify(line), 1])
     }
