@@ -372,6 +372,12 @@ export const TEAM_CSS = `
 }
 :where(.mw-app) .mw-note-more:hover, :where(.mw-app) .mw-note-more[aria-expanded="true"] { background: var(--mw-surface); }
 :where(.mw-app) .mw-memory-card > .mw-memory-text { padding-right: 40px; }
+/* The note's panel (its gestures, « Partager avec un canal », the erase): one fixed width, the list never moves
+   as the sentence grows; a long sentence wraps. */
+:where(.mw-app) .mw-note-panel { width: 360px; max-width: 100%; display: flex; flex-direction: column; gap: 8px; }
+:where(.mw-app) .mw-note-panel.mw-decide-buttons { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; }
+:where(.mw-app) .mw-note-panel .mw-ctx-small { overflow-wrap: anywhere; white-space: normal; }
+:where(.mw-app) .mw-note-panel .mw-input { width: 100%; }
 :where(.mw-app) .mw-memory-text { margin: 0; font-weight: 500; white-space: pre-wrap; }
 :where(.mw-app) .mw-memory-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 12px; color: var(--mw-slate); }
 @media (min-width: 1024px) { :where(.mw-app) .mw-memory-columns { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

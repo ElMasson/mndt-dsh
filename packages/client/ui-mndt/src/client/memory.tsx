@@ -392,18 +392,18 @@ function NoteMenu(props: {
         …
       </button>
       {step !== 'open' ? undefined : (
-        <div className="mw-ctx-actions">
+        <div className="mw-note-panel mw-decide-buttons">
           {!sharable ? undefined : (
-            <button type="button" className="mw-text-button" onClick={() => { setStep('share') }}>{t('memoryShare')}</button>
+            <button type="button" className="mw-secondary" onClick={() => { setStep('share') }}>{t('memoryShare')}</button>
           )}
           {props.erase === undefined ? undefined : (
-            <button type="button" className="mw-text-button" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
+            <button type="button" className="mw-secondary" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
           )}
-          <button type="button" className="mw-text-button" onClick={close}>{t('cancel')}</button>
+          <button type="button" className="mw-secondary" onClick={close}>{t('cancel')}</button>
         </div>
       )}
       {step !== 'share' || props.share === undefined ? undefined : (
-        <div data-testid="memory-share">
+        <div className="mw-note-panel" data-testid="memory-share">
           <label className="mw-field">
             {t('memoryShareWith')}
             <select className="mw-input" value={chosen ?? ''} onChange={(event) => { setChosen(event.target.value || undefined); setRefused(undefined) }}>
@@ -420,10 +420,10 @@ function NoteMenu(props: {
             </p>
           )}
           {refused === undefined ? undefined : <p className="mw-ctx-error" role="alert">{refused}</p>}
-          <div className="mw-ctx-actions">
+          <div className="mw-decide-buttons">
             <button
               type="button"
-              className="mw-text-button"
+              className="mw-primary"
               disabled={busy || target === undefined}
               onClick={() => {
                 const share = props.share
@@ -437,21 +437,21 @@ function NoteMenu(props: {
             >
               {t('memoryShareConfirm')}
             </button>
-            <button type="button" className="mw-text-button" disabled={busy} onClick={close}>{t('cancel')}</button>
+            <button type="button" className="mw-secondary" disabled={busy} onClick={close}>{t('cancel')}</button>
           </div>
         </div>
       )}
       {step !== 'confirm' || props.erase === undefined ? undefined : (
-        <div data-testid="memory-erase-confirm">
+        <div className="mw-note-panel" data-testid="memory-erase-confirm">
           <p className="mw-ctx-small">
             {t('memoryEraseAsk')}
             {' '}{props.days === undefined ? t('memoryEraseBackups') : t(props.days === 1 ? 'memoryEraseDay' : 'memoryEraseDays', { n: props.days })}
           </p>
           {refused === undefined ? undefined : <p className="mw-ctx-error" role="alert">{refused}</p>}
-          <div className="mw-ctx-actions">
+          <div className="mw-decide-buttons">
             <button
               type="button"
-              className="mw-text-button"
+              className="mw-primary"
               data-tone="danger"
               disabled={busy}
               onClick={() => {
@@ -461,7 +461,7 @@ function NoteMenu(props: {
             >
               {t('memoryErase')}
             </button>
-            <button type="button" className="mw-text-button" disabled={busy} onClick={close}>{t('cancel')}</button>
+            <button type="button" className="mw-secondary" disabled={busy} onClick={close}>{t('cancel')}</button>
           </div>
         </div>
       )}

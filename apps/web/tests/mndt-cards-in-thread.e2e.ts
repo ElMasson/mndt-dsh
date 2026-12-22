@@ -2,7 +2,7 @@
 // un message. Trois cartes décidées puis deux messages : le navigateur les affiche dans cet ordre, de haut
 // en bas, chaque carte décidée sur une ligne, et rien n'est épinglé sous le dernier message.
 // The screen's own thread over its mock face, bundled from source and laid out by a real Chromium.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -150,15 +150,23 @@ describe('a channel thread, in the page\'s styles: a pending card, folded ones, 
     const bottomGap = async (): Promise<number> =>
       feed.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)
     const y0 = await topOf()
+    const gap0 = await bottomGap()
     await line.click()
     await page.getByTestId('chat-card').nth(0).waitFor()
     // Opened at its place: what is above it does not move, and the thread does not jump to its end.
-    expect(Math.abs((await topOf()) - y0)).toBeLessThan(2)
-    expect(await bottomGap()).toBeGreaterThan(200)
+    const y1 = await topOf()
+    const gap1 = await bottomGap()
+    expect(Math.abs(y1 - y0)).toBeLessThan(2)
+    expect(gap1).toBeGreaterThan(200)
     await page.screenshot(captured('fil-carte-depliee.png'))
     await page.getByTestId('card-decided-line').nth(1).click()
-    expect(Math.abs((await topOf()) - y0)).toBeLessThan(2)
-    expect(await bottomGap()).toBeGreaterThan(200)
+    const y2 = await topOf()
+    const gap2 = await bottomGap()
+    expect(Math.abs(y2 - y0)).toBeLessThan(2)
+    expect(gap2).toBeGreaterThan(200)
+    // The measure, kept for review: where « On le note ? » stands, and how far the thread is from its end.
+    const measure = captured('position-de-lecture.json')
+    if (measure !== undefined) writeFileSync(measure.path, `${JSON.stringify({ y0, y1, y2, gap0, gap1, gap2 })}\n`)
     expect(errors).toEqual([])
     await page.close()
   })
@@ -199,8 +207,15 @@ describe('Mémoire: the note\'s « … » and « Partager avec un canal »', () 
     const readers = page.getByTestId('memory-share-readers')
     await more.click()
     await share.click()
-    const picked: readonly string[] = await box.getByRole('combobox').selectOption(target)
+    const list = box.getByRole('combobox')
+    // The list stands still from one target to the other: the panel has one width, whatever the sentence.
+    await list.selectOption('chn_c')
+    const before = await list.boundingBox()
+    const picked: readonly string[] = await list.selectOption(target)
     expect(picked).toHaveLength(1)
+    const after = await list.boundingBox()
+    expect(Math.abs((after?.x ?? 0) - (before?.x ?? -99))).toBeLessThanOrEqual(1)
+    expect(Math.abs((after?.width ?? 0) - (before?.width ?? -99))).toBeLessThanOrEqual(1)
     expect(await readers.innerText()).toBe(words)
     await page.screenshot(captured(name))
     expect(errors).toEqual([])
