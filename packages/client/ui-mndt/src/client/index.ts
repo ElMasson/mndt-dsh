@@ -106,7 +106,7 @@ function remoteFace(ctx: ClientContext): MndtFace | undefined {
       return { hits: body.hits as never, memoryUnavailable: body.memoryUnavailable === true }
     },
     retryMission: async id => (await raw(() => mounted.retryMission(id))) as never,
-    decide: async (id, decision, reason) => (await raw(() => mounted.decide(id, decision, reason))) as never,
+    decide: async (id, decision, reason, options) => (await raw(() => mounted.decide(id, decision, reason, options))) as never,
     approveBrief: async id => (await raw(() => mounted.approveBrief(id))) as never,
     remember: async (scope, kind, text) => (await raw(() => mounted.remember(scope, kind, text))) as never,
     shareMission: async (id, visibility) => (await raw(() => mounted.shareMission(id, visibility))) as never,

@@ -201,6 +201,19 @@ describe('a member\'s computer, started by the sidecar', { timeout: 30_000 }, ()
     expect((await s.call('GET', '/pcs')).body).toMatchObject({ capacity: { used: 4, max: 4 } })
   })
 
+  it('one computer per person: the same address in another case, or two starts at once, start one (C on #212)', async () => {
+    const s = await sidecar()
+    expect((await s.call('POST', '/pcs/start', { identity: 'smarion@datanalysis.re' })).status).toBe(200)
+    expect((await s.call('POST', '/pcs/start', { identity: 'SMarion@DataNalysis.re' })).status).toBe(200)
+    const both = await Promise.all([
+      s.call('POST', '/pcs/start', { identity: 'lea@datanalysis.re' }),
+      s.call('POST', '/pcs/start', { identity: 'lea@datanalysis.re' }),
+    ])
+    expect(both.map(answer => answer.status)).toEqual([200, 200])
+    expect(s.calls().filter(args => args[0] === 'run')).toHaveLength(2)
+    expect((await s.call('GET', '/pcs')).body).toMatchObject({ capacity: { used: 2, max: 4 } })
+  })
+
   it('stops on demand: its container and its network go, its files stay', async () => {
     const s = await sidecar()
     await s.call('POST', '/pcs/start', { identity: 'smarion@datanalysis.re' })

@@ -1060,8 +1060,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     }
     setBusy(id)
     try {
-      await api.decide(id, decision, reason)
+      // A refusal is an answer, not a throw: said, never a silent no-op (the recipe of 11/12, a first
+      // « Valider » without effect). The approvals are read again either way: the card may have moved.
+      const outcome = await api.decide(id, decision, reason)
       await load()
+      // After the read, which clears the page's error on success.
+      if (!outcome.ok) setError(outcome.error ?? 'la décision a été refusée')
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
