@@ -258,5 +258,7 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
     expect(answers[2]).toContain('une question')
     expect(answers[3]).toContain('qonto')
     for (const text of answers) expect(text).not.toContain('ses_secret_direct')
+    // The same path with the shell: the owner, a participant of this direct, is served the value.
+    expect(JSON.stringify(await read(`/channels/${direct.channel.id}/messages`, owner, true))).toContain('ses_secret_direct')
   })
 })
