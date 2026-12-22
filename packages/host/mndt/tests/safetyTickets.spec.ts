@@ -156,21 +156,27 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
     const api = createMndtApi({
       service, runner: noMissions,
       identity: { proxyUserHeader: 'x-forwarded-email', gatewaySecret: SECRET },
-      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }] }) },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: viewer, role: 'viewer' }] }) },
+      machines: { baseUrl: 'http://127.0.0.1:9', token: 'tok', timeoutMs: 300 },
     } as never)
-    const read = async (path: string, email: string, shell: boolean) => {
+    const ask = async (method: string, path: string, email: string, shell: boolean, query?: Record<string, string>) => {
       const headers: Record<string, string> = {
         'x-forwarded-email': email, 'x-mndt-gateway': SECRET, ...(shell ? { 'x-mndt-shell': '1' } : {}),
       }
-      return (await api({ method: 'GET', path, headers })).body as Record<string, unknown>
+      return api({ method, path, headers, ...(query === undefined ? {} : { query }) })
     }
+    const read = async (path: string, email: string, shell: boolean, query?: Record<string, string>) =>
+      (await ask('GET', path, email, shell, query)).body as Record<string, unknown>
     const draft = { handle: 'qwen', name: 'Qwen', provider: 'deepseek', model: 'deepseek-v4.1-flash' }
     const agent = await service.createAgent(draft as never, owner, 'owner')
     const channel = await service.createChannel({ name: 'general', members: [owner, viewer], agents: [agent.id] }, owner)
     const asked = await service.postMessage(channel.id, viewer, '@qwen bonjour')
     const turnId = asked.turns?.[0]?.id ?? ''
     await service.updateTurn(asked.id, turnId, { status: 'done', sessionId: 'ses_secret_trace' })
-    return { read, channel, service }
+    // A mission's session too (startMission once put it in its journal line).
+    const mission = await service.createMission({ kind: 'custom', prompt: 'bonjour de mission', createdBy: admin, visibility: 'team' })
+    await service.startMission(mission.id, 'ses_secret_mission')
+    return { read, ask, channel, service }
   }
 
   it('a member without the shell reads the turn, never its sessionId; the owner with the shell does', async () => {
@@ -183,5 +189,40 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
     expect(plain).not.toContain('ses_secret_trace')
     expect(plain).not.toContain('sessionId')
     expect(JSON.stringify(await read(`/channels/${channel.id}/messages`, owner, true))).toContain('ses_secret_trace')
+  })
+
+  it('no session VALUE anywhere a reader without the shell is served: events, journal (JSON, CSV), missions, search (C on #212)', async () => {
+    const { read, channel } = await team()
+    const served = [
+      await read('/events', admin, false),
+      await read('/journal', admin, false),
+      await read('/journal', admin, false, { format: 'csv' }),
+      await read('/missions', admin, false),
+      await read('/search', admin, false, { q: 'bonjour' }),
+      await read(`/channels/${channel.id}/messages`, viewer, false),
+    ].map(body => JSON.stringify(body))
+    // Each answer serves something (else the test proves nothing).
+    expect(served[1]).toContain('mission.started')
+    expect(served[3]).toContain('bonjour de mission')
+    for (const text of served) {
+      expect(text).not.toContain('ses_secret_trace')
+      expect(text).not.toContain('ses_secret_mission')
+    }
+  })
+
+  it('on a team instance: the gestures follow the role table, the owner\'s lane included; a computer starts for a person of the space', async () => {
+    const { read, ask, channel } = await team()
+    const writes = async (email: string) => ((await read('/channels', email, false)).channels as (Channel & { can: unknown })[])
+      .find(one => one.id === channel.id)?.can
+    expect(await writes(owner)).toEqual({ context: true, coordination: true })
+    expect(await writes(viewer)).toEqual({ context: false, coordination: false })
+    // The owner's own lane: the same rule, served with it.
+    const lane = ((await read('/channels', owner, false)).channels as (Channel & { can: unknown })[]).find(one => one.kind === 'solo')
+    expect(lane?.can).toEqual({ context: true, coordination: true })
+    expect(((await read(`/channels/${channel.id}`, viewer, false)).channel as { can: unknown }).can).toEqual({ context: false, coordination: false })
+    // machine/start: a stranger the proxy let through is refused before the sidecar; a viewer gets past the right.
+    const stranger = await ask('POST', '/me/machine/start', 'inconnu@datanalysis.re', false)
+    expect(stranger.status).toBe(403)
+    expect((await ask('POST', '/me/machine/start', viewer, false)).status).not.toBe(403)
   })
 })

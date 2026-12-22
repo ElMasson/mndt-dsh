@@ -496,7 +496,6 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       return respond(502, { error: failed?.error ?? 'Erreur pendant l’exécution.', mission: failed })
     }
   }
-  /** @param channelId - a channel. @param identity - the caller. @returns it, when they are a member. */
   /**
    * What the reader may write of a channel that has no read of its own (contrat-contexte-get.md):
    * its context and its coordination, both owners and admins only (rights.write), as their POST
@@ -510,6 +509,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     const may = table.ok && can(table.grants, identity, 'rights.write').allowed
     return { context: may, coordination: may }
   }
+  /** @param channelId - a channel. @param identity - the caller. @returns it, when they are a member. */
   const memberChannel = async (channelId: string, identity: string): Promise<Channel | undefined> => {
     const channel = await service.channel(channelId)
     return channel !== undefined && channel.members.includes(identity) ? channel : undefined
@@ -770,8 +770,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
     // ---- channels
     if (request.method === 'GET' && parts.length === 1) {
-      const can = await channelWrites(identity)
-      return respond(200, { channels: (await service.channelsOf(identity)).map(channel => ({ ...channel, can })) })
+      const writes = await channelWrites(identity)
+      return respond(200, { channels: (await service.channelsOf(identity)).map(channel => ({ ...channel, can: writes })) })
     }
     if (request.method === 'POST' && parts.length === 1) {
       const denied = await authorise(identity, 'workflows.write')
@@ -960,7 +960,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * has that shell (the gateway's x-mndt-shell, the tenant's owner; solo: the person
    * at the workstation). Anyone else gets every field but that one.
    */
-  return async function served(request: MndtApiRequest): Promise<MndtApiResponse> {
+  return async function answerForReader(request: MndtApiRequest): Promise<MndtApiResponse> {
     const answer = await handle(request)
     const shell = !teamInstance || request.headers?.['x-mndt-shell'] === '1'
     return shell || answer.file !== undefined ? answer : { ...answer, body: withoutSessions(answer.body) }

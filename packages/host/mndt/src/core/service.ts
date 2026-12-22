@@ -741,7 +741,8 @@ export class WorkbenchService {
       const next: Mission = { ...mission, status: 'running', sessionId, startedAt: at }
       return {
         state: { ...state, missions: state.missions.map(candidate => (candidate.id === id ? next : candidate)) },
-        event: { at, actor: mission.createdBy, action: 'mission.started', subject: id, detail: sessionId },
+        // Never the session in the journal: its id opens the raw trace (A3 diagnostic, 22/12).
+        event: { at, actor: mission.createdBy, action: 'mission.started', subject: id },
         value: next,
       }
     })
