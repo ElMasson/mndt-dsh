@@ -297,7 +297,7 @@ describe('edges of the thread (C on α, 22/12)', () => {
     expect(screen.queryByTestId('loose-card')).toBeNull()
   })
 
-  it('older than the whole page: decided, it waits for its page; pending, it stays in sight', async () => {
+  it('older than the 200 messages read (no way back yet, ticket of the 13th): decided, not shown, as its message; pending, in sight', async () => {
     const feed = await draw(
       team,
       [message(team, 'msg_5', 50, 'Bonjour'), message(team, 'msg_6', 60, 'Merci')],
@@ -308,6 +308,30 @@ describe('edges of the thread (C on α, 22/12)', () => {
     )
     expect(screen.queryByText(/Ancienne décidée/u)).toBeNull()
     expect(order(feed, ['Ancienne en attente', 'Bonjour', 'Merci'])).toEqual(['Ancienne en attente', 'Bonjour', 'Merci'])
+  })
+
+  it('its message absent, then read by the next poll: the card goes under it, once', async () => {
+    const chat = createMockChat(
+      { you, agents: [], channels: [team], messages: [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_3', 40, 'Merci')] },
+      () => t0 + 3_600_000,
+    )
+    const changes = vi.spyOn(chat, 'changes').mockResolvedValue({ messages: [message(team, 'msg_2', 20, 'La question')], cursor: at(41) })
+    render(
+      <ChannelThread
+        chat={chat} channel={team} agents={[]} cards={[note(team, 'apr_1', 21, 'Hors page.', { messageId: 'msg_2' })]} canDecide
+        onDecide={vi.fn(async () => undefined)} names={{ [duke]: 'duke' }} t={chatFrench} pollMs={50}
+      />,
+    )
+    await screen.findByText('Bonjour', {}, { timeout: 5000 })
+    expect(screen.getByTestId('loose-card').textContent).toContain('Hors page.')
+    await screen.findByText('La question', {}, { timeout: 5000 })
+    expect(changes).toHaveBeenCalled()
+    expect(screen.queryByTestId('loose-card')).toBeNull()
+    expect(screen.getAllByText(/Hors page\./u)).toHaveLength(1)
+    const feed = screen.getByTestId('chat-thread')
+    expect(order(feed, ['Bonjour', 'La question', 'Merci'])).toEqual(['Bonjour', 'La question', 'Merci'])
+    const asked = [...feed.querySelectorAll('.mw-feed-item')].find(item => item.textContent.includes('La question'))
+    expect(asked?.textContent).toContain('Hors page.')
   })
 
   it('a card without a date: at the head, never dropped', async () => {

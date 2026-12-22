@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * β, the bound of a message and the vault, on the screen:
- * - a text over the core's bound (MAX_MASKED_LENGTH, 64 Ki characters) is refused before it is sent,
+ * - a text over the core's bound (MAX_MASKED_LENGTH, 64 Ki UTF-16 code units, its `length`) is refused before it is sent,
  *   in « Message trop long. », the composer keeping it to shorten, in a lane and in a channel;
  * - every 413 the core answers, coded or not, reads « Message trop long. »;
  * - `vault-unavailable` on a send reads the fixed sentence, never the core's.
@@ -66,8 +66,28 @@ describe('a message over the core\'s bound', { timeout: 20_000 }, () => {
     await vi.waitFor(() => { expect(post).toHaveBeenCalledTimes(1) })
   })
 
-  it('the bound is the core\'s: 64 Ki characters', () => {
+  it('the bound is the core\'s: 64 Ki UTF-16 code units', () => {
     expect(MAX_MESSAGE_LENGTH).toBe(64 * 1024)
+  })
+
+  // An emoji is two UTF-16 units: counted as the core counts it (`text.length`), never as one character.
+  it('emojis just under the bound: sent', async () => {
+    const { box, post } = await composer('team')
+    const under = '😀'.repeat(MAX_MESSAGE_LENGTH / 2)
+    expect(under.length).toBe(MAX_MESSAGE_LENGTH)
+    fireEvent.change(box, { target: { value: under } })
+    send()
+    await vi.waitFor(() => { expect(post).toHaveBeenCalledTimes(1) })
+  })
+
+  it('emojis just over the bound (fewer characters than the bound, more units): refused', async () => {
+    const { box, post } = await composer('team')
+    const over = `${'😀'.repeat(MAX_MESSAGE_LENGTH / 2)}x`
+    expect(Array.from(over).length).toBeLessThan(MAX_MESSAGE_LENGTH)
+    fireEvent.change(box, { target: { value: over } })
+    send()
+    expect((await screen.findByRole('alert')).textContent).toBe('Message trop long.')
+    expect(post).not.toHaveBeenCalled()
   })
 })
 

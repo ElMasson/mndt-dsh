@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatAgent, ChatChannel } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
@@ -279,7 +279,9 @@ describe('a note to move shows its text, read as the reader may read it (beta, t
     const readNotes = vi.fn(async () => ({ notes: [{ ...note, id: 'mem_8' }] }))
     show(readNotes)
     await waitFor(() => { expect(readNotes).toHaveBeenCalledTimes(1) })
-    await Promise.resolve()
+    // A stable state before asserting an absence: the read resolved, and its update flushed.
+    await act(async () => { await readNotes.mock.results[0]?.value })
+    expect(screen.getByTestId('chat-card')).toBeTruthy()
     expect(screen.queryByTestId('memory-scope-text')).toBeNull()
     expect(screen.queryByTestId('memory-scope-unread')).toBeNull()
   })

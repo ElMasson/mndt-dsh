@@ -190,6 +190,31 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     expect(screen.queryByRole('button', { name: 'Plus sur cette note' })).toBeNull()
   })
 
+  it('to a direct: its people named, never « dans » a person', async () => {
+    show([note('n1', 'person', you, 'Je préfère le matin')])
+    fireEvent.click(await more())
+    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    fireEvent.change(within(screen.getByTestId('memory-share')).getByRole('combobox'), { target: { value: 'chn_dm' } })
+    expect(screen.getByTestId('memory-share-readers').textContent).toBe('Cette note sera lue par Stéphane, Sophie.')
+  })
+
+  it('« Partager » clicked twice: one call', async () => {
+    let release: () => void = () => undefined
+    const shareNote = vi.fn(async () => new Promise<void>((resolve) => { release = resolve }))
+    show([note('n1', 'person', you, 'Je préfère le matin')], { shareNote })
+    fireEvent.click(await more())
+    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    const box = screen.getByTestId('memory-share')
+    fireEvent.change(within(box).getByRole('combobox'), { target: { value: 'chn_1' } })
+    const button = within(box).getByRole('button', { name: 'Partager' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(shareNote).toHaveBeenCalledTimes(1)
+    release()
+    expect(await screen.findByTestId('memory-shared')).toBeTruthy()
+    expect(shareNote).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ['not-personal', 403, 'Seule une note personnelle se partage ainsi.'],
     ['not-author', 403, 'Seul l\'auteur d\'une note la partage.'],
