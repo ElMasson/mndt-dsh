@@ -21,7 +21,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import type { VaultKey } from './vault.ts'
 
 /** Why the key is not loaded, by category: the operator's log says it, never the answer. */
-export type VaultKeyCause = 'unconfigured' | 'absent' | 'unreadable' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed' | 'too-many-versions'
+export type VaultKeyCause = 'unconfigured' | 'unsafe-env' | 'absent' | 'unreadable' | 'exposed' | 'unreachable' | 'unauthorized' | 'not-found' | 'malformed' | 'too-many-versions'
 
 /** What is said of the reader's file, by cause. */
 const READER_FILE_SAID: Readonly<Record<'absent' | 'unreadable' | 'malformed' | 'exposed', string>> = {
@@ -56,6 +56,26 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const REGION = /^[a-z]{2}-[a-z]{3}$/
 /** An origin: https, a host and maybe a port; no path, no credential, no query. */
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/
+
+/** What the image itself sets in NODE_OPTIONS (Dockerfile.workbench): the only options taken outside a rehearsal. */
+const IMAGE_NODE_OPTION = /^--(max-old-space-size=\d+|experimental-strip-types)$/
+
+/**
+ * What would let the vault's key be read without checking Secret Manager's TLS (C on the
+ * integration, V4): outside a rehearsal, NODE_TLS_REJECT_UNAUTHORIZED other than 1,
+ * NODE_EXTRA_CA_CERTS, or a NODE_OPTIONS beyond the image's own. model.env reaches the
+ * workbench's environment and may be changed after the render: checked at the run.
+ * @param env - the workbench's environment.
+ * @returns the variable's name (never its value), or undefined when there is none.
+ */
+export function unsafeVaultEnv(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  if (env.MNDT_REHEARSAL === '1') return undefined
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED !== undefined && env.NODE_TLS_REJECT_UNAUTHORIZED !== '1') return 'NODE_TLS_REJECT_UNAUTHORIZED'
+  if (env.NODE_EXTRA_CA_CERTS !== undefined && env.NODE_EXTRA_CA_CERTS !== '') return 'NODE_EXTRA_CA_CERTS'
+  const options = (env.NODE_OPTIONS ?? '').split(/\s+/).filter(option => option !== '')
+  if (options.some(option => !IMAGE_NODE_OPTION.test(option))) return 'NODE_OPTIONS'
+  return undefined
+}
 
 /**
  * @param env - the workbench's environment.
@@ -128,6 +148,7 @@ interface KeysRead {
 export class VaultKeySource {
   readonly #readerFile: string | undefined
   readonly #api: string
+  readonly #unsafeEnv: string | undefined
   readonly #fetch: typeof fetch
   readonly #warn: (line: string) => void
   readonly #retryMs: number
@@ -148,12 +169,15 @@ export class VaultKeySource {
     readonly readerFile?: string | undefined
     /** The API's origin (vaultApiOf); Scaleway's by default. */
     readonly api?: string
+    /** A variable of the environment that refuses the reader (unsafeVaultEnv): its name alone. */
+    readonly unsafeEnv?: string | undefined
     readonly fetch?: typeof fetch
     readonly warn: (line: string) => void
     readonly retryMs?: number
   }) {
     this.#readerFile = options.readerFile === '' ? undefined : options.readerFile
     this.#api = options.api ?? SCALEWAY_API
+    this.#unsafeEnv = options.unsafeEnv
     this.#fetch = options.fetch ?? fetch
     this.#warn = options.warn
     this.#retryMs = options.retryMs ?? VAULT_KEY_RETRY_MS
@@ -209,6 +233,14 @@ export class VaultKeySource {
       this.#cause = outcome.cause
       this.#say('mndt: no vault reader (MNDT_VAULT_READER_FILE): the personal connections are off')
       return false
+    } else if (outcome.cause === 'unsafe-env') {
+      this.#key = undefined
+      this.#older = []
+      this.#cause = outcome.cause
+      const named = 'detail' in outcome ? outcome.detail : 'a variable'
+      this.#say(`mndt: vault reader refused: ${named} is set in the workbench's environment (Secret Manager's TLS would not be checked); `
+        + 'remove it from model.env and restart the workbench; no personal connection is usable')
+      return false
     } else if (outcome.cause === 'absent' || outcome.cause === 'unreadable' || outcome.cause === 'exposed' || (outcome.cause === 'malformed' && 'detail' in outcome)) {
       // The reader's file itself: said with what is wrong, never a value.
       this.#key = undefined
@@ -251,6 +283,7 @@ export class VaultKeySource {
   /** @returns the keys read (the latest, then the other enabled versions), or why not. */
   async #read(): Promise<KeysRead | { readonly cause: VaultKeyCause; readonly detail?: string }> {
     if (this.#readerFile === undefined) return { cause: 'unconfigured' }
+    if (this.#unsafeEnv !== undefined) return { cause: 'unsafe-env', detail: this.#unsafeEnv }
     let text: string
     try {
       // A plain file (never a link nor a folder), its owner's alone (mode 600 or stricter): else refused, never used.

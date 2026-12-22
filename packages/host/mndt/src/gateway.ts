@@ -6,7 +6,7 @@
  * service, so the page and the HTTP face never disagree about the state, and it
  * starts the HTTP face only when the deployment gives it a port.
  */
-import { ConnectionVault, missingConnections, vaultApiOf, VaultKeySource } from './connections/index.ts'
+import { ConnectionVault, missingConnections, unsafeVaultEnv, vaultApiOf, VaultKeySource } from './connections/index.ts'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -331,7 +331,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     const vaultApi = vaultApiOf(process.env)
     if (vaultApi.rehearsal) warnOperator(ctx, `mndt: REHEARSAL: the vault's key is read from ${vaultApi.api}, not Scaleway`)
     const vaultKey = new VaultKeySource({
-      readerFile: process.env.MNDT_VAULT_READER_FILE, api: vaultApi.api, warn: (line) => { warnOperator(ctx, line) },
+      readerFile: process.env.MNDT_VAULT_READER_FILE, api: vaultApi.api, unsafeEnv: unsafeVaultEnv(process.env),
+      warn: (line) => { warnOperator(ctx, line) },
     })
     const vault = new ConnectionVault(join(dirname(this.statePath), 'vault'), () => vaultKey.keys())
     ctx.effect(() => {

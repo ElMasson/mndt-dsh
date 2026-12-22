@@ -16,7 +16,7 @@ import type { TurnScheduler } from '../src/turns.ts'
 import {
   CONNECTIONS, ConnectionBusy, ConnectionVault, keyOf, keyShape, keysOf, maskPastedKeys, MASKED, MAX_KNOWN_KEYS, MAX_KEY_LENGTH,
   MAX_MASKED_LENGTH, MessageTooLong, missingConnections, myConnections, readerOf, teamConnections, TooManyConnections, VaultDamaged,
-  VaultKeySource, readerProblem, vaultApiOf,
+  VaultKeySource, readerProblem, unsafeVaultEnv, vaultApiOf,
   VaultUnavailable,
 } from '../src/connections/index.ts'
 import type { VaultKey } from '../src/connections/index.ts'
@@ -275,6 +275,29 @@ describe('the vault key from Secret Manager', () => {
     expect(await load(reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`))).toBe('unreachable')
     expect(said).toContain('mndt: Secret Manager not reached (TypeError ENOTFOUND)')
     expect(said.join('\n')).not.toContain(TOKEN)
+  })
+
+  it('outside a rehearsal, an environment that would skip Secret Manager\'s TLS refuses the reader, named, never its value (C on the integration, V4)', async () => {
+    // The image's own NODE_OPTIONS (Dockerfile.workbench) is no reason.
+    expect(unsafeVaultEnv({ NODE_OPTIONS: '--max-old-space-size=3072' })).toBeUndefined()
+    expect(unsafeVaultEnv({ NODE_OPTIONS: '--experimental-strip-types --max-old-space-size=6144' })).toBeUndefined()
+    expect(unsafeVaultEnv({ NODE_TLS_REJECT_UNAUTHORIZED: '1' })).toBeUndefined()
+    expect(unsafeVaultEnv({ NODE_TLS_REJECT_UNAUTHORIZED: '0' })).toBe('NODE_TLS_REJECT_UNAUTHORIZED')
+    expect(unsafeVaultEnv({ NODE_EXTRA_CA_CERTS: '/tmp/evil.pem' })).toBe('NODE_EXTRA_CA_CERTS')
+    expect(unsafeVaultEnv({ NODE_OPTIONS: '--max-old-space-size=3072 --use-openssl-ca' })).toBe('NODE_OPTIONS')
+    // A rehearsal trusts its own stand-in's certificate.
+    expect(unsafeVaultEnv({ MNDT_REHEARSAL: '1', NODE_EXTRA_CA_CERTS: '/opt/vault-tls/cert.pem' })).toBeUndefined()
+    const said: string[] = []
+    let asked = false
+    const fetcher = (async () => { asked = true; return new Response('{}') }) as unknown as typeof fetch
+    const source = new VaultKeySource({ readerFile: reader(`SCW_SECRET_KEY=${TOKEN}\nMNDT_VAULT_SECRET_ID=${ID}\n`), fetch: fetcher,
+      unsafeEnv: unsafeVaultEnv({ NODE_TLS_REJECT_UNAUTHORIZED: '0' }), warn: line => said.push(line), retryMs: 3_600_000 })
+    expect(await source.load()).toBe(false)
+    expect(source.cause()).toBe('unsafe-env')
+    expect(asked).toBe(false)
+    expect(said.at(-1)).toContain('vault reader refused: NODE_TLS_REJECT_UNAUTHORIZED is set')
+    expect(said.join()).not.toContain(TOKEN)
+    source.stop()
   })
 
   it('a reader file others may read is refused, never used (exposed)', async () => {
@@ -910,7 +933,7 @@ describe('the routes, the card and the grid', () => {
     expect((await call('DELETE', '/me/connections/oldtool', 'lea')).status).toBe(204)
     expect(existsSync(join(folder, 'oldtool.json'))).toBe(false)
     expect((await call('POST', `/channels/${channel.id}/messages`, 'lea', { text: 'bonjour' })).status).toBe(201)
-    // A name the member holds no file of stays refused, never a path built from it; a malformed escape is a 400.
+    // A name the member holds no file of stays refused, never a path built from it; a malformed escape too (404).
     expect((await call('DELETE', '/me/connections/..%2Fetc', 'lea')).body).toMatchObject({ code: 'not-in-catalog' })
     const malformed = await call('DELETE', '/me/connections/%E0', 'lea')
     expect([malformed.status, malformed.body.code]).toEqual([404, 'not-in-catalog'])
