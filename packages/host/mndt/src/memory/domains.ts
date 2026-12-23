@@ -32,7 +32,7 @@ export const DOMAINS_SENTENCES: Readonly<Record<DomainsRefusal['code'], string>>
   invalid: 'il faut la liste des domaines et la version lue ; un domaine : minuscules, chiffres et tirets, 32 caractères au plus',
   'unknown-member': 'cette personne n’a pas de rôle dans l’équipe',
   'unknown-domain': 'un de ces domaines n’existe pas dans l’espace',
-  'domains-changed': 'ses domaines ont changé depuis votre lecture : relisez-les',
+  'domains-changed': 'ses domaines ont changé depuis ta lecture : relis-les',
   removed: 'ce domaine a été supprimé : son nom ne se reprend pas, pour ne pas rouvrir ses anciennes notes',
 }
 
@@ -203,7 +203,7 @@ export function setMemberDomains(
     const index = table.grants.findIndex(row => isRow(row) && row.subject.trim().toLowerCase() === who)
     if (index < 0) throw new DomainsRefusal('unknown-member', `${who} n’a pas de rôle dans l’équipe`)
     const row = table.grants[index] as Record<string, unknown>
-    if (versionOf(row) !== version) throw new DomainsRefusal('domains-changed', 'ses domaines ont changé depuis votre lecture : relisez-les')
+    if (versionOf(row) !== version) throw new DomainsRefusal('domains-changed', 'ses domaines ont changé depuis ta lecture : relis-les')
     const next = { ...row, domains: wanted, domainsVersion: versionOf(row) + 1 }
     await replaceJson(grantsPath, { ...table, grants: table.grants.map((other, i) => (i === index ? next : other)) })
     return { domains: wanted, version: versionOf(row) + 1 }

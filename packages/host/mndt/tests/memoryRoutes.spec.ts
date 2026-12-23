@@ -129,7 +129,7 @@ describe.skipIf(unavailable !== undefined)('the memory routes on a base', { time
     expect(page.memories.map(note => note.text)).not.toContain('Budget validé.')
     const outside = await service.createChannel({ title: 'Ailleurs', members: [viewer] }, viewer)
     expect(outside.members).not.toContain(owner)
-    expect((await post('owner', { scope: 'group', channelId: outside.id, kind: 'fact', text: 'x' })).body).toEqual({ error: 'cette note sort de vos droits', code: 'not-allowed' })
+    expect((await post('owner', { scope: 'group', channelId: outside.id, kind: 'fact', text: 'x' })).body).toEqual({ error: 'cette note sort de tes droits', code: 'not-allowed' })
     expect((await post('owner', { scope: 'group', kind: 'fact', text: 'x' })).status).toBe(400)
   })
 
@@ -235,7 +235,7 @@ describe.skipIf(unavailable !== undefined)('the domains (memory PR 3): the catal
     expect(await texts('viewer')).toContain('La trésorerie tient trois mois.')
     // A change on the version read before: refused, said.
     expect(await call('owner', 'POST', `/members/${viewer}/domains`, { domains: [], version: 0 }))
-      .toEqual({ status: 409, body: { error: 'ses domaines ont changé depuis votre lecture : relisez-les', code: 'domains-changed' } })
+      .toEqual({ status: 409, body: { error: 'ses domaines ont changé depuis ta lecture : relis-les', code: 'domains-changed' } })
     const catalog = (await call('viewer', 'GET', '/domains')).body as { domains: { id: string; members: string[] }[]; suggestions: { id: string }[] }
     expect(catalog.domains).toEqual([{ id: 'finance', label: 'Finance', members: [owner, viewer] }])
     expect(catalog.suggestions.map(domain => domain.id)).not.toContain('finance')
