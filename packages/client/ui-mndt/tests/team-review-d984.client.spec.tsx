@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+/**
+ * The review of d984bc33d9 (23/12): « Tu es seul » only on a list really read; the trace's steps name
+ * the agents' computer; one time zone on Tâches planifiées; one way into a trace on the advanced page.
+ */
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ChatChannel, ChatMessage } from '../src/client/chat.ts'
+import { chatFrench } from '../src/client/chatLocales.ts'
+import { CollabPage } from '../src/client/CollabPage.tsx'
+import type { MemberRow, MndtFace, PageStateRow } from '../src/client/face.ts'
+import { createMockChat } from '../src/client/mockChat.ts'
+import { indentOf, stepName } from '../src/client/turnTrace.tsx'
+import type { ScheduleFace } from '../src/client/schedule.tsx'
+import { ScheduledScreen } from '../src/client/scheduledScreen.tsx'
+
+afterEach(cleanup)
+
+const you = 'stephane@datanalysis.re'
+const sophie = 'sophie@datanalysis.re'
+const at = '2026-12-23T08:00:00.000Z'
+const channelOf = (over: Partial<ChatChannel>): ChatChannel => ({
+  id: 'chn_x', name: 'x', title: '', kind: 'solo', members: [you], agents: [], connectors: [], createdBy: you, createdAt: at, ...over,
+})
+const lane = channelOf({ id: 'lane_1', name: 'lane' })
+
+describe('« Tu es seul dans cet espace »: only on a list read', () => {
+  const page = async (members: () => Promise<readonly MemberRow[]>, state?: () => Promise<PageStateRow>): Promise<void> => {
+    const row: PageStateRow = { you, canWrite: true, canAdmin: false, missions: [], briefs: [], approvals: [], memories: [] }
+    const api = new Proxy({}, {
+      get: (_target, key) => {
+        if (key === 'state') return state ?? (async () => row)
+        if (key === 'members') return members
+        if (key === 'search') return async () => ({ hits: [], memoryUnavailable: false })
+        return async () => { throw new Error('non utilise') }
+      },
+    }) as MndtFace
+    const chat = createMockChat({ you, agents: [], channels: [lane], directs: { members: [sophie], maxMembers: 4 } }, () => Date.parse(at))
+    render(<CollabPage api={api} chat={chat} tc={chatFrench} team={{ names: {} }} />)
+    const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
+    fireEvent.click(await within(rail).findByRole('button', { name: 'Nouveau message' }))
+    await screen.findByText('Nouveau message', { selector: 'h1' })
+  }
+
+  it('the members cannot be read: never « seul », the list is said unreadable', async () => {
+    await page(async () => { throw new Error('down') })
+    expect(screen.queryByTestId('direct-space-alone')).toBeNull()
+    expect(await screen.findByTestId('direct-members-unread')).toBeTruthy()
+    expect(screen.getByTestId('direct-members-unread').textContent).toBe('La liste des membres n\'est pas lisible pour l\'instant.')
+  })
+
+  it('a list read empty, or without the reader: never « seul »', async () => {
+    await page(async () => [])
+    expect(screen.queryByTestId('direct-space-alone')).toBeNull()
+    cleanup()
+    await page(async () => [{ subject: 'autre@datanalysis.re', role: 'owner' }])
+    expect(screen.queryByTestId('direct-space-alone')).toBeNull()
+  })
+
+  it('the reader alone in a list read: « seul »', async () => {
+    await page(async () => [{ subject: 'Stephane@DATANALYSIS.re', role: 'owner' }])
+    expect(await screen.findByTestId('direct-space-alone')).toBeTruthy()
+    expect(screen.queryByTestId('direct-members-unread')).toBeNull()
+  })
+
+  it('the space itself cannot be read: never « seul »', async () => {
+    await page(async () => [{ subject: you, role: 'owner' }], async () => { throw new Error('down') }).catch(() => undefined)
+    expect(screen.queryByTestId('direct-space-alone')).toBeNull()
+  })
+})
+
+describe('a trace step names the agents\' computer as the page does', () => {
+  it('« machine » reads « Ordinateur des agents »; another connector keeps its name', () => {
+    expect(stepName({ code: 'tool', tool: { connector: 'machine', name: 'screenshot' } }, chatFrench)).toBe('Ordinateur des agents : screenshot')
+    expect(stepName({ code: 'tool', tool: { connector: 'qonto', name: 'list_transactions' } }, chatFrench)).toBe('Qonto : list_transactions')
+  })
+})
+
+describe('Tâches planifiées: the zone the page says is the zone of every time', () => {
+  it('the registry serves no zone, the tasks do: the last and next runs are in the tasks\' zone too', async () => {
+    // 05:00 UTC: 14:00 in Tokyo, never the browser's hour.
+    const ran = '2026-12-23T05:00:00.000Z'
+    const api = {
+      automations: async () => ({ items: [{ id: 'auto_r', name: 'Relance', at: '14:00', enabled: true, lastRunAt: ran, nextRunAt: '2026-12-24T05:00:00.000Z' }] }),
+    }
+    const face: ScheduleFace = {
+      schedules: async () => [{
+        id: 'sch_1', title: 'Point', agentId: 'agt_1', state: 'active', nextRuns: [], timeZone: 'Asia/Tokyo',
+        destination: { kind: 'lane', member: you }, can: { pause: false, resume: false, delete: false, run: false },
+      }],
+    }
+    render(
+      <ScheduledScreen
+        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations
+        tasks={{ face, agents: [], where: () => 'ma lane' }}
+      />,
+    )
+    await screen.findByTestId('schedule-row')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures de cette page : heure de Asia/Tokyo.')
+    expect(screen.getByTestId('scheduled-last').textContent).toMatch(/14:00/u)
+    expect(screen.getByTestId('scheduled-next').textContent).toMatch(/14:00/u)
+  })
+})
+
+describe('the advanced page: one way into a turn\'s trace', () => {
+  it('the new trace line under the answer, and no older « Trace » button beside it', async () => {
+    const asking: ChatMessage = {
+      id: 'msg_1', channelId: 'lane_1', author: { kind: 'human', email: you }, text: '@assistant le point ?', mentions: ['agt_1'],
+      turns: [{ id: 'trn_1', agentId: 'agt_1', status: 'done', sessionId: 'ses_1', startedAt: at, finishedAt: '2026-12-23T08:00:20.000Z', traceSteps: 2, traceReasoning: true }],
+      createdAt: at, updatedAt: at,
+    }
+    const answer: ChatMessage = {
+      id: 'msg_2', channelId: 'lane_1', author: { kind: 'agent', agentId: 'agt_1' }, replyTo: 'msg_1', text: 'Voici le point.',
+      mentions: [], createdAt: '2026-12-23T08:00:20.000Z', updatedAt: '2026-12-23T08:00:20.000Z',
+    }
+    const trace = {
+      turnId: 'trn_1', status: 'done', startedAt: at, finishedAt: '2026-12-23T08:00:20.000Z', kept: true,
+      steps: [{ id: 's1', at, code: 'reasoning', type: 'reasoning', text: 'Je regarde.' }, { id: 's2', at, code: 'call-answer', type: 'call', part: 'answer' }],
+    }
+    const row: PageStateRow = { you, canWrite: true, canAdmin: true, role: 'owner', missions: [], briefs: [], approvals: [], memories: [] }
+    const api = new Proxy({}, {
+      get: (_target, key) => {
+        if (key === 'state') return async () => row
+        if (key === 'members') return async () => [{ subject: you, role: 'owner' }]
+        if (key === 'search') return async () => ({ hits: [], memoryUnavailable: false })
+        return async () => { throw new Error('non utilise') }
+      },
+    }) as MndtFace
+    const chat = createMockChat({ you, agents: [], channels: [lane], messages: [asking, answer], traces: { trn_1: trace } }, () => Date.parse('2026-12-23T08:01:00.000Z'))
+    render(<CollabPage api={api} chat={chat} tc={chatFrench} openTrace={vi.fn()} />)
+    const thread = await screen.findByTestId('advanced-thread', {}, { timeout: 5000 })
+    await within(thread).findByText('Voici le point.', {}, { timeout: 5000 })
+    expect(within(thread).getAllByRole('button', { name: /Réflexion/u })).toHaveLength(1)
+    expect(within(thread).queryByTestId('turn-trace')).toBeNull()
+  })
+})
+
+describe('nested steps: their indent is capped', () => {
+  it('16 px a level up to 4 levels, then no deeper (a phone never overflows)', () => {
+    expect([0, 1, 2, 4, 5, 12].map(indentOf)).toEqual([0, 16, 32, 64, 64, 64])
+  })
+})
+
+void vi

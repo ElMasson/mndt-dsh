@@ -14,6 +14,7 @@ import { ChatRefusal } from './chat.ts'
 import type { ChatFace, ChatTurn } from './chat.ts'
 import type { ChatKey, ChatTranslate } from './chatLocales.ts'
 import { isOpen } from './thread.ts'
+import { connectorLabel } from './connectorLabel.ts'
 
 /** How often an unfolded trace of a running turn is read again. */
 export const TRACE_POLL_MS = 2000
@@ -263,7 +264,7 @@ export function stepName(
     case 'tool':
       if (step.tool !== undefined)
         return t('traceStepTool', {
-          connector: connectorName(step.tool.connector),
+          connector: connectorName(step.tool.connector, t),
           tool: step.tool.name,
         })
       return step.label ?? t('traceStepOther')
@@ -274,9 +275,14 @@ export function stepName(
   }
 }
 
-/** « qonto » → « Qonto »: the connector's server, as a name. */
-const connectorName = (server: string): string =>
-  `${server.charAt(0).toUpperCase()}${server.slice(1)}`
+/**
+ * « machine » → « Ordinateur des agents » (the page's name, as everywhere); « qonto » → « Qonto »: a
+ * connector with no name of its own, its server's, capitalised.
+ */
+const connectorName = (server: string, t: ChatTranslate): string => {
+  const label = connectorLabel(server, t)
+  return label !== server ? label : `${server.charAt(0).toUpperCase()}${server.slice(1)}`
+}
 
 /**
  * How long each step took: its own measure, and nothing else. Never from the times of its neighbours:
@@ -290,6 +296,14 @@ function durations(steps: readonly TraceStep[]): ReadonlyMap<string, number> {
     if (!step.masked && step.durationMs !== undefined) out.set(step.id, step.durationMs)
   }
   return out
+}
+
+/** The deepest a step is drawn indented: deeper, it stays at this level (no overflow on a phone). */
+const MAX_INDENT_LEVELS = 4
+
+/** @param depth - a step's depth under its calls. @returns its left margin in pixels, 16 a level, capped. */
+export function indentOf(depth: number): number {
+  return Math.min(Math.max(0, depth), MAX_INDENT_LEVELS) * 16
 }
 
 /**
@@ -354,7 +368,7 @@ function Step(props: {
   if (step.masked) {
     // Nothing else: no name, no tool, no duration.
     return (
-      <li className="mw-trace-step" data-testid="trace-step" data-masked="true" data-depth={props.depth} style={{ marginLeft: props.depth * 16 }}>
+      <li className="mw-trace-step" data-testid="trace-step" data-masked="true" data-depth={props.depth} style={{ marginLeft: indentOf(props.depth) }}>
         {stepName(step, t)}
       </li>
     )
@@ -380,7 +394,7 @@ function Step(props: {
       data-code={step.code}
       data-sub={step.parent === undefined ? undefined : 'true'}
       data-depth={props.depth}
-      style={{ marginLeft: props.depth * 16 }}
+      style={{ marginLeft: indentOf(props.depth) }}
     >
       {!hasBody ? (
         <span>{head}</span>
