@@ -36,7 +36,7 @@ const draw = async (
   render(
     <ChannelThread
       chat={chat} channel={channel} agents={[]} cards={cards} canDecide onDecide={vi.fn(async () => undefined)}
-      t={chatFrench} pollMs={10_000} firstPage={firstPage}
+      t={chatFrench} pollMs={10_000}
     />,
   )
   await screen.findByText(messages.at(-1)?.text ?? '', {}, { timeout: 5000 })

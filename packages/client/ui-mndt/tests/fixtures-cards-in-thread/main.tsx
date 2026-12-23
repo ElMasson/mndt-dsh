@@ -120,7 +120,7 @@ function view(): ReactNode {
     return (
       <ChannelThread
         chat={chat} channel={compta} agents={[]} cards={cards} canDecide onDecide={async () => undefined}
-        names={names} you={you} t={chatFrench} pollMs={60_000} firstPage={12}
+        names={names} you={you} t={chatFrench} pollMs={60_000}
       />
     )
   }

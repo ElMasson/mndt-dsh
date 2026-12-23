@@ -816,6 +816,8 @@ export const chatEn = {
   // A turn's thinking and trajectory, under its answer (traces, 23/12).
   traceLine: 'Thinking · {duration} · {steps}',
   traceLineRunning: 'Thinking now · {steps}',
+  traceLineGone: 'Thinking · {duration}',
+  traceLineBare: 'Thinking',
   traceStepsOne: '1 step',
   traceStepsMany: '{n} steps',
   traceShow: 'Show the steps',
@@ -1666,6 +1668,8 @@ export const chatFr: Record<ChatKey, string> = {
   scheduleBriefingKept: 'Le briefing du matin se suspend, il ne se supprime pas.',
   traceLine: 'Réflexion · {duration} · {steps}',
   traceLineRunning: 'Réflexion en cours · {steps}',
+  traceLineGone: 'Réflexion · {duration}',
+  traceLineBare: 'Réflexion',
   traceStepsOne: '1 étape',
   traceStepsMany: '{n} étapes',
   traceShow: 'Afficher les étapes',

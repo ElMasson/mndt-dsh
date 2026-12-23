@@ -427,6 +427,8 @@ export function TurnTraceLine(props: {
   const [ownOpen, setOwnOpen] = useState(false)
   const open = props.open ?? ownOpen
   const [held, setRead] = useState<Read>({ state: 'idle' })
+  // Known as no longer kept: remembered when folded, so the line stops announcing steps there are no more of.
+  const [goneOf, setGoneOf] = useState<string | undefined>(undefined)
   const panel = useId()
   const running = isOpen(turn)
   // What was read is this line's only while it reads the same turn of the same message, in the same channel.
@@ -451,11 +453,17 @@ export function TurnTraceLine(props: {
         const trace = traceOf(await reading.call(chat, channelId, messageId, turn.id))
         if (!live) return
         if (trace === undefined) setRead({ state: 'unreadable', of })
-        else setRead(trace.kept ? { state: 'shown', of, trace } : { state: 'gone', of })
+        else if (trace.kept) setRead({ state: 'shown', of, trace })
+        else {
+          setRead({ state: 'gone', of })
+          setGoneOf(of)
+        }
       } catch (failure) {
         if (!live) return
         // None kept, gone, or not the reader's to see: said as no longer kept, never as an error.
-        setRead(failure instanceof ChatRefusal && failure.status === 404 ? { state: 'gone', of } : { state: 'unreadable', of })
+        const gone = failure instanceof ChatRefusal && failure.status === 404
+        setRead(gone ? { state: 'gone', of } : { state: 'unreadable', of })
+        if (gone) setGoneOf(of)
       } finally {
         busy = false
       }
@@ -490,13 +498,16 @@ export function TurnTraceLine(props: {
     turn.startedAt !== undefined && turn.finishedAt !== undefined
       ? Date.parse(turn.finishedAt) - Date.parse(turn.startedAt)
       : Number.NaN
+  const timed = Number.isFinite(total) && total >= 0
   const line =
-    running || !Number.isFinite(total) || total < 0
-      ? t('traceLineRunning', { steps: stepsWords })
-      : t('traceLine', {
-        duration: durationWords(total, t),
-        steps: stepsWords,
-      })
+    goneOf === of && !running
+      ? timed ? t('traceLineGone', { duration: durationWords(total, t) }) : t('traceLineBare')
+      : running || !timed
+        ? t('traceLineRunning', { steps: stepsWords })
+        : t('traceLine', {
+          duration: durationWords(total, t),
+          steps: stepsWords,
+        })
   const trace = read.state === 'shown' ? read.trace : undefined
   const times = trace === undefined ? new Map<string, number>() : durations(trace.steps)
   return (

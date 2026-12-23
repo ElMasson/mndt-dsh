@@ -37,7 +37,7 @@ describe('1. the history has no hole', () => {
     const a = channelNamed('chn_a')
     const messages = Array.from({ length: 7 }, (_unused, i) => said(a, i + 1))
     const chat = createMockChat({ you, agents: [], channels: [a], messages, firstPage: 3 }, () => t0 + 3_600_000)
-    render(<ChannelThread {...threadOf(chat, a)} pollMs={30} firstPage={3} />)
+    render(<ChannelThread {...threadOf(chat, a)} pollMs={30} />)
     await screen.findByText('chn_a message 7')
     // Message 2, outside the window, is deleted: the next read of changes brings it.
     await chat.remove(a.id, 'chn_a_02')
@@ -63,10 +63,10 @@ describe('2. a page of one channel never lands in another', () => {
     const base = createMockChat({ you, agents: [], channels: [a, b], messages, firstPage: 3 }, () => t0 + 3_600_000)
     let answer: ((page: OlderMessages) => void) | undefined
     const chat: ChatFace = { ...base, older: async () => new Promise<OlderMessages>((resolve) => { answer = resolve }) }
-    const { rerender } = render(<ChannelThread {...threadOf(chat, a)} pollMs={10_000} firstPage={3} />)
+    const { rerender } = render(<ChannelThread {...threadOf(chat, a)} pollMs={10_000} />)
     await screen.findByText('chn_a message 5')
     fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
-    rerender(<ChannelThread {...threadOf(chat, b)} pollMs={10_000} firstPage={3} />)
+    rerender(<ChannelThread {...threadOf(chat, b)} pollMs={10_000} />)
     await screen.findByText('chn_b message 2')
     await act(async () => { answer?.({ messages: [said(a, 1), said(a, 2)], more: false }) })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
@@ -195,7 +195,7 @@ describe('7. `more` served with the first page', () => {
       // Two messages, a first page of two: by the count, « full »; by `more`, what the core says.
       const base = createMockChat({ you, agents: [], channels: [c], messages: [said(c, 1), said(c, 2)] }, () => t0 + 3_600_000)
       const chat: ChatFace = { ...base, messages: async id => ({ ...(await base.messages(id)), more }) }
-      render(<ChannelThread {...threadOf(chat, c)} pollMs={10_000} firstPage={more ? 50 : 2} />)
+      render(<ChannelThread {...threadOf(chat, c)} pollMs={10_000} />)
       await screen.findByText('chn_a message 2')
       expect(screen.queryByRole('button', { name: 'Messages plus anciens' }) !== null).toBe(shown)
     })
@@ -207,7 +207,7 @@ describe('8. accessibility', () => {
     const c = channelNamed('chn_a')
     const messages = Array.from({ length: 5 }, (_unused, i) => said(c, i + 1))
     const chat = createMockChat({ you, agents: [], channels: [c], messages, firstPage: 3 }, () => t0 + 3_600_000)
-    render(<ChannelThread {...threadOf(chat, c)} pollMs={10_000} firstPage={3} />)
+    render(<ChannelThread {...threadOf(chat, c)} pollMs={10_000} />)
     await screen.findByText('chn_a message 5')
     fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
     await screen.findByText('chn_a message 1')
