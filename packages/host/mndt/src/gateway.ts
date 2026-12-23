@@ -26,6 +26,7 @@ import { loadTokens } from './identity.ts'
 import type { GrantSource } from './policy.ts'
 import { can, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
+import { withoutKept } from './visibility.ts'
 import { authorityGrants, fileGrants, localGrants } from './grants.ts'
 import { DshMissionRunner, DshTurnRunner, toolsReadinessOf } from './runner.ts'
 import type { ToolsReadiness } from './tools-ready.ts'
@@ -740,7 +741,8 @@ export class WorkbenchGateway extends TypertRemoteService {
         canShare: table.ok && can(table.grants, this.identity, 'sharing.write').allowed,
         missions: snapshot.missions.slice(0, 30),
         briefs: snapshot.briefs.slice(0, 30),
-        approvals: snapshot.approvals.filter(approval => approval.state === 'pending'),
+        // What a card keeps for the host alone never leaves it (withoutKept, review C of the 14th).
+        approvals: snapshot.approvals.filter(approval => approval.state === 'pending').map(withoutKept),
         memories: snapshot.memories.slice(0, 20),
         events: snapshot.events.slice(-40),
         mandates: snapshot.mandates,
@@ -884,7 +886,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     const allowed = await this.allowed('rights.write')
     if (!allowed.allowed) return JSON.stringify({ ok: false, error: allowed.reason })
     try {
-      return JSON.stringify({ ok: true, value: await this.service.decideApproval(approvalId, this.identity, decision, reason) })
+      const decided = await this.service.decideApproval(approvalId, this.identity, decision, reason)
+      return JSON.stringify({ ok: true, value: withoutKept(decided) })
     } catch (error) {
       return JSON.stringify({ ok: false, error: this.publicError(error) })
     }
