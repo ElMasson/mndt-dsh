@@ -145,6 +145,9 @@ describe('the host never asks a reasoning effort', () => {
     'src/traces.ts': ["'reasoning'", "'reasoning-chunks'", 'reasoningKinds'],
     // A turn's record says which reflections its trace holds (traces.ts reasoningKinds), for the screen.
     'src/core/types.ts': ['traceReasoningKinds', 'traceReasoning'],
+    // The way back to the 13th removes that record (review C), and the rehearsal checks it: its name only.
+    'deploy/rollback-fourteenth.mjs': ['traceReasoningKinds'],
+    'deploy/rehearsal/update-measures.sh': ['traceReasoningKinds'],
     'src/core/conversation.ts': ['traceReasoningKinds', 'traceReasoning', 'withReasoning', 'const reasoning =', 'reasoning ?'],
     // The same record, and the one ask of an effort: « low » on a drafting call (model-roles.ts draftingStep),
     // which the runner sends only where the model offers it.

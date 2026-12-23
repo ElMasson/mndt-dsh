@@ -148,10 +148,15 @@ function helpCall(messages) {
  */
 function memoryCall(messages) {
   const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
-  const probe = /sonde-memoire-([a-z0-9]+)/.exec(asked.split('Message qui te mentionne').at(1) ?? '')?.[1]
+  const mention = asked.split('Message qui te mentionne').at(1) ?? ''
+  // « sonde-memoire-perso-<id> »: a personal note asked from a team channel (the card goes to the
+  // person's lane, its askedFrom kept: the rollback's check, update-measures.sh).
+  const personal = /sonde-memoire-perso-([a-z0-9]+)/.exec(mention)?.[1]
+  const probe = personal ?? /sonde-memoire-([a-z0-9]+)/.exec(mention)?.[1]
   if (probe === undefined || messages.some(message => message.role === 'tool')) return undefined
-  const scope = asked.includes('(scope person dans l’outil)') ? 'person'
-    : asked.includes('(scope group dans l’outil)') ? 'group' : undefined
+  const scope = personal !== undefined && asked.includes('carte de mémoire (outil propose_memory)') ? 'person'
+    : asked.includes('(scope person dans l’outil)') ? 'person'
+      : asked.includes('(scope group dans l’outil)') ? 'group' : undefined
   if (scope === undefined || !asked.includes('carte de mémoire (outil propose_memory)')) {
     console.log(`fake-llm memcard-norule ${probe}`)
     return undefined

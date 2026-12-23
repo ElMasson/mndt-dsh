@@ -847,3 +847,13 @@ Si l'image est mise à jour sans `create-tenant.sh` :
 Rien n'agit au nom d'un autre membre, mais l'ordinateur et les cartes ne marchent plus.
 
 **Retour arrière.** Relancer `create-tenant.sh` de la version précédente, puis `up -d` sur son image. Les anciennes copies et l'ancienne API vont ensemble. Le fichier d'acteur est remis à zéro à chaque démarrage : l'entrée du workbench supprime l'enregistrement et les `.tmp` laissés par un arrêt brutal.
+
+**Retour arrière de la 14e vers la 13e (32b163d380) : une étape de plus, avant l'ancienne image.** La 13e servirait telles quelles deux informations que la 14e écrit dans `state.json` : le canal d'origine d'une carte personnelle (`askedFrom`) et la présence des réflexions masquées d'un tour (`traceReasoningKinds`). Services arrêtés (`docker compose stop`, jamais `down`), image de la 14e encore présente :
+
+```
+U=$(stat -c %u $L/state.json)
+docker run --rm -u $U -v $L:/state --entrypoint node mndt-workbench:<14e> /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state
+docker run --rm -u $U -v $L:/state --entrypoint node mndt-workbench:<14e> /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state --apply
+```
+
+La première ligne compte seulement. La seconde sauvegarde `state.json` en `state.json.before-rollback-<date>` (même mode), puis retire ces deux champs et rien d'autre. Ensuite seulement : `create-tenant.sh` de la 13e et `up -d` sur son image. La répétition de mise à jour le vérifie (`update-rollback-fourteenth-fields`).

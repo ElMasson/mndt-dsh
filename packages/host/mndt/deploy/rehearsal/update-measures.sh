@@ -197,10 +197,45 @@ measure_rollback() {
   traced=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
   direct=$(measure_api POST /directs "{\"members\":[\"$viewer\"]}" | cut -d' ' -f2- | jq -r '.channel.id // empty')
   general=$(measure_api GET /channels | cut -d' ' -f2- | jq -r '[.channels[]? | select(.kind == "team")][0].id // empty')
+  # The 14th's two fields the 13th would serve as they are (review C of the 14th), really written
+  # by the new version: a personal card asked from a team channel (askedFrom), the turns'
+  # reflections (traceReasoningKinds). Then the guide's step, the workbench stopped:
+  # rollback-fourteenth.mjs --apply, as the owner of state.json, on the new image.
+  local probe uid on_disk fields_before fields_after fields_backup rest_before rest_after stripped leaks
+  probe="rb$(date +%s)"
+  measure_api POST "/channels/$general/messages" "{\"text\":\"@assistant sonde-memoire-perso-$probe retiens que je préfère les points du lundi à 9 h\"}" >/dev/null
+  for _ in $(seq 1 60); do
+    docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e '[.approvals[]? | select(has("askedFrom"))] | length > 0' >/dev/null 2>&1 && break
+    sleep 2
+  done
+  on_disk() { docker run --rm -u 0 -v "$data:/state:ro" --entrypoint sh "$new_image" -c "$1" 2>/dev/null; }
+  fourteenth_fields() { jq -r '"\([.approvals[]? | select(has("askedFrom"))] | length) \([.messages[]?.turns[]? | select(has("traceReasoningKinds"))] | length)"' 2>/dev/null; }
+  rest_of() { jq -S 'del(.approvals[]?.askedFrom) | del(.messages[]?.turns[]?.traceReasoningKinds)' 2>/dev/null | sha256sum | cut -c1-16; }
+  docker stop $project-workbench >/dev/null 2>&1
+  fields_before=$(on_disk 'cat /state/state.json' | fourteenth_fields)
+  rest_before=$(on_disk 'cat /state/state.json' | rest_of)
+  uid=$(on_disk 'stat -c %u /state/state.json')
+  stripped=$(docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint node "$new_image" /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state --apply 2>&1 | tr '\n' ';')
+  fields_after=$(on_disk 'cat /state/state.json' | fourteenth_fields)
+  rest_after=$(on_disk 'cat /state/state.json' | rest_of)
+  fields_backup=$(on_disk 'cat "$(ls -t /state/state.json.before-rollback-* | head -1)"' | fourteenth_fields)
   compose_for "$old_image"
   signed_override
   node "$here/up-run.mjs" "$root/compose.yml" "$root/compose.override.yml" $project > "$root/rollback-up.log" 2>&1
   back=fails; health 80 && back=answers
+  # What the old version serves of them now: nothing, on the routes that serve cards and turns.
+  leaks=0
+  for path in '/approvals?state=all' '/channels' "/channels/$general/messages" '/events' '/journal'; do
+    leaks=$((leaks + $(measure_api GET "$path" | grep -o 'askedFrom\|traceReasoningKinds' | wc -l)))
+  done
+  local askedBefore kindsBefore
+  read -r askedBefore kindsBefore <<< "${fields_before:-0 0}"
+  if [ "${askedBefore:-0}" -ge 1 ] && [ "${kindsBefore:-0}" -ge 1 ] && [ "$fields_after" = "0 0" ] && [ "$fields_backup" = "$fields_before" ] \
+    && [ -n "$rest_before" ] && [ "$rest_before" = "$rest_after" ] && [ "$back" = answers ] && [ "$leaks" = 0 ]; then
+    echo "OK  update-rollback-fourteenth-fields  written by the new version: $askedBefore card(s) with askedFrom, $kindsBefore turn(s) with traceReasoningKinds; the workbench stopped, rollback-fourteenth.mjs: « $stripped »; after: $fields_after, the backup $fields_backup, the rest of state.json unchanged ($rest_after); the old image $back and serves them $leaks time(s)"
+  else
+    echo "KO  update-rollback-fourteenth-fields  written by the new version (askedFrom, traceReasoningKinds): ${fields_before:-unreadable}; « ${stripped:-not run} »; after: ${fields_after:-unreadable}, the backup ${fields_backup:-absent}, the rest $rest_before → $rest_after; the old image $back and serves them $leaks time(s)"
+  fi
   listed=$(measure_api GET /channels | cut -d' ' -f1)
   posted=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière"}' | cut -d' ' -f1)
   restarts=$(docker inspect -f '{{.RestartCount}}' $project-workbench 2>/dev/null)

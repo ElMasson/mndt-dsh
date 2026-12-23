@@ -107,5 +107,6 @@ update-old-task-card
 update-old-task-runs
 update-rollback-measured
 update-rollback-traces
+update-rollback-fourteenth-fields
 deposit-gateway
 steps-exit
