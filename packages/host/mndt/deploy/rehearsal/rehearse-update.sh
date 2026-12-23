@@ -498,6 +498,13 @@ for _ in $(seq 1 30); do
   grep -aq 'host-mndt: loaded\|host-mndt: failed\|failed to import' "$loaded_log" && break; sleep 2
 done
 plugin_loaded_verdict "$loaded_log" "${schema_shipped:-0}" "$loaded_start"; rm -f "$loaded_log"
+# No session sent to the engine's publisher, after the update too (rehearse.sh engine-telemetry-off).
+telemetry=$(docker exec -i -w /app/apps/cli $project-workbench node --input-type=module - < "$here/telemetry-off.mjs" 2>&1 | tail -1)
+case "$telemetry" in
+  "session-telemetry-otel=disabled desktop-product-telemetry="*-only" product-analytics="*-only|"session-telemetry-otel=disabled desktop-product-telemetry=absent product-analytics=absent")
+    echo "OK  engine-telemetry-off  the composed web profile: $telemetry" ;;
+  *) echo "KO  engine-telemetry-off  the composed web profile: ${telemetry:-no answer}" ;;
+esac
 # The personal connections, new with the twelfth: an instance updated without the vault's
 # reader (/etc/mndt/<slug>/vault-reader.env, put by hand) keeps them off, as before it: no
 # line of the vault in its compose, the workbench says so once, every row unusable.

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
 import { describe, expect, it } from 'vitest'
+import { composeEntries, loadOptionalPatches, resolveTelemetryPatch } from '@deepseek-ai/dsh-app-boot'
 
 /** The first line of every sign-in list written: it matches no address. */
 const LIST_HEADER = '# generated from grants.json by render-authenticated-emails.py: never edit by hand\n'
@@ -183,6 +184,32 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     // Not a rehearsal, where model.env cannot say otherwise (environment wins over env_file).
     expect(services().workbench?.environment?.MNDT_REHEARSAL).toBe('0')
   }, 240_000)
+
+  it('sends no session to the engine\'s publisher: the rendered workbench disables session-telemetry-otel in the composed configuration', () => {
+    const root = rootWithEntra()
+    create(root, 'datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re')
+    const compose = load(readFileSync(join(root, 'opt/mndt/datanalysis/docker-compose.yml'), 'utf8')) as {
+      services: Record<string, { environment?: Record<string, string> }>
+    }
+    const switchValue = compose.services.workbench?.environment?.DSH_TELEMETRY_DISABLED
+    expect(switchValue).toBe('1')
+    // The engine's base bundle, as the image ships it: it does load the row, with the publisher's address.
+    const base = join(import.meta.dirname, '..', '..', '..', 'bundle', 'base', 'cordis.patch.yml')
+    const patches = loadOptionalPatches('dsh', base) ?? []
+    const before = composeEntries([patches])
+    const row = before.find(entry => entry.id === 'session-telemetry-otel')
+    expect(row).toBeDefined()
+    expect(row?.disabled ?? false).toBe(false)
+    // With the rendered environment, as the launcher composes it (profile-context.ts): the row is off.
+    const patch = resolveTelemetryPatch(switchValue, true)
+    const after = composeEntries([[...patches, ...(patch === undefined ? [] : [patch])]])
+    expect(after.find(entry => entry.id === 'session-telemetry-otel')?.disabled).toBe(true)
+    // The product rows of the web bundle load in the desktop profile only (the workbench runs « web »).
+    const web = loadOptionalPatches('dsh', join(import.meta.dirname, '..', '..', '..', 'bundle', 'web-app', 'cordis.patch.yml')) ?? []
+    const product = composeEntries([web]).filter(entry => entry.id === 'desktop-product-telemetry' || entry.id === 'product-analytics')
+    expect(product.map(entry => entry.id).sort()).toEqual(['desktop-product-telemetry', 'product-analytics'])
+    for (const entry of product) expect(JSON.stringify(entry.disabled)).toContain("name !== 'desktop'")
+  })
 
   it('renders a tenant from its slug and domain, with nothing of another deployment', () => {
     const root = rootWithEntra()

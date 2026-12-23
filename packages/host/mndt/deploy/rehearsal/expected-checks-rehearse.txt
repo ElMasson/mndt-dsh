@@ -118,6 +118,7 @@ viewer-no-shell
 viewer-team
 workbench-alive
 plugin-loaded
+engine-telemetry-off
 vault-off
 vault-mounted
 vault-loaded

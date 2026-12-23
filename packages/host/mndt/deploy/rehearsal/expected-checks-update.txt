@@ -95,6 +95,7 @@ memory-notes-scopes
 memory-notes-once
 memory-dump-notes
 plugin-loaded
+engine-telemetry-off
 vault-off-kept
 update-setup
 update-outage
