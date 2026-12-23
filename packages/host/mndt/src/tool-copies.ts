@@ -30,18 +30,40 @@ async function digest(path: string): Promise<string | undefined> {
   }
 }
 
+/** What the comparison found. */
+export interface ToolCopiesCheck {
+  /** The copies that differ from this image's, or are missing from the tools folder. */
+  readonly stale: readonly string[]
+  /** The files this image does not hold: nothing to compare them with. */
+  readonly unchecked: readonly string[]
+}
+
 /**
  * @param toolsDir - the tenant's tools folder, as the workbench mounts it.
  * @param deployDir - this image's deploy folder.
- * @returns the copies that differ from this image's, or are missing; empty when all match.
+ * @returns the copies that differ (or are missing), and those this image cannot compare.
  */
-export async function staleToolCopies(toolsDir: string, deployDir: string): Promise<string[]> {
+export async function checkToolCopies(toolsDir: string, deployDir: string): Promise<ToolCopiesCheck> {
   const stale: string[] = []
+  const unchecked: string[] = []
   for (const [name, source] of TOOL_COPIES) {
     const [copy, own] = await Promise.all([digest(join(toolsDir, name)), digest(join(deployDir, source))])
-    // Not in this image (a test, a workstation): nothing to compare with.
-    if (own === undefined) continue
-    if (copy !== own) stale.push(copy === undefined ? `${name} (missing)` : name)
+    if (own === undefined) unchecked.push(name)
+    else if (copy !== own) stale.push(copy === undefined ? `${name} (missing)` : name)
   }
-  return stale
+  return { stale, unchecked }
+}
+
+/**
+ * @param check - what the comparison found. @param toolsDir - the tools folder.
+ * @returns the operator's line: « are this image's » only when every copy was compared and matched.
+ */
+export function toolCopiesLine(check: ToolCopiesCheck, toolsDir: string): string {
+  if (check.stale.length > 0) {
+    return `host-mndt: the connector copies in ${toolsDir} are not this image's: ${check.stale.join(', ')}; run create-tenant.sh of this version`
+  }
+  if (check.unchecked.length > 0) {
+    return `host-mndt: the connector copies in ${toolsDir} could not be checked: this image lacks ${check.unchecked.join(', ')}`
+  }
+  return `host-mndt: the connector copies in ${toolsDir} are this image's`
 }

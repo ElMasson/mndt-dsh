@@ -833,6 +833,12 @@ Chaque tour publie un jeton qui lui est propre, avec son acteur, dans `/state/ac
 2. `docker compose up -d` sur la nouvelle image.
 3. `seed-team.sh`, comme d'habitude.
 4. Contrôle : dans le journal du workbench, la dernière ligne qui commence par `host-mndt: the connector copies in /opt/mndt-tools` doit se terminer par `are this image's`. Si elle nomme des fichiers (`… are not this image's: machine-mcp.mjs, …`), la version est incomplète : relancer `create-tenant.sh` de cette version.
+   Si elle dit `could not be checked: this image lacks …`, l'image ne contient pas ses propres sources de connecteurs : rien n'a été comparé, et la version n'est pas validée.
+
+   Ce contrôle porte sur les sept fichiers du dossier d'outils : approvals-mcp.mjs, mcp-proxy.mjs, office365-mcp.mjs, facts-mcp.mjs, mcp-check.mjs, machine-mcp.mjs et workbench-entrypoint.sh. Il ne couvre pas :
+   - `render-connectors.py`, `catalog.json` et `patchfile.py`, que create-tenant.sh copie dans le dossier de la passerelle, que le workbench ne monte pas ;
+   - les descripteurs de `/state/connectors`, qui sont des données du tenant, rendus par `seed-team.sh` et `mount-connector.sh`.
+   Pour ceux-là, l'ordre de mise à jour reste la seule garantie : `create-tenant.sh`, puis `seed-team.sh`.
 
 Si l'image est mise à jour sans `create-tenant.sh` :
 - l'ancien connecteur `machine` n'envoie pas de jeton, donc toute action sur l'ordinateur est refusée (403 `machine-run-ended`) ;

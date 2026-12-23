@@ -635,6 +635,28 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(seen.root).toBeUndefined()
   })
 
+  it('a turn stopped during the hand-over publishes nothing, and its agent and policy are released', async () => {
+    // A run just ended: the next one waits the hand-over before publishing.
+    await new DshTurnRunner(fakeCtx().ctx).run(turn())
+    process.env.MNDT_ACTOR_HANDOVER_MS = '400'
+    try {
+      const { ctx, seen, guards } = fakeCtx()
+      const controller = new AbortController()
+      const running = new DshTurnRunner(ctx).run({ ...turn(), turnId: 'trn_2', signal: controller.signal })
+      setTimeout(() => { controller.abort() }, 50)
+      await expect(running).rejects.toThrow('turn stopped')
+      // Published later neither: the record stays absent past the hand-over.
+      await new Promise(resolve => setTimeout(resolve, 450))
+      expect(existsSync(actorFilePath())).toBe(false)
+      expect(seen.root).toBeDefined()
+      expect(seen.messagesAtAgentDispose).toBe(0)
+      expect(seen.script).toBeUndefined()
+      expect(guards.size).toBe(0)
+    } finally {
+      process.env.MNDT_ACTOR_HANDOVER_MS = '0'
+    }
+  })
+
   it('a reading step (no server) waits for nothing', async () => {
     const { ctx } = fakeCtx()
     const started = Date.now()

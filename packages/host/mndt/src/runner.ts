@@ -153,6 +153,26 @@ interface WorkflowEngineLike {
 }
 
 /**
+ * Publish a run's actor, its agent already created; a run stopped before its record is out
+ * (during the hand-over), or after but before its body's own release is set up, is
+ * released here: its record removed, its agent disposed, its policy lifted; then thrown.
+ * @param ctx - the host context. @param actor - who it acts for. @param runId - its id.
+ * @param signal - the run's, when it has one. @param created - its agent. @param unscope - lifts its policy.
+ */
+async function publishOrRelease(
+  ctx: Context, actor: string, runId: string, signal: AbortSignal | undefined,
+  created: { dispose: () => unknown }, unscope: () => void,
+): Promise<void> {
+  try {
+    await publishActor(actor, runId, signal)
+    if (signal?.aborted === true) throw new Error('turn stopped')
+  } catch (error) {
+    await endRun(ctx, [clearActor, () => created.dispose()], unscope)
+    throw error
+  }
+}
+
+/**
  * End a run: each release runs on its own, and the run's tool policy is lifted
  * only once every release succeeded. A child or an agent that could not be
  * released keeps its guard (a run that cannot end cleanly fails closed); the
@@ -314,7 +334,8 @@ export class DshMissionRunner {
       sessionId: mission.id as never,
       ...(selection === undefined ? {} : { agentOptions: { provider: selection.provider, model: selection.model } }),
     }))
-    await publishActor(mission.createdBy, mission.id)
+    const limits = selection === undefined ? { outputCap: RESERVED_OUTPUT_TOKENS } : await modelLimits(this.#ctx, selection)
+    await publishOrRelease(this.#ctx, mission.createdBy, mission.id, undefined, created, unscope)
     const childSessionId = created.agent.session.header.id
     const failures: string[] = []
     // Usage arrives on `assistant/message` events, one per model step; the
@@ -323,7 +344,6 @@ export class DshMissionRunner {
     let overBudget = false
     // Its route could not be reached, by the engine's own code (after its retries).
     let routeDown = false
-    const limits = selection === undefined ? { outputCap: RESERVED_OUTPUT_TOKENS } : await modelLimits(this.#ctx, selection)
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = FRAME_TOKENS
@@ -540,8 +560,10 @@ export class DshTurnRunner implements TurnEngine {
       // The agent's own model, never the workstation default.
       agentOptions: { provider: input.agent.provider, model: input.agent.model },
     }))
-    // The cards of a step are filed in the thread of the turn it belongs to.
-    await publishActor(input.actor, input.runId ?? input.turnId)
+    const limits = await modelLimits(this.#ctx, input.agent)
+    // The cards of a step are filed in the thread of the turn it belongs to. Stopped during
+    // the hand-over (or failing to publish): nothing published, the agent released, thrown.
+    await publishOrRelease(this.#ctx, input.actor, input.runId ?? input.turnId, input.signal, created, unscope)
     const sessionId = created.agent.session.header.id
     const failures: string[] = []
     // Set by the session listener below: an object, so the check after the run reads its value.
@@ -555,7 +577,6 @@ export class DshTurnRunner implements TurnEngine {
     // RESERVED_TOOL_RESULT_TOKENS by spill-policy); it writes up to the model's
     // own output cap (the routes' maxTokens, sent as max_completion_tokens).
     let overBudget = false
-    const limits = await modelLimits(this.#ctx, input.agent)
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS

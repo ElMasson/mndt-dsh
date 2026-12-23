@@ -335,13 +335,27 @@ describe('the hand-over between two runs', () => {
 
 describe('the tools folder\'s copies are compared with the image\'s', () => {
   it('a copy that differs or is missing is named; the same copies are not', async () => {
-    const { staleToolCopies, TOOL_COPIES } = await import('../src/tool-copies.ts')
+    const { checkToolCopies, toolCopiesLine, TOOL_COPIES } = await import('../src/tool-copies.ts')
     const deploy = join(import.meta.dirname, '..', 'deploy')
     const tools = mkdtempSync(join(tmpdir(), 'tools-'))
     for (const [name, source] of TOOL_COPIES) writeFileSync(join(tools, name), readFileSync(join(deploy, source)))
-    expect(await staleToolCopies(tools, deploy)).toEqual([])
+    const same = await checkToolCopies(tools, deploy)
+    expect(same).toEqual({ stale: [], unchecked: [] })
+    expect(toolCopiesLine(same, '/opt/mndt-tools')).toBe('host-mndt: the connector copies in /opt/mndt-tools are this image\'s')
     writeFileSync(join(tools, 'machine-mcp.mjs'), '// an older copy\n')
     rmSync(join(tools, 'approvals-mcp.mjs'))
-    expect(await staleToolCopies(tools, deploy)).toEqual(['approvals-mcp.mjs (missing)', 'machine-mcp.mjs'])
+    const older = await checkToolCopies(tools, deploy)
+    expect(older.stale).toEqual(['approvals-mcp.mjs (missing)', 'machine-mcp.mjs'])
+    expect(toolCopiesLine(older, '/t')).toMatch(/are not this image's: approvals-mcp.mjs \(missing\), machine-mcp.mjs; run create-tenant.sh/)
+  })
+
+  it('an image without its deploy folder says it could not check, never « are this image\'s »', async () => {
+    const { checkToolCopies, toolCopiesLine, TOOL_COPIES } = await import('../src/tool-copies.ts')
+    const tools = mkdtempSync(join(tmpdir(), 'tools-'))
+    const check = await checkToolCopies(tools, join(tools, 'no-deploy-here'))
+    expect(check.unchecked).toHaveLength(TOOL_COPIES.length)
+    const line = toolCopiesLine(check, '/opt/mndt-tools')
+    expect(line).toMatch(/could not be checked: this image lacks approvals-mcp.mjs/)
+    expect(line.endsWith("are this image's")).toBe(false)
   })
 })

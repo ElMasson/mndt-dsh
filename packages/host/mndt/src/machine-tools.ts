@@ -27,8 +27,9 @@ export const actorFilePath = (): string => process.env.MNDT_MISSION_ACTOR_FILE ?
  * acts for nobody. Written whole, then renamed: a reader sees one run's record or
  * none, never two runs' fields mixed.
  * @param actor - who the running run acts for. @param missionId - the run's id.
+ * @param signal - the run's: stopped during the hand-over, it publishes nothing and throws.
  */
-export async function publishActor(actor: string, missionId: string): Promise<void> {
+export async function publishActor(actor: string, missionId: string, signal?: AbortSignal): Promise<void> {
   // The hand-over: a call the run before emitted just as it ended may still sit in a
   // connector's input, unread. It reads the record when it is received: for at least
   // handoverMs() after the record was removed, it finds none and acts for nobody,
@@ -37,7 +38,15 @@ export async function publishActor(actor: string, missionId: string): Promise<vo
   // have to leave a received line unread for that long.
   const handover = handoverMs()
   const since = Date.now() - lastCleared
-  if (since < handover) await new Promise(resolve => setTimeout(resolve, handover - since))
+  if (since < handover) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve() }, handover - since)
+      const stop = (): void => { clearTimeout(timer); resolve() }
+      signal?.addEventListener('abort', stop, { once: true })
+    })
+  }
+  // Stopped while it waited: nothing is published.
+  if (signal?.aborted === true) throw new Error('turn stopped')
   const path = actorFilePath()
   await mkdir(dirname(path), { recursive: true })
   const staging = `${path}.${randomBytes(6).toString('hex')}.tmp`
