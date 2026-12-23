@@ -78,3 +78,25 @@ describe('the memory\'s cards in the prompt', () => {
     expect(bare).not.toContain('L’identifiant entre crochets sert seulement')
   })
 })
+
+describe('the space\'s words (14th D: « tu », short answers, a note kept in its person\'s words)', () => {
+  it('every prompt of the space tutoies, and vouvoie only where the channel or the request says so', async () => {
+    const { SPACE_PREAMBLE } = await import('../src/core/index.ts')
+    expect(SPACE_PREAMBLE).toContain('tu tutoies les personnes de l’équipe')
+    expect(SPACE_PREAMBLE).toContain('Tu ne vouvoies que si les informations du canal ou la demande le disent')
+    expect(prompt(team)).toContain(SPACE_PREAMBLE)
+  })
+
+  it('a turn answers a simple question in a sentence, without saying where the answer came from unasked', () => {
+    expect(prompt(team)).toContain('une question simple appelle une phrase')
+    expect(prompt(team)).toContain('l’écran montre déjà ce que tu as lu')
+  })
+
+  it('a card keeps the person\'s words (a fact stays a fact), says where it waits, and a personal note is not copied where others read', () => {
+    const text = prompt(team, { notes: [] })
+    expect(text).toContain('Le texte de la carte garde les mots de la personne')
+    expect(text).toContain('Tu ne changes pas un fait en préférence')
+    expect(text).toContain('« la carte t’attend dans ta lane »')
+    expect(text).toContain('tu n’y recopies pas le texte d’une note personnelle')
+  })
+})

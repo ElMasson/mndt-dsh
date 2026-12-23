@@ -97,7 +97,11 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   })
 
   it('a personal note: its card goes to the person\'s lane alone (never the channel, never a decider from outside); they approve it, in their name', async () => {
-    const card = (await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })).body.approval as Card & { channelId?: string; messageId?: string }
+    const asked = await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })
+    const card = asked.body.approval as Card & { channelId?: string; messageId?: string }
+    // Said to the agent: it waits in the person's lane, not in the channel (14th D).
+    expect(asked.body.filed).toBe('person-lane')
+    expect((await propose({ kind: 'fact', text: 'Le point du lundi est à 9 h.', scope: 'group' })).body.filed).toBe('this-channel')
     const lane = await service.laneOf(operator)
     expect([card.channelId, card.messageId]).toEqual([lane.id, undefined])
     // The channel's other member and the owner do not read it: its text is personal.

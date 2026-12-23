@@ -1840,6 +1840,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         // A personal note's card: in its person's lane, never in a team channel where others would read its text.
         const personalLane = memoryProposal?.scope.kind === 'person' ? (await service.laneOf(memoryProposal.scope.id)).id : undefined
+        // Where the card waits, said to the agent that asked it (14th D): a personal card asked
+        // from a channel waits in its person's lane, and the agent tells them so.
+        const lane = connectionLane ?? personalLane
+        const filed = thread === undefined ? undefined : lane !== undefined && thread.channelId !== lane ? 'person-lane' : 'this-channel'
         const asked = service.requestApproval({
           kind,
           title: typeof input.title === 'string' && input.title.trim() !== ''
@@ -1867,7 +1871,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         })
         // A card refused as asked (an invalid proposal, no title) is the caller's mistake.
         try {
-          return respond(201, { approval: await asked })
+          return respond(201, { approval: await asked, ...(filed === undefined ? {} : { filed }) })
         } catch (error) {
           return respond(400, { error: failure(error, 'the card could not be asked', 'a card failed'), ...(error instanceof ContextRefusal ? { code: error.code } : {}) })
         }
