@@ -176,6 +176,7 @@ export function NewDirectScreen(props: {
             value={query}
             disabled={full}
             placeholder={t('directToHint')}
+            aria-describedby="direct-later"
             autoComplete="off"
             onChange={(event) => {
               setQuery(event.currentTarget.value)
@@ -190,13 +191,15 @@ export function NewDirectScreen(props: {
             }}
           />
         </label>
+        {/* Seen live (23/12): the message pasted in « À ». Where it is written is said under the field. */}
+        <p className="mw-ctx-small mw-ctx-muted" id="direct-later" data-testid="direct-later">{t('directLater')}</p>
         {full ? (
           <p className="mw-ctx-muted" data-testid="direct-full">
             {t('directMax', { n: props.max ?? 0 })}
           </p>
         ) : undefined}
         {needle === '' || full ? undefined : offered.length === 0 ? (
-          <p className="mw-ctx-muted">{t('directNoMatch')}</p>
+          <p className="mw-ctx-muted" role="status" data-testid="direct-no-match">{t('directNoMatch')}</p>
         ) : (
           <ul className="mw-ctx-actions" data-testid="direct-offered">
             {offered.map(m => (

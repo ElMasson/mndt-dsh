@@ -269,6 +269,8 @@ export const TEAM_CSS = `
 @media (hover: none) { :where(.mw-app) .mw-message-actions { opacity: 1; } }
 /* A list card at a reading width: its gestures (the « + » of Canaux, a task's buttons) stay near its text. */
 :where(.mw-app) .mw-card.mw-capped { max-width: 768px; }
+/* Tâches planifiées: one list; nothing drawn while it holds nothing. */
+:where(.mw-app) .mw-scheduled-list:empty { display: none; }
 .mw-app .mw-text-button {
   padding: 0; border: 0; background: none; color: var(--mw-slate); font-size: 12px; text-decoration: underline; cursor: pointer;
 }

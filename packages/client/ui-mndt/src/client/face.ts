@@ -32,6 +32,8 @@ export interface MissionRow {
   readonly error?: string
   /** Servers the mission ran without (a briefing on a space with no facts server), as the core serves them. */
   readonly toolsUnavailable?: readonly string[]
+  /** The automation's or task's name it ran under (« Briefing du matin »), as the core serves it. */
+  readonly title?: string
 }
 
 /** A brief as the page reads it. */

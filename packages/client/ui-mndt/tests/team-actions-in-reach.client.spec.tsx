@@ -19,6 +19,6 @@ describe('gestures in reach', () => {
     expect(TEAM_CSS).toMatch(/\.mw-card\.mw-capped \{ max-width: 768px; \}/u)
     expect(TEAM_CSS).toMatch(/\.mw-queue \{[^}]*max-width: 768px;/u)
     expect(collabPage).toMatch(/<div className="mw-card mw-capped">\s*<ChannelList/u)
-    expect(scheduledScreen).toMatch(/<div className="mw-card mw-capped">\s*\{shown\.map/u)
+    expect(scheduledScreen).toMatch(/<div className="mw-card mw-capped mw-scheduled-list"/u)
   })
 })
