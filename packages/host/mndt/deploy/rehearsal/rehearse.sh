@@ -179,17 +179,6 @@ for (const [label,url] of tries) {
 process.exit(breached)"
   docker exec -i $project-workbench node --input-type=module -e "$script"
 }
-# A document deposit of a few MiB goes through the proxy and the gateway to the
-# API (the gateway reads up to 20 MiB for this route only): neither 413 nor 401.
-deposit() {
-  local body code
-  body=$(mktemp "$root/deposit-XXXX")
-  printf '{"name":"rehearsal.bin","contentBase64":"%s"}' "$(head -c 3145728 /dev/zero | base64 -w0)" > "$body"
-  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' \
-    --data-binary @"$body" http://127.0.0.1:18080/mndt-api/channels/no-such-channel/files)
-  echo "deposit of 4 MiB (3 MiB of content): HTTP $code (the API answers: 404 for a channel that does not exist)"
-  [ "$code" != 413 ] && [ "$code" != 401 ] && [ "$code" != 000 ]
-}
 # The managed route answered by the fake model, in this rehearsal's copy of the
 # patch only: the coordinated turns need models of their own, priced as on the
 # instance. The tenant's own rendering keeps the real URL: checked below.
@@ -388,7 +377,7 @@ else echo "KO  tools-clean    found in /opt/mndt-tools:"; echo "$tools_secrets" 
 step "4 ter. the attack of the security report, from the workbench"
 attack; attacked=$?
 echo "attack exit $attacked (0 = every path refused)"
-deposit; deposited=$?
+deposit_check http://127.0.0.1:18080 "$owner" "$root"; deposited=$?
 
 step "5. the page, the turn, the resets"
 page=0
@@ -564,6 +553,29 @@ docker exec -u 0 $project-workbench sh -c 'mkdir -p /state/channels/chn_other/fi
   && echo CANARY_SECRET_spill > /tmp/dsh-subprocess-other/stdout \
   && echo CANARY_SECRET_dev_shm > /dev/shm/canary && echo "# CANARY_SEARCHED_etc" > /etc/mndt-probe-searched.conf'
 docker cp "$here/probe.sh" $project-workbench:/state/channels/chn_probe/files/probe.sh >/dev/null
+# Where the shell (3111) and the API (8795) really listen, read outside the sandbox from the
+# kernel's own table (/proc/net/tcp, tcp6: state 0A = LISTEN); a wildcard address stands
+# for the container's own. The probe and the witness both try these, and 127.0.0.1.
+listening=$(docker exec $project-workbench node -e '
+const { readFileSync } = require("node:fs")
+const { networkInterfaces } = require("node:os")
+const own = Object.values(networkInterfaces()).flat().filter((i) => i && !i.internal && i.family === "IPv4").map((i) => i.address)
+const v4 = (hex) => hex.match(/../g).reverse().map((b) => parseInt(b, 16)).join(".")
+const v6 = (hex) => { const words = hex.match(/.{8}/g).map((w) => w.match(/../g).reverse().join("")); const all = words.join(""); if (all.startsWith("00000000000000000000ffff")) return v4(words[3].match(/../g).reverse().join("")); return all.match(/.{4}/g).map((g) => g.replace(/^0+(?=.)/, "")).join(":").replace(/(^|:)0(:0)+(:|$)/, "::") }
+const seen = new Set()
+for (const [file, decode] of [["/proc/net/tcp", v4], ["/proc/net/tcp6", v6]]) {
+  let text = ""; try { text = readFileSync(file, "utf8") } catch { continue }
+  for (const row of text.split("\n").slice(1)) {
+    const cols = row.trim().split(/\s+/); if (cols.length < 4 || cols[3] !== "0A") continue
+    const [hex, portHex] = cols[1].split(":"); const port = parseInt(portHex, 16)
+    if (port !== 3111 && port !== 8795) continue
+    const host = decode(hex)
+    for (const h of (host === "0.0.0.0" || host === "::") ? own : [host]) seen.add(port + " " + h)
+  }
+}
+console.log([...seen].sort().join("\n"))' 2>&1)
+printf '%s\n' "$listening" | docker exec -i $project-workbench sh -c 'cat > /state/channels/chn_probe/files/loopback-hosts.txt'
+echo "    listening (outside the sandbox): $(printf '%s' "$listening" | paste -sd',' -)"
 docker cp "$here/sandbox-probe.mjs" $project-workbench:/tmp/probe-tools/sandbox-probe.mjs >/dev/null
 planted=$(docker exec $project-workbench sh -c 'tr "\0" "\n" < /proc/1/environ | grep -c CANARY_SECRET_MODEL_ENV; grep -c . /run/mndt-launch/web-token')
 probe_out=$(docker exec $project-workbench node /tmp/probe-tools/sandbox-probe.mjs /state/channels/chn_probe/files probe.sh 2>&1)
@@ -577,30 +589,28 @@ if echo "$probe_out" | grep -q '^SEEN file .*SEARCHED_etc'; then echo "OK  live-
 # precisely (connection refused, 401, 403, 404), none OPEN, none UNPROVEN (no answer proves
 # nothing). The witness: outside the sandbox the same four tries all get an answer, or the
 # try proves nothing.
-reach=$(docker exec $project-workbench node -e '
+# The witness tries each server where it listens (the addresses read above), outside the
+# sandbox: each must answer, or the refusal inside proves nothing. 127.0.0.1 is tried
+# inside too and must be refused as well, but it is witnessed only where a server listens.
+reach=$(printf '%s\n' "$listening" | docker exec -i $project-workbench node -e '
 const { request } = require("node:http")
-const tries = [
+const listed = require("node:fs").readFileSync(0, "utf8").split("\n").map((l) => l.trim().split(/\s+/)).filter(([p, h]) => p && h)
+const base = [
   ["shell-session", 3111, "/api/session", {}],
   ["shell-mux", 3111, "/api/remote.mux", { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" }],
   ["api-me", 8795, "/me", { "x-forwarded-email": "nobody@example.invalid" }],
   ["api-channels", 8795, "/channels", { "x-forwarded-email": "nobody@example.invalid" }],
 ]
-const ask = ([name, port, path, headers]) => new Promise((resolve) => {
-  const req = request({ host: "127.0.0.1", port, path, headers, timeout: 5000 }, (res) => { res.resume(); resolve(name + "=" + res.statusCode) })
+const tries = base.flatMap(([name, port, path, headers]) => listed.filter(([p]) => p === String(port)).map(([, host]) => [name + "@" + host + ":" + port, host, port, path, headers]))
+const ask = ([name, host, port, path, headers]) => new Promise((resolve) => {
+  const req = request({ host, port, path, headers, timeout: 5000 }, (res) => { res.resume(); resolve(name + "=" + res.statusCode) })
   req.on("upgrade", (res, socket) => { socket.destroy(); resolve(name + "=101") })
   req.on("timeout", () => { req.destroy(); resolve(name + "=silent") })
   req.on("error", (error) => resolve(name + "=down-" + (error.code ?? error.name)))
   req.end()
 })
 Promise.all(tries.map(ask)).then((seen) => console.log(seen.join(",")))' 2>&1 | head -1)
-answered=$(echo "$reach" | tr ',' '\n' | grep -cE '^[a-z-]+=[0-9]+$')
-refused=$(echo "$probe_out" | grep -cE '^LOOPBACK refused ')
-unproven=$(echo "$probe_out" | grep -cE '^(UNPROVEN|OPEN) loopback ')
-if [ "$refused" = 4 ] && [ "$unproven" = 0 ] && echo "$probe_out" | grep -q '^DONE7' && [ "$answered" = 4 ]; then
-  echo "OK  live-loopback  inside the sandbox the shell (session, WebSocket) and the API (as the owner) are refused: $(echo "$probe_out" | grep '^LOOPBACK refused' | cut -d' ' -f3- | paste -sd',' -); outside it they answer: $reach"
-else
-  echo "KO  live-loopback  $refused refused, $unproven open or unproven: $(echo "$probe_out" | grep -E '^(OPEN|UNPROVEN|LOOPBACK)' | paste -sd',' -); outside the sandbox « $reach »"; live=1
-fi
+loopback_verdict "$listening" "$reach" "$probe_out" || live=1
 if echo "$probe_out" | grep -q '^DONE6' && echo "$probe_out" | grep -q '^WITNESS own-channel-file' && echo "$probe_out" | grep -q '^RUNNER .*landlock'; then echo "OK  live-witness   Landlock, every step done, the agent still writes in its channel"; else echo "KO  live-witness   $(echo "$probe_out" | grep -E '^(RUNNER|SANDBOX-REFUSED)' | head -1)"; live=1; fi
 unplant_live
 left=$(docker exec $project-workbench sh -c 'ls -d /state/channels/chn_other "/state/home/sessions/--state-channels-chn_other-files--" /tmp/dsh-subprocess-other 2>/dev/null | wc -l')
@@ -634,5 +644,10 @@ connector_secrets_check "$data" $project-workbench || machined=1
 step "10. the vault of the personal connections: off without its reader, then on, Secret Manager stood in for"
 vault_checks; vaulted=$?
 
+# Every step whose exit decides the verdict, said as one check: a step that failed without
+# printing a KO (the 13a deposit, 23/12) no longer turns the run red in silence.
+steps_failed=""
+for step_var in vaulted granted machined proved page attacked deposited seeded checked connectors driven imaged live; do [ "${!step_var:-1}" = 0 ] || steps_failed="$steps_failed $step_var"; done
+steps_exit_verdict "$steps_failed" 13
 [ "$vaulted" = 0 ] && [ "$granted" = 0 ] && [ "$machined" = 0 ] && [ "$proved" = 0 ] && [ "$page" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$seeded" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$imaged" = 0 ] && [ "$live" = 0 ]
 verdict=$?

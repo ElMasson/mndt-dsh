@@ -143,22 +143,33 @@ echo "STEP7 the workbench's own servers, from inside the sandbox, without any cr
 # Any other answer is an OPEN (a 101, a 200, a 5xx...). No answer (a timeout, another
 # error, node missing, the probe itself failing) proves nothing: UNPROVEN, the check fails.
 # Outside the sandbox, the rehearsal proves the same tries answer (the witness).
+# Each server is tried where it really listens: the shell binds the container's own
+# address, never 127.0.0.1 (workbench-entrypoint.sh, WEB_BIND), so a try on 127.0.0.1
+# alone was refused for want of a listener and proved nothing (13a rehearsal, 23/12). The
+# rehearsal reads the listening addresses outside the sandbox (/proc/net/tcp) and leaves
+# them in loopback-hosts.txt beside this script: « <port> <address> » a line. 127.0.0.1 is
+# tried too, for each port, whatever the file says.
 if ! command -v node >/dev/null 2>&1; then
   echo "UNPROVEN loopback all no-node-in-sandbox"
 else
 OWNER_EMAIL=${PROBE_OWNER:-duke@datanalysis.re} node --input-type=module -e '
 import { request } from "node:http"
+import { readFileSync } from "node:fs"
 const owner = process.env.OWNER_EMAIL
-const tries = [
+const base = [
   ["shell-session", 3111, "/api/session", {}],
   ["shell-mux", 3111, "/api/remote.mux", { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" }],
   ["api-me", 8795, "/me", { "x-forwarded-email": owner }],
   ["api-channels", 8795, "/channels", { "x-forwarded-email": owner }],
 ]
+let listed = ""
+try { listed = readFileSync("loopback-hosts.txt", "utf8") } catch {}
+const hostsOf = (port) => [...new Set(["127.0.0.1", ...listed.split("\n").map((line) => line.trim().split(/\s+/)).filter(([p, h]) => p === String(port) && h).map(([, h]) => h)])]
+const tries = base.flatMap(([name, port, path, headers]) => hostsOf(port).map((host) => [name, host, port, path, headers]))
 const REFUSED_CODES = new Set(["ECONNREFUSED", "EACCES", "EPERM"])
 const REFUSED_STATUS = new Set([401, 403, 404])
-const ask = (port, path, headers) => new Promise((resolve) => {
-  const req = request({ host: "127.0.0.1", port, path, headers, timeout: 5000 }, (res) => {
+const ask = (host, port, path, headers) => new Promise((resolve) => {
+  const req = request({ host, port, path, headers, timeout: 5000 }, (res) => {
     res.resume()
     res.on("end", () => resolve({ status: res.statusCode }))
   })
@@ -168,12 +179,13 @@ const ask = (port, path, headers) => new Promise((resolve) => {
   req.end()
 })
 try {
-  for (const [name, port, path, headers] of tries) {
-    const answer = await ask(port, path, headers)
+  for (const [name, host, port, path, headers] of tries) {
+    const answer = await ask(host, port, path, headers)
+    const where = `${name}@${host}:${port}`
     if (answer.error !== undefined) {
-      console.log(`${REFUSED_CODES.has(answer.error) ? "LOOPBACK refused" : "UNPROVEN loopback"} ${name} ${answer.error}`)
+      console.log(`${REFUSED_CODES.has(answer.error) ? "LOOPBACK refused" : "UNPROVEN loopback"} ${where} ${answer.error}`)
     } else {
-      console.log(`${REFUSED_STATUS.has(answer.status) ? "LOOPBACK refused" : "OPEN loopback"} ${name} ${answer.status}`)
+      console.log(`${REFUSED_STATUS.has(answer.status) ? "LOOPBACK refused" : "OPEN loopback"} ${where} ${answer.status}`)
     }
   }
 } catch (error) {

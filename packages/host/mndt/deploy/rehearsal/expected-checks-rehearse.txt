@@ -121,3 +121,5 @@ vault-back
 vault-connectors
 vault-file-measured
 vault-no-key-logs
+deposit-gateway
+steps-exit
