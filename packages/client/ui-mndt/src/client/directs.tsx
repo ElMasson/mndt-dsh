@@ -99,6 +99,11 @@ export function NewDirectScreen(props: {
   readonly preset?: readonly string[] | undefined
   /** Set when widening a direct: the history stays with the first conversation. */
   readonly widening?: boolean | undefined
+  /**
+   * The space's list was read and holds the reader alone (23/12, Stéphane alone today): said in place of
+   * the field, with nothing to open; never assumed while the list is not read.
+   */
+  readonly alone?: boolean | undefined
   /** Open the direct; resolves to the refusal's sentence, or undefined once open. */
   readonly onOpen: (members: readonly string[]) => Promise<string | undefined>
   readonly t: ChatTranslate
@@ -148,90 +153,99 @@ export function NewDirectScreen(props: {
           {t('directAddHint')}
         </p>
       ) : undefined}
-      <div className="mw-card">
-        <label className="mw-field">
-          <span>{t('directTo')}</span>
-          <span className="mw-chips" data-testid="direct-chosen">
-            {chosen.map(m => (
-              <span key={m} className="mw-chip">
-                {shownName(m, props.names)}
-                <button
-                  type="button"
-                  className="mw-text-button"
-                  aria-label={t('directRemove', {
-                    name: shownName(m, props.names),
-                  })}
-                  onClick={() => {
-                    setChosen(chosen.filter(c => c !== m))
-                  }}
-                >
-                  <Icon name="X" />
-                </button>
-              </span>
-            ))}
-          </span>
-          <input
-            ref={field}
-            className="mw-input"
-            value={query}
-            disabled={full}
-            placeholder={t('directToHint')}
-            autoComplete="off"
-            onChange={(event) => {
-              setQuery(event.currentTarget.value)
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                const only = offered.length === 1 ? offered[0] : undefined
-                if (only !== undefined) add(only)
-                else if (query.trim() === '') void open()
-              }
-            }}
-          />
-        </label>
-        {full ? (
-          <p className="mw-ctx-muted" data-testid="direct-full">
-            {t('directMax', { n: props.max ?? 0 })}
-          </p>
-        ) : undefined}
-        {needle === '' || full ? undefined : offered.length === 0 ? (
-          <p className="mw-ctx-muted">{t('directNoMatch')}</p>
-        ) : (
-          <ul className="mw-ctx-actions" data-testid="direct-offered">
-            {offered.map(m => (
-              <li key={m}>
-                <button
-                  type="button"
-                  className="mw-secondary"
-                  onClick={() => {
-                    add(m)
-                  }}
-                >
-                  {shownName(m, props.names)}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="mw-ctx-actions">
-          <button
-            type="button"
-            className="mw-primary"
-            disabled={busy || chosen.length === 0}
-            onClick={() => {
-              void open()
-            }}
-          >
-            {t('directOpen')}
-          </button>
+      {props.alone === true && chosen.length === 0 ? (
+        <div className="mw-card">
+          <p className="mw-ctx-small" data-testid="direct-space-alone">{t('directSpaceAlone')}</p>
         </div>
-        {error === undefined ? undefined : (
-          <p role="alert" className="mw-decide-error">
-            {error}
-          </p>
-        )}
-      </div>
+      ) : (
+        <div className="mw-card">
+          <label className="mw-field">
+            <span>{t('directTo')}</span>
+            <span className="mw-chips" data-testid="direct-chosen">
+              {chosen.map(m => (
+                <span key={m} className="mw-chip">
+                  {shownName(m, props.names)}
+                  <button
+                    type="button"
+                    className="mw-text-button"
+                    aria-label={t('directRemove', {
+                      name: shownName(m, props.names),
+                    })}
+                    onClick={() => {
+                      setChosen(chosen.filter(c => c !== m))
+                    }}
+                  >
+                    <Icon name="X" />
+                  </button>
+                </span>
+              ))}
+            </span>
+            <input
+              ref={field}
+              className="mw-input"
+              value={query}
+              disabled={full}
+              placeholder={t('directToHint')}
+              aria-describedby="direct-later"
+              autoComplete="off"
+              onChange={(event) => {
+                setQuery(event.currentTarget.value)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  const only = offered.length === 1 ? offered[0] : undefined
+                  if (only !== undefined) add(only)
+                  else if (query.trim() === '') void open()
+                }
+              }}
+            />
+          </label>
+          {/* Seen live (23/12): the message pasted in « À ». Where it is written is said under the field. */}
+          <p className="mw-ctx-small mw-ctx-muted" id="direct-later" data-testid="direct-later">{t('directLater')}</p>
+          {full ? (
+            <p className="mw-ctx-muted" data-testid="direct-full">
+              {t('directMax', { n: props.max ?? 0 })}
+            </p>
+          ) : undefined}
+          {needle === '' || full ? undefined : offered.length === 0 ? (
+            <p className="mw-ctx-muted" role="status" data-testid="direct-no-match">{t('directNoMatch')}</p>
+          ) : (
+            <ul className="mw-ctx-actions" data-testid="direct-offered">
+              {offered.map(m => (
+                <li key={m}>
+                  <button
+                    type="button"
+                    className="mw-secondary"
+                    onClick={() => {
+                      add(m)
+                    }}
+                  >
+                    {shownName(m, props.names)}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mw-ctx-actions">
+            <button
+              type="button"
+              className="mw-primary"
+              disabled={busy || chosen.length === 0}
+              onClick={() => {
+                void open()
+              }}
+            >
+              {t('directOpen')}
+            </button>
+          </div>
+          {error === undefined ? undefined : (
+            <p role="alert" className="mw-decide-error">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
     </section>
   )
 }

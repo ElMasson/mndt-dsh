@@ -76,7 +76,7 @@ describe('2. a new message in the very millisecond of the bound is never lost', 
 
 describe('3. an expired trace no longer announces its steps', () => {
   it('once known as no longer kept, the folded line says no count', async () => {
-    const turn: ChatTurn = { id: 'trn_1', agentId: 'agt_1', status: 'done', startedAt: at(0), finishedAt: at(1), traceSteps: 4 }
+    const turn: ChatTurn = { id: 'trn_1', agentId: 'agt_1', status: 'done', startedAt: at(0), finishedAt: at(1), traceReasoning: true, traceSteps: 4 }
     const chat = face({ turnTrace: async () => { throw new ChatRefusal('gone', 404, 'trace-not-found') } })
     render(<TurnTraceLine chat={chat} channelId="chn_a" messageId="msg_1" turn={turn} t={chatFrench} />)
     const head = screen.getByRole('button', { name: /Réflexion · 1 min 0 s · 4 étapes/u })

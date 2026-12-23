@@ -278,6 +278,11 @@ export function ScheduleList(props: {
   readonly agents: readonly ChatAgent[]
   /** The tasks read, for a screen that shows something else beside them. */
   readonly onRows?: ((rows: readonly ScheduleRow[]) => void) | undefined
+  /**
+   * Its rows only, inside a list the screen holds (Tâches planifiées: one list, 23/12), with no title
+   * of their own; and every time in the space's zone, the screen saying it once.
+   */
+  readonly inline?: { readonly zone: string | undefined } | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { face, t, onRows } = props
@@ -334,10 +339,9 @@ export function ScheduleList(props: {
   }
   if (rows === undefined && error === undefined) return undefined
   if (rows !== undefined && rows.length === 0 && error === undefined) return undefined
-  return (
-    // A section of its own, so that no title shows over an empty list.
-    <section className="mw-ctx-section" aria-label={t('ctxTasks')} data-testid="schedule-list">
-      <h3 className="mw-ctx-title">{t('ctxTasks')}</h3>
+  const zoneOf = (r: ScheduleRow): string | undefined => (props.inline === undefined ? r.timeZone : props.inline.zone ?? r.timeZone)
+  const items = (
+    <>
       {(rows ?? []).map((r) => {
         const agent = props.agents.find(a => a.id === r.agentId)
         return (
@@ -351,8 +355,8 @@ export function ScheduleList(props: {
               {r.running ? <span className="mw-chip mw-chip-strong" data-testid="schedule-running">{t('scheduleRunning')}</span> : undefined}
             </p>
             <p className="mw-ctx-small mw-ctx-muted">
-              {r.nextRuns[0] === undefined || r.state === 'paused' ? '' : t('scheduleNextOne', { at: runTime(r.nextRuns[0], r.timeZone) })}
-              {r.lastRunAt === undefined ? '' : ` · ${t('scheduleLast', { at: runTime(r.lastRunAt, r.timeZone) })}${r.lastEur === undefined ? '' : `, ${euros(r.lastEur)}`}`}
+              {r.nextRuns[0] === undefined || r.state === 'paused' ? '' : t('scheduleNextOne', { at: runTime(r.nextRuns[0], zoneOf(r)) })}
+              {r.lastRunAt === undefined ? '' : ` · ${t('scheduleLast', { at: runTime(r.lastRunAt, zoneOf(r)) })}${r.lastEur === undefined ? '' : `, ${euros(r.lastEur)}`}`}
               {r.lastStatus === 'done' ? ` · ${t('scheduleLastDone')}` : ''}
               {/* Refused before any call (the agent's month ceiling, or a model with no price: the core
                   records both alike, task-runs.ts): not a failure, nothing is published, so the task says it. */}
@@ -415,6 +419,14 @@ export function ScheduleList(props: {
         )
       })}
       {error === undefined ? undefined : <p role="alert" className="mw-ctx-error">{error}</p>}
+    </>
+  )
+  if (props.inline !== undefined) return items
+  return (
+    // A section of its own, so that no title shows over an empty list.
+    <section className="mw-ctx-section" aria-label={t('ctxTasks')} data-testid="schedule-list">
+      <h3 className="mw-ctx-title">{t('ctxTasks')}</h3>
+      {items}
     </section>
   )
 }

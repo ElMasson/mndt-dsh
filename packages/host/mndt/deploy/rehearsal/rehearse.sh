@@ -378,6 +378,7 @@ step "4 ter. the attack of the security report, from the workbench"
 attack; attacked=$?
 echo "attack exit $attacked (0 = every path refused)"
 deposit_check http://127.0.0.1:18080 "$owner" "$root"; deposited=$?
+team_favicon_check http://127.0.0.1:18080 "$viewer" "$root"
 
 step "5. the page, the turn, the resets"
 page=0

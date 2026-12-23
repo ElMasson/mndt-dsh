@@ -101,6 +101,7 @@ skill-in-prompt
 state-restored
 steps
 still-serves
+team-favicon
 team-no-mux
 screens-directs-roles
 team-page

@@ -288,7 +288,7 @@ describe('collaboration page', () => {
     const cards = screen.getAllByTestId('scheduled-row')
     const relance = cards.find(card => card.textContent?.includes('Relance des approbations'))
     expect(relance).toBeTruthy()
-    fireEvent.click(within(relance as HTMLElement).getByRole('button', { name: 'Activate' }))
+    fireEvent.click(within(relance as HTMLElement).getByRole('button', { name: 'Resume' }))
     await waitFor(() => {
       expect(api.toggleAutomation).toHaveBeenCalledWith('auto_approvals', true)
     })

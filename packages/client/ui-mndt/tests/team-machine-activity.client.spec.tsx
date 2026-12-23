@@ -36,7 +36,7 @@ const draw = (turn: ChatTurn, you?: string): HTMLElement | null => {
 describe('what a turn did on its actor\'s computer (#180)', () => {
   it('the actor unfolds each action, without query, argument nor link, and the last capture', () => {
     const box = draw(turnOf({}), 'Sophie@Datanalysis.re')
-    expect(box?.querySelector('summary')?.textContent).toBe('A utilisé ton ordinateur · 2 pages · 1 commande · 1 geste')
+    expect(box?.querySelector('summary')?.textContent).toBe('A utilisé l\'ordinateur des agents · 2 pages · 1 commande · 1 geste')
     expect(screen.getAllByTestId('machine-action')).toHaveLength(4)
     expect(box?.textContent).toContain('Mon espace · impots.gouv.fr/espace')
     expect(box?.textContent).toContain('commande · curl')
@@ -50,7 +50,7 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
     for (const reader of ['owner@datanalysis.re', undefined]) {
       const line = draw(turnOf({}), reader)
       expect(line?.tagName).toBe('P')
-      expect(line?.textContent).toBe('A utilisé l\'ordinateur de Sophie · 2 pages · 1 commande · 1 geste')
+      expect(line?.textContent).toBe('A utilisé l\'ordinateur des agents de Sophie · 2 pages · 1 commande · 1 geste')
       expect(line?.innerHTML).not.toMatch(/impots|curl|Mon espace|img/u)
     }
   })
@@ -69,7 +69,7 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
     draw(turnOf({}), actor)
     fireEvent.click(screen.getByRole('button', { name: 'Agrandir la capture', hidden: true }))
     expect(screen.getByRole('button', { name: 'Réduire la capture', hidden: true })).toBeTruthy()
-    fireEvent.error(screen.getByAltText('Dernière capture de ton ordinateur pendant ce tour'))
+    fireEvent.error(screen.getByAltText('Dernière capture de l\'ordinateur des agents pendant ce tour'))
     expect(screen.getByTestId('capture-gone').textContent).toBe('La capture n\'est plus gardée.')
   })
 
@@ -126,10 +126,10 @@ describe('what a turn did on its actor\'s computer (#180)', () => {
       return screen.queryByTestId('machine-activity')
     }
     expect(published({ kind: 'scheduled', actor }, actor)?.tagName).toBe('DETAILS')
-    expect(published({ kind: 'scheduled', actor }, 'owner@datanalysis.re')?.textContent).toContain('l\'ordinateur de Sophie')
+    expect(published({ kind: 'scheduled', actor }, 'owner@datanalysis.re')?.textContent).toContain('l\'ordinateur des agents de Sophie')
     const unnamed = published({ kind: 'scheduled' }, actor)
     expect(unnamed?.tagName).toBe('P')
-    expect(unnamed?.textContent).toContain('l\'ordinateur d\'un membre')
+    expect(unnamed?.textContent).toContain('l\'ordinateur des agents d\'un membre')
     expect(published({ kind: 'custom', actor }, actor)).toBeNull()
   })
 

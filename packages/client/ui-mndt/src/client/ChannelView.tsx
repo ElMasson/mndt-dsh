@@ -27,13 +27,26 @@ import type { MentionQuery } from './mention.ts'
 import { isHostDown } from './hostDown.ts'
 import { mergeThread, settledTurns } from './thread.ts'
 import { euros } from './format.ts'
-import { DaySeparator, WebCard, WebMessage, placeOf } from './TeamFeed.tsx'
+import { DaySeparator, WebCard, WebMessage, WebTurn, placeOf } from './TeamFeed.tsx'
 import type { TurnTrace } from './TeamFeed.tsx'
-import { TurnTraceLine } from './turnTrace.tsx'
+import { TurnTraceLine, traceStepsOf } from './turnTrace.tsx'
 
 export { euros } from './format.ts'
 
 /** Whether a card carries a date to place it by. */
+/**
+ * @param card - a card as served. @returns where it was asked (`askedIn`), when served whole; undefined
+ * otherwise (another reader, the message or the access gone: the core serves nothing).
+ */
+export function askedInOf(card: ThreadCard): { readonly channelId: string; readonly messageId: string } | undefined {
+  const raw = card.askedIn
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const { channelId, messageId } = raw as { channelId?: unknown; messageId?: unknown }
+  return typeof channelId === 'string' && channelId !== '' && typeof messageId === 'string' && messageId !== ''
+    ? { channelId, messageId }
+    : undefined
+}
+
 function dated(card: ThreadCard): boolean {
   return typeof card.requestedAt === 'string' && card.requestedAt !== ''
 }
@@ -51,6 +64,8 @@ const FOLLOW_PX = 80
 
 /** A card a turn asked for: the approval, with where it was asked and, once decided, by whom. */
 export interface ThreadCard extends ApprovalRow {
+  /** Where a personal card was asked, served to its person alone (read through `askedInOf`). */
+  readonly askedIn?: unknown
   readonly channelId?: string
   readonly messageId?: string
   /** Absent on a pending card read from the page state. */
@@ -251,6 +266,10 @@ export function ChannelThread(props: {
   readonly roles?: readonly Role[] | undefined
   /** For tests: how often an unfolded trace of a running turn is read again. */
   readonly tracePollMs?: number
+  /** Open a card waiting in the reader's lane (« Une carte t'attend dans Ma lane »). */
+  readonly onAskedCard?: ((card: ThreadCard) => void) | undefined
+  /** A card to bring into view once the thread is drawn (opened from where it was asked). */
+  readonly focusCard?: { readonly id: string; readonly at: number } | undefined
 }): ReactNode {
   const { chat, channel, t } = props
   const [thread, setThread] = useState<readonly ChatMessage[] | undefined>(undefined)
@@ -260,6 +279,18 @@ export function ChannelThread(props: {
   const cursor = useRef<string | undefined>(undefined)
   // The feed follows the newest message while the reader is at the bottom; scrolled up, it stays put.
   const feed = useRef<HTMLDivElement>(null)
+  // A card opened from where it was asked: brought into view and focused once it is drawn.
+  const focusAt = props.focusCard?.at
+  const focusId = props.focusCard?.id
+  useEffect(() => {
+    if (focusId === undefined || thread === undefined) return
+    // Matched by attribute, never by a selector built from a served id.
+    const node = [...(feed.current?.querySelectorAll<HTMLElement>('[data-card-id]') ?? [])].find(n => n.dataset.cardId === focusId)
+    if (node === undefined) return
+    if (!node.hasAttribute('tabindex')) node.setAttribute('tabindex', '-1')
+    node.scrollIntoView?.({ block: 'center' })
+    node.focus({ preventScroll: true })
+  }, [focusId, focusAt, thread, props.cards])
   const atBottom = useRef(true)
   // What is shown, read by the poll to tell which turns a page brings to an end.
   const shown = useRef<readonly ChatMessage[]>([])
@@ -473,6 +504,7 @@ export function ChannelThread(props: {
   const byMessage = new Map((thread ?? []).map(m => [m.id, m]))
   const answerTraces = new Map<string, { readonly messageId: string; readonly turn: ChatTurn }>()
   const answered = new Set<string>()
+  const moved = new Set<string>()
   for (const m of thread ?? []) {
     if (m.author.kind !== 'agent' || m.replyTo === undefined || m.deletedAt !== undefined) continue
     const asking = byMessage.get(m.replyTo)
@@ -481,6 +513,8 @@ export function ChannelThread(props: {
     if (asking === undefined || turn === undefined) continue
     answerTraces.set(m.id, { messageId: asking.id, turn })
     answered.add(turn.id)
+    // One detail per turn: a finished turn whose trace is shown under the answer has its line there too.
+    if (turn.status === 'done' && chat.turnTrace !== undefined && traceStepsOf(turn) > 0) moved.add(turn.id)
   }
   const traceOf = (messageId: string, turn: ChatTurn): ReactNode => (
     <TurnTraceLine
@@ -497,6 +531,13 @@ export function ChannelThread(props: {
     />
   )
 
+  // Under the answer a personal card was asked from, for its person alone (the core serves askedIn to
+  // them only): one line while the card waits, gone once it is decided.
+  const waitingFrom = (messageId: string): ThreadCard[] => props.onAskedCard === undefined ? [] : props.cards.filter((card) => {
+    const asked = askedInOf(card)
+    return asked !== undefined && asked.channelId === channel.id && asked.messageId === messageId && card.channelId !== channel.id
+      && (card.state === undefined || card.state === 'pending')
+  })
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
   const drawnIds = new Set((thread ?? []).map(m => m.id))
@@ -614,11 +655,33 @@ export function ChannelThread(props: {
                   trace={props.trace}
                   answerTrace={(() => {
                     const of = answerTraces.get(m.id)
-                    return of === undefined ? undefined : traceOf(of.messageId, of.turn)
+                    if (of === undefined) return undefined
+                    if (!moved.has(of.turn.id)) return traceOf(of.messageId, of.turn)
+                    const asker = byMessage.get(of.messageId)
+                    return (
+                      <>
+                        <WebTurn
+                          turn={of.turn} agent={byAgent.get(of.turn.agentId)} agents={byAgent}
+                          noticed={asker === undefined ? undefined : noticedBy(asker, thread, t)}
+                          trace={props.trace} withSteps={false} t={t}
+                        />
+                        {traceOf(of.messageId, of.turn)}
+                      </>
+                    )
                   })()}
+                  moved={moved}
                   turnTrace={turn => (answered.has(turn.id) ? undefined : traceOf(m.id, turn))}
                   t={t}
                 />
+                {waitingFrom(m.id).map(card => (
+                  <p key={card.id} className="mw-ctx-small mw-asked-in" data-testid="asked-in">
+                    {t('askedInWaiting')}
+                    {' '}
+                    <button type="button" className="mw-ctx-link" onClick={() => { props.onAskedCard?.(card) }}>
+                      {t('askedInOpen')}
+                    </button>
+                  </p>
+                ))}
               </div>
               {looseBefore(thread[index + 1], m).map(looseCard)}
             </Fragment>

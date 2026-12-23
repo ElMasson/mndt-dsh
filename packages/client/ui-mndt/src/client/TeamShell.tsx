@@ -53,7 +53,7 @@ export interface TeamShellProps {
   readonly live: boolean
   /** The owner's « Tâches planifiées » entry (missions and automations are the owner's, #63). */
   readonly scheduled?: boolean | undefined
-  /** « Mon ordinateur », offered only where the instance serves computers (#163). */
+  /** « Ordinateur des agents », offered only where the instance serves computers (#163). */
   readonly machine?: boolean | undefined
   /** « Espace des agents » (B7), offered only where the core serves the space to this reader. */
   readonly agentsSpace?: boolean | undefined

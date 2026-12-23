@@ -256,6 +256,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [chatAgents, setChatAgents] = useState<readonly ChatAgent[]>([])
   const [chatError, setChatError] = useState<string | undefined>(undefined)
   const [chatId, setChatId] = useState<string | undefined>(undefined)
+  // A card opened from where it was asked (« Une carte t'attend dans Ma lane »): its lane, then the card.
+  const [focusCard, setFocusCard] = useState<{ readonly id: string; readonly at: number } | undefined>(undefined)
+  const openAskedCard = (card: { readonly id: string; readonly channelId?: string }): void => {
+    if (card.channelId === undefined) return
+    setChatId(card.channelId)
+    setView('chat')
+    setFocusCard({ id: card.id, at: Date.now() })
+  }
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [openBriefs, setOpenBriefs] = useState<ReadonlySet<string>>(new Set())
   const [prompt, setPrompt] = useState('')
@@ -699,7 +707,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
-  // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
+  // Whether the instance serves computers (« Ordinateur des agents »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
   // The tile shows only where the core serves the domains (tenth jump).
   const [domainsOn, setDomainsOn] = useState(false)
@@ -1632,6 +1640,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   onDecide={decideCard}
                   you={state.you}
                   onSettled={settled}
+                  onAskedCard={openAskedCard}
+                  focusCard={focusCard}
                   t={tc}
                   names={team.names}
                   onPending={() => { setView('pending') }}
@@ -1717,6 +1727,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   onDecide={decideCard}
                   you={state.you}
                   onSettled={settled}
+                  onAskedCard={openAskedCard}
+                  focusCard={focusCard}
                   isOwner={state.role === 'owner'}
                   canAnswer={state.canWrite}
                   trace={{ open: openTrace }}
@@ -2169,7 +2181,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               {chatChannels === undefined
                 ? <p className="mw-empty">{chatError === undefined ? t('ui.chargement-de-l-espace') : `${tc('notServed')} (${chatError})`}</p>
                 : (
-                  <div className="mw-card">
+                  <div className="mw-card mw-capped">
                     <ChannelList
                       channels={chatChannels.filter(c => c.kind === 'team')}
                       selected={undefined}
@@ -2372,6 +2384,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               // A fresh sheet for each opening: « Ajouter » on another direct starts from its own people.
               key={directDraft.preset.join(',')}
               members={(state.members ?? []).map(m => m.subject).filter(m => m.toLowerCase() !== state.you.toLowerCase())}
+              // Read and holding the reader alone: said as such, never while the list is not served.
+              alone={state.members !== undefined && state.members.every(m => m.subject.toLowerCase() === state.you.toLowerCase())}
               names={team.names}
               max={directMax}
               preset={directDraft.preset}

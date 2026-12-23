@@ -185,7 +185,7 @@ describe('« Nouveau message »', () => {
   }
   const field = (): HTMLInputElement =>
     within(screen.getByTestId('new-direct')).getByPlaceholderText(
-      'Un nom ou une adresse',
+      'Nom ou adresse d\'un collègue',
     )
 
   it('type, pick, open: chips and no dropdown', async () => {
@@ -224,7 +224,7 @@ describe('« Nouveau message »', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retirer Sophie' }))
     expect(screen.getByTestId('direct-chosen').textContent).toBe('')
     fireEvent.change(field(), { target: { value: 'zzz' } })
-    expect(screen.getByText('Aucun membre ne correspond.')).toBeTruthy()
+    expect(screen.getByText('Aucun membre ne correspond. Cherche un nom ou une adresse.')).toBeTruthy()
   })
 
   it('the served limit stops the field (the reader counts)', () => {
@@ -387,7 +387,7 @@ describe('the whole way, on the team page and the double', () => {
     const sheet = await screen.findByTestId('new-direct')
     for (const name of people) {
       fireEvent.change(
-        within(sheet).getByPlaceholderText('Un nom ou une adresse'),
+        within(sheet).getByPlaceholderText('Nom ou adresse d\'un collègue'),
         { target: { value: name.slice(0, 3) } },
       )
       fireEvent.click(
@@ -456,7 +456,7 @@ describe('the whole way, on the team page and the double', () => {
     )
     expect(within(sheet).getByTestId('direct-widening')).toBeTruthy()
     fireEvent.change(
-      within(sheet).getByPlaceholderText('Un nom ou une adresse'),
+      within(sheet).getByPlaceholderText('Nom ou adresse d\'un collègue'),
       { target: { value: 'mar' } },
     )
     fireEvent.click(
@@ -561,7 +561,7 @@ describe('fail closed outside the team path (C, #203)', () => {
     const rail = await screen.findByTestId('side-nav', {}, { timeout: 5000 })
     fireEvent.click(await within(rail).findByRole('button', { name: 'Nouveau message' }))
     const sheet = await screen.findByTestId('new-direct')
-    fireEvent.change(within(sheet).getByPlaceholderText('Un nom ou une adresse'), { target: { value: 'sop' } })
+    fireEvent.change(within(sheet).getByPlaceholderText('Nom ou adresse d\'un collègue'), { target: { value: 'sop' } })
     fireEvent.click(within(within(sheet).getByTestId('direct-offered')).getByRole('button', { name: 'Sophie' }))
     fireEvent.click(within(sheet).getByRole('button', { name: 'Ouvrir' }))
     await screen.findByTestId('direct-head')

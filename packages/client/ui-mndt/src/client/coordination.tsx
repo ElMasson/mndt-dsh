@@ -593,7 +593,9 @@ export function turnSteps(turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>
  * A parallel turn's line: who answered side by side, how many parts came, who synthesised, the
  * total cost. Not synthesised or no part at all is said plainly, and the parts are shown unfolded.
  */
-function parallelTurn(turn: ChatTurn, steps: readonly TurnStep[], agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate): ReactNode {
+function parallelTurn(
+  turn: ChatTurn, steps: readonly TurnStep[], agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate, withSteps: boolean,
+): ReactNode {
   const handle = (id: string): string => `@${agents.get(id)?.handle ?? id}`
   const workers = steps.filter(s => s.role === 'worker')
   const received = workers.filter(s => s.verdict === undefined && s.text !== undefined)
@@ -619,7 +621,8 @@ function parallelTurn(turn: ChatTurn, steps: readonly TurnStep[], agents: Readon
           {t('coordNotSynthesised')}
         </p>
       )}
-      {stepsList(steps, agents, t, !synthesised)}
+      {/* Not synthesised, the parts are the only answer there is: shown, trace or not. */}
+      {withSteps || !synthesised ? stepsList(steps, agents, t, !synthesised) : undefined}
     </div>
   )
 }
@@ -629,13 +632,15 @@ function parallelTurn(turn: ChatTurn, steps: readonly TurnStep[], agents: Readon
  * cost; the steps folded below. An impossible check is said plainly, never shown as checked.
  * @param turn - a finished turn. @param agents - the agents by id. @param t - the copy.
  * @param noticed - by agent, what its answer's notice already says: not said twice.
+ * @param withSteps - the folded steps under the line; without them (a trace line follows, the one detail),
+ * the checker's remarks stay readable under the line.
  * @returns the line, or undefined when the turn is not coordinated or its steps are unreadable.
  */
 export function coordinatedTurn(
-  turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate, noticed?: Noticed,
+  turn: ChatTurn, agents: ReadonlyMap<string, ChatAgent>, t: ChatTranslate, noticed?: Noticed, withSteps = true,
 ): ReactNode {
   const steps = stepsOf(turn)
-  if (steps[0]?.role === 'worker') return parallelTurn(turn, steps, agents, t)
+  if (steps[0]?.role === 'worker') return parallelTurn(turn, steps, agents, t, withSteps)
   const author = steps.find(s => s.role === 'author')
   const verifier = steps.find(s => s.role === 'verifier')
   if (author === undefined || verifier === undefined) return undefined
@@ -654,6 +659,8 @@ export function coordinatedTurn(
   const uncorrected = verifier.verdict === 'issues' && !revised && !emptyRevision && !unknownRevision
   const outcome = unchecked || uncorrected ? undefined
     : revised ? t('coordRevised') : t('coordConfirmed')
+  // The checker's remarks, readable when the steps are not listed here.
+  const remarks = withSteps ? [] : verifier.notes ?? []
   const parts = [
     t('coordWrittenBy', { handle: handle(author.agentId) }),
     unchecked ? undefined : t('coordCheckedBy', { handle: handle(verifier.agentId) }),
@@ -686,7 +693,11 @@ export function coordinatedTurn(
           {revision?.verdict === 'skipped' ? t('coordUncorrectedCeiling', { handle: handle(author.agentId) }) : t('coordUncorrected', { handle: handle(author.agentId) })}
         </p>
       ) : undefined}
-      {stepsList(steps, agents, t, false)}
+      {withSteps ? stepsList(steps, agents, t, false) : remarks.length === 0 ? undefined : (
+        <ul className="mw-turn-notes" data-testid="turn-remarks">
+          {remarks.map((note, n) => <li key={n}>{note}</li>)}
+        </ul>
+      )}
     </div>
   )
 }

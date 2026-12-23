@@ -152,6 +152,8 @@ export interface ChatTurn {
   readonly council?: unknown
   /** How many steps of its trace were kept (traces, 23/12): absent or 0, no trace to show. Read by `traceStepsOf`. */
   readonly traceSteps?: unknown
+  /** Whether the turn's trace kept a reasoning step: the line says « Réflexion » only then (A3). */
+  readonly traceReasoning?: unknown
 }
 
 /** One message of a channel. */
@@ -213,6 +215,11 @@ export interface ChatCard {
   readonly roleProposal?: unknown
   /** Whether this reader may validate it, and why not, as the core says. */
   readonly canApprove?: unknown
+  /**
+   * Where a personal card was asked (`{ channelId, messageId }`, A3 d5cdaf9bfd): served to the card's
+   * person alone, while they read that message; read through `askedInOf`, never trusted as is.
+   */
+  readonly askedIn?: unknown
   readonly refusedBecause?: unknown
   /** The mission that asked for it, when one did (such a card belongs to no channel). */
   readonly missionId?: string
@@ -346,7 +353,7 @@ export interface ChatFace {
   /** Run a task now (`POST /schedules/:id/run`, 202): its result is published in its destination. */
   runSchedule?(id: string): Promise<void>
   /**
-   * The person's own computer (« Mon ordinateur », #163): its state as served (`GET /me/machine`),
+   * The person's own computer (« Ordinateur des agents », #163): its state as served (`GET /me/machine`),
    * read row by row by the page; start and stop it; the owner's list of who has one on
    * (`GET /machines/members`, rights.write), never what another's shows. Optional: the team page only.
    */
