@@ -438,6 +438,27 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-pill-note { font-size: 11px; opacity: 0.8; }
 
 :where(.mw-app) .mw-turn-coord { display: flex; flex-direction: column; gap: 4px; }
+/* A turn's trace (23/12): one folded line under the answer; its steps in order, each unfolded on its own. */
+:where(.mw-app) .mw-trace { margin: 4px 0 0; font-size: 12px; color: var(--mw-slate); }
+:where(.mw-app) .mw-trace-toggle {
+  display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 0; border: 0; background: none;
+  font: inherit; color: inherit; text-align: left; cursor: pointer;
+}
+:where(.mw-app) .mw-trace-toggle:focus-visible { outline: 2px solid var(--mw-accent-text); outline-offset: 2px; border-radius: 4px; }
+:where(.mw-app) .mw-trace-panel { margin: 4px 0 0; padding: 8px 12px; border-left: 2px solid var(--mw-line); }
+:where(.mw-app) .mw-trace-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+:where(.mw-app) .mw-trace-step[data-sub="true"] { margin-left: 16px; }
+:where(.mw-app) .mw-trace-step[data-masked="true"] { color: var(--mw-slate); font-style: italic; }
+:where(.mw-app) .mw-trace-body { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
+/* A long text stays folded in its own box: it scrolls inside, the thread does not grow with it. */
+:where(.mw-app) .mw-trace-text {
+  margin: 0; max-height: 240px; overflow: auto; padding: 8px; border-radius: 6px; background: var(--mw-surface);
+  white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 18px;
+}
+:where(.mw-app) .mw-trace-text:focus-visible { outline: 2px solid var(--mw-accent-text); outline-offset: 2px; }
+:where(.mw-app) .mw-trace-now { margin: 6px 0 0; }
+/* Older messages, above the thread (23/12). */
+:where(.mw-app) .mw-older { display: flex; justify-content: center; margin: 8px 0 12px; }
 :where(.mw-app) .mw-turn-coord-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 :where(.mw-app) .mw-turn-unchecked {
   margin: 0; padding: 6px 10px; border: 1px solid rgba(138, 75, 0, 0.45); border-radius: 10px;
