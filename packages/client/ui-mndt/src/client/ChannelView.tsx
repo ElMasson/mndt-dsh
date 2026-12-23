@@ -539,9 +539,12 @@ export function ChannelThread(props: {
           <p role="alert" className="mndt-error mndt-error-banner">{t('cardsUnreadable', { reason: props.cardsError })}</p>
         )}
         {olderState === 'unreadable' ? <p role="alert" className="mndt-error mndt-error-banner" data-testid="older-unreadable">{t('olderUnreadable')}</p> : undefined}
-        <p className="mw-visually-hidden" role="status" data-testid="older-loaded">
-          {loaded === undefined ? '' : loaded.n === 1 ? t('olderLoadedOne') : t('olderLoadedMany', { n: String(loaded.n) })}
-        </p>
+        {/* Said once, when older messages came: no live region in the thread the rest of the time. */}
+        {loaded === undefined ? undefined : (
+          <p className="mw-visually-hidden" role="status" data-testid="older-loaded">
+            {loaded.n === 1 ? t('olderLoadedOne') : t('olderLoadedMany', { n: String(loaded.n) })}
+          </p>
+        )}
         {!more || thread === undefined || thread.length === 0 ? undefined : (
           <p className="mw-older">
             <button type="button" className="mw-secondary" data-testid="older-messages" disabled={olderState === 'reading'} onClick={() => { void readOlder() }}>
