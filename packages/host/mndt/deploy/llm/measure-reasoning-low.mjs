@@ -9,9 +9,11 @@
 // With --pay it stops before a call that could pass that bound, whatever happens.
 //
 //   node measure-reasoning-low.mjs                 # the plan, no call
-//   SCW_PROJECT_ID=… MNDT_MEASURE_KEY_FILE=/path/to/key node measure-reasoning-low.mjs --pay
+//   (on the server, the key where it already is: the instance's model.env, read by docker)
+//   docker run --rm --env-file $L/model.env --entrypoint node mndt-workbench:local \
+//     /app/packages/host/mndt/deploy/llm/measure-reasoning-low.mjs --pay
 //
-// The key is read from the file it names, at run time, never printed; the answers
+// The key is SCW_GENAPI_KEY (or the file MNDT_MEASURE_KEY_FILE names), read at run time, never printed; the answers
 // are not printed either (they may carry the questions' figures): only sizes.
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -60,16 +62,16 @@ console.log(`plan: ${QUESTIONS.length} questions × ${EFFORTS.length} efforts ($
 console.log(`at most ${bound.toFixed(4)} € (every call billed at its whole input and its whole cap, at ${price.input} € / ${price.output} € per million tokens in / out)`)
 
 if (!process.argv.includes('--pay')) {
-  console.log('no call made: rerun with --pay, SCW_PROJECT_ID and MNDT_MEASURE_KEY_FILE to measure')
+  console.log('no call made: rerun with --pay, SCW_PROJECT_ID and SCW_GENAPI_KEY to measure')
   process.exit(0)
 }
 const project = process.env.SCW_PROJECT_ID
 const keyFile = process.env.MNDT_MEASURE_KEY_FILE
-if (project === undefined || project === '' || keyFile === undefined || keyFile === '') {
-  console.error('--pay needs SCW_PROJECT_ID and MNDT_MEASURE_KEY_FILE: nothing measured')
+const key = (process.env.SCW_GENAPI_KEY ?? (keyFile === undefined || keyFile === '' ? '' : readFileSync(keyFile, 'utf8'))).trim()
+if (project === undefined || project === '' || key === '') {
+  console.error('--pay needs SCW_PROJECT_ID and SCW_GENAPI_KEY (or MNDT_MEASURE_KEY_FILE): nothing measured')
   process.exit(1)
 }
-const key = readFileSync(keyFile, 'utf8').trim()
 const url = `https://api.scaleway.ai/${project}/v1/chat/completions`
 
 let spent = 0
