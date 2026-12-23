@@ -28,7 +28,7 @@ import { isRefusal, publicFailure } from './public-failure.ts'
 import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
 import { dropTraces, liveTrace, readTrace, servedTrace } from './traces.ts'
 import type { TraceAccess } from './traces.ts'
-import { noteToolRefusal, readActor } from './machine-tools.ts'
+import { noteToolRefusal, runOfToken } from './machine-tools.ts'
 import { identityOf } from './identity.ts'
 import type { Headers, IdentityOptions } from './identity.ts'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
@@ -1603,6 +1603,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const denied = await authorise(identity, 'workflows.write')
         if (denied !== undefined) return denied
         const run = request.headers?.['x-mndt-run']
+        if (await runEnded(request.headers)) return respond(409, RUN_ENDED)
         const turn = options.turns?.current()
         if (turn === undefined || run === undefined || run !== turn.turnId) {
           return respond(400, { error: 'a help is asked during an agent turn', code: 'not-running' })
@@ -1699,6 +1700,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // A card asked during an agent turn belongs to that turn's thread: the
         // approvals connector names the run it acts for (x-mndt-run).
         const run = request.headers?.['x-mndt-run']
+        if (await runEnded(request.headers)) return respond(409, RUN_ENDED)
         const turn = options.turns?.current()
         const thread = turn !== undefined && run !== undefined && run === turn.turnId ? turn : undefined
         // A direct holds only the cards DIRECT_CARDS allows (C on #213): refused here, and again at approval.
@@ -2294,8 +2296,15 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       if (request.method === 'POST' && path === '/me/machine/act') {
         const machines = options.machines
         if (machines === undefined) return respond(503, { error: 'this deployment has no machine service', code: 'no-machines' })
-        const running = await readActor()
-        if (running === undefined || running.actor.trim().toLowerCase() !== identity.trim().toLowerCase()) {
+        // Each action carries the token of the run its tool call started in (read once by
+        // the connector, x-mndt-run-token): only the running run's token is served, so a
+        // call left in flight after its turn ended starts no computer and notes nothing,
+        // whoever runs next. Checked here, before the sidecar, at every action.
+        const running = await runOfToken(request.headers?.['x-mndt-run-token'])
+        if (running === undefined) {
+          return respond(403, { error: 'ce tour est terminé : il n’agit plus sur aucun ordinateur', code: 'machine-run-ended' })
+        }
+        if (running.actor.trim().toLowerCase() !== identity.trim().toLowerCase()) {
           return respond(403, { error: 'seul un tour agit sur un ordinateur, celui de la personne pour qui il agit', code: 'machine-not-yours' })
         }
         const input = parseBody(request.body)
@@ -3168,6 +3177,24 @@ function parseBody(body?: string): Record<string, unknown> {
 export interface MndtListenOptions extends MndtApiOptions {
   readonly port: number
   readonly host?: string
+}
+
+/** A request of a run that ended (a connector's call left in flight): refused, never filed. */
+const RUN_ENDED = { error: 'ce tour est terminé : sa demande n’est plus reçue', code: 'run-ended' } as const
+
+/**
+ * @param headers - a request's headers.
+ * @returns whether it names a run token (x-mndt-run-token, sent by the connectors with
+ * the run they read once per call) that is not the running run's, or that belongs to
+ * another run than the one it names (x-mndt-run). No token named: false (a screen, a test).
+ */
+async function runEnded(headers: Headers | undefined): Promise<boolean> {
+  const token = headers?.['x-mndt-run-token']
+  if (token === undefined) return false
+  const running = await runOfToken(token)
+  if (running === undefined) return true
+  const run = headers?.['x-mndt-run']
+  return run !== undefined && run !== running.missionId
 }
 
 /** What a body too long is answered (413), here and by the message route. */

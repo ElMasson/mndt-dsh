@@ -7,9 +7,10 @@
  * decide its own request: the decision tool is only exposed when the deployment
  * explicitly allows it, which the server side does not.
  *
- * Environment: MNDT_API (product API base), MNDT_ACTOR (fallback identity),
+ * Environment: MNDT_API (product API base), MNDT_ACTOR (identity without a run record),
  * MNDT_ACTOR_FILE (record a running mission publishes per call).
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
@@ -39,35 +40,46 @@ const GATEWAY_SECRET = (() => {
 const MAY_DECIDE = process.env.MNDT_APPROVALS_ALLOW_DECIDE === '1'
 
 /**
- * Who the current call acts for: the running mission publishes its actor, an
- * interactive call falls back to the configured person.
- * @returns the actor, or the configured identity.
+ * The running run's record, read ONCE when a tool call starts (one read of one
+ * file, which the runner writes whole and renames): its actor, its id and its
+ * token, carried by every request of that call. A call left in flight after its
+ * run ended keeps its own token, which the API no longer serves.
+ * @returns the record; empty fields when none is published.
  */
-async function actorNow() {
-  if (ACTOR_FILE === '') return ACTOR
+async function readRun() {
+  const none = { actor: '', missionId: '', token: '' }
   const raw = await readFile(ACTOR_FILE, 'utf8').catch(() => '')
+  if (raw.trim() === '') return none
   try {
     const record = JSON.parse(raw)
-    if (typeof record.actor === 'string' && record.actor !== '') return record.actor
+    const text = (value) => (typeof value === 'string' ? value : '')
+    return { actor: text(record.actor), missionId: text(record.missionId), token: text(record.token) }
   } catch {
-    return ACTOR
+    return none
   }
-  return ACTOR
 }
 
+/** The record of the tool call being served (readRun, once per call). */
+const callRun = new AsyncLocalStorage()
+
 /**
- * The run the current call belongs to (a mission, or an agent turn of a
- * mention): the API files a card asked during a turn in that turn's thread.
- * @returns the run id, or an empty string outside a run.
+ * Who a request acts for, and the run it belongs to. In a tool call, with a run
+ * record configured (MNDT_ACTOR_FILE): the record read when the call started, and
+ * nobody else; no run published, the call is refused, never filed as the owner's.
+ * Without a record configured, or outside a tool call (the listing of the mounted
+ * connectors, read-only): the configured person.
+ * @returns the identity and the run headers.
  */
-async function runNow() {
-  if (ACTOR_FILE === '') return ''
-  const raw = await readFile(ACTOR_FILE, 'utf8').catch(() => '')
-  try {
-    const record = JSON.parse(raw)
-    return typeof record.missionId === 'string' ? record.missionId : ''
-  } catch {
-    return ''
+function whoNow() {
+  const run = callRun.getStore()
+  if (ACTOR_FILE === '' || run === undefined) return { actor: ACTOR, headers: {} }
+  if (run.actor === '') throw new ToolRefusal('aucun tour en cours : la demande n’est pas reçue')
+  return {
+    actor: run.actor,
+    headers: {
+      ...(run.missionId === '' ? {} : { 'x-mndt-run': run.missionId }),
+      ...(run.token === '' ? {} : { 'x-mndt-run-token': run.token }),
+    },
   }
 }
 
@@ -193,15 +205,16 @@ function withMounted(offered, mounted) {
 
 /** @param path - API path. @param init - fetch options. @returns parsed body. */
 async function call(path, init = {}) {
+  const who = whoNow()
   const response = await fetch(`${API}${path}`, {
     ...init,
     headers: {
       'content-type': 'application/json',
       ...(init.headers ?? {}),
-      'x-forwarded-email': await actorNow(),
+      'x-forwarded-email': who.actor,
       // The API believes this identity only with the gateway's secret (a file outside /state).
       ...(GATEWAY_SECRET === '' ? {} : { 'x-mndt-gateway': GATEWAY_SECRET }),
-      ...(await runNow().then(run => (run === '' ? {} : { 'x-mndt-run': run }))),
+      ...who.headers,
     },
   })
   const text = await response.text()
@@ -464,7 +477,11 @@ lines.on('line', (line) => {
     return
   }
   if (message.method === 'tools/call') {
-    void run(message.params?.name, message.params?.arguments ?? {}).then(
+    void (ACTOR_FILE === '' ? Promise.resolve(undefined) : readRun())
+      .then(record => (record === undefined
+        ? run(message.params?.name, message.params?.arguments ?? {})
+        : callRun.run(record, () => run(message.params?.name, message.params?.arguments ?? {}))))
+      .then(
       text => reply({ result: { content: [{ type: 'text', text }] } }),
       error => reply({ result: { isError: true, content: [{ type: 'text', text: `approvals: ${publicMessage(error, 'approvals')}` }] } }),
     )

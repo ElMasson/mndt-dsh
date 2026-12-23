@@ -110,6 +110,10 @@ users=$(docker exec $project-machines sh -c 'cat /users/*/witness.txt 2>/dev/nul
 if [ "$stopped" = 1 ] && echo "$state" | grep -q '"state":"stopped"' && [ "$users" = kept ]; then ok pc-idle "idle past its time, the computer stopped by itself; the member's files stay"
 else ko pc-idle "stopped $stopped; state « ${state:0:160} »; files « $users »"; fi
 
+# 8b. A call of a stopped turn never acts for the next turn's member (E, 14th): replayed
+# with the real engine, while the owner's computer is stopped (just above).
+node "$(dirname "$0")/machine-run-bound.mjs" $project $owner $operator || failed=1
+
 # 10. A machine service gone bad gets nothing more from Docker: from its own
 # container, with its own Docker client (DOCKER_HOST, the guard), each of these
 # is refused, and the workbench still runs.

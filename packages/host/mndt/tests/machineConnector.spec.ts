@@ -19,7 +19,7 @@ import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { PriceGrid } from '../src/core/index.ts'
 import { createMndtApi, startMndtApi } from '../src/api.ts'
 import { fileGrants } from '../src/grants.ts'
-import { clearActor, noteToolRefusal, publishActor, takeToolRefusals } from '../src/machine-tools.ts'
+import { clearActor, noteToolRefusal, publishActor, readActor, takeToolRefusals } from '../src/machine-tools.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
@@ -70,8 +70,13 @@ function api(sidecar: string) {
     grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: member, role: 'operator' as const }] }) },
     machines: { baseUrl: sidecar, token: 'tok' },
   })
-  return async (who: string, body: unknown) => {
-    const answer = await handler({ method: 'POST', path: '/me/machine/act', authorization: `Bearer ${who}`, body: JSON.stringify(body) })
+  // As the machine connector does: the token of the run published when the call started.
+  return async (who: string, body: unknown, token?: string) => {
+    const run = token ?? (await readActor())?.token
+    const answer = await handler({
+      method: 'POST', path: '/me/machine/act', authorization: `Bearer ${who}`, body: JSON.stringify(body),
+      ...(run === undefined ? {} : { headers: { 'x-mndt-run-token': run } }),
+    })
     return { status: answer.status, body: answer.body as Record<string, unknown> }
   }
 }
@@ -80,7 +85,7 @@ describe('POST /me/machine/act: a turn acts on its actor\'s computer, never anot
   it('no turn running: refused, the sidecar never asked', async () => {
     const sidecar = await fake(() => ({ status: 200, body: { ok: true } }))
     const answer = await api(sidecar.base)(member, { kind: 'terminal', command: 'ls' })
-    expect(answer).toMatchObject({ status: 403, body: { code: 'machine-not-yours' } })
+    expect(answer).toMatchObject({ status: 403, body: { code: 'machine-run-ended' } })
     expect(sidecar.received).toHaveLength(0)
   })
 

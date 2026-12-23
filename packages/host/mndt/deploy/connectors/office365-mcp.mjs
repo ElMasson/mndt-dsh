@@ -76,6 +76,9 @@ async function actorNow() {
 async function mailbox() {
   const actor = await actorNow()
   if (MODE === 'delegated') {
+    // A run record configured but none published (a call left in flight after its
+    // turn, or no turn): refused, never the owner's mailbox by default.
+    if (ACTOR_FILE !== '' && actor === '') throw new ToolRefusal('no person is behind this turn, so no mailbox can be read')
     if (OWNER === '' || actor === '' || !actor.includes('@')) return '/me'
     if (actor.toLowerCase() === OWNER.toLowerCase()) return '/me'
     throw new ToolRefusal('the mailbox belongs to someone else: this mission cannot read it')

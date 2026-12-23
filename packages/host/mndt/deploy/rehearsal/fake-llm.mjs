@@ -184,6 +184,26 @@ function contextOf(asked) {
   return `${kind} ${bounded ? 'ok' : 'ko'}`
 }
 
+/**
+ * The computer's probe (machine-run-bound.mjs, E of the 14th): « sonde-pc-longue »
+ * in the message that mentions the agent opens a page on the actor's computer and
+ * waits a long while before its capture, so the turn can be stopped meanwhile and
+ * another member's turn run; once. Logged with what the call got back.
+ * @param messages - the request's messages.
+ * @returns the machine_desktop_open call, or undefined.
+ */
+function machineCall(messages) {
+  const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
+  const mention = asked.split('Message qui te mentionne').at(1) ?? ''
+  if (!mention.includes('sonde-pc-longue')) return undefined
+  if (messages.some(message => message.role === 'tool')) {
+    console.log(`fake-llm machine-result: ${messages.filter(message => message.role === 'tool').map(message => textOf(message.content).replace(/\s+/g, ' ').slice(0, 200)).join(' | ')}`)
+    return undefined
+  }
+  console.log('fake-llm machine-open')
+  return { id: 'call_pc_0', type: 'function', function: { name: 'mcp__machine__machine_desktop_open', arguments: JSON.stringify({ url: 'https://example.org/', wait_ms: 40000 }) } }
+}
+
 /** @param messages - the request's messages. @param tag - the probe. Logs every tool result, by the tool it answers. */
 function logResults(messages, tag) {
   const names = new Map()
@@ -295,7 +315,7 @@ createServer((req, res) => {
     const qwen = request.model === 'fake-qwen'
     if (qwen) console.log(`fake-llm template ${calls} ${kind} enable_thinking=${JSON.stringify(request.chat_template_kwargs?.enable_thinking ?? null)}`)
     // Only the last call of a probe carries every result: log them there once.
-    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages)
+    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages) ?? machineCall(messages)
     if (call === undefined && tag !== '-') logResults(messages, tag)
     if (call === undefined) logMemoryResult(messages)
     // A template that leaks its thought, as the instance's did (27/11): every

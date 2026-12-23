@@ -6,7 +6,8 @@
  * duration of a run and removes it afterwards, and missions run one at a time so
  * that a tool call can never read another mission's actor.
  */
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { TurnToolRefusal } from './core/index.ts'
 
@@ -18,10 +19,21 @@ import type { TurnToolRefusal } from './core/index.ts'
  */
 export const actorFilePath = (): string => process.env.MNDT_MISSION_ACTOR_FILE ?? '/state/actor/mission-actor.json'
 
-/** @param actor - who the running mission acts for. @param missionId - the mission id. */
+/**
+ * Publish the running run's actor, with a token of its own: a connector reads the
+ * record ONCE per tool call and sends the token with each of its actions, and the
+ * API serves an action only while that token is the published one. A call left in
+ * flight after its run ended (its record removed, or the next run's published)
+ * acts for nobody. Written whole, then renamed: a reader sees one run's record or
+ * none, never two runs' fields mixed.
+ * @param actor - who the running run acts for. @param missionId - the run's id.
+ */
 export async function publishActor(actor: string, missionId: string): Promise<void> {
-  await mkdir(dirname(actorFilePath()), { recursive: true })
-  await writeFile(actorFilePath(), JSON.stringify({ actor, missionId }), 'utf8')
+  const path = actorFilePath()
+  await mkdir(dirname(path), { recursive: true })
+  const staging = `${path}.${randomBytes(6).toString('hex')}.tmp`
+  await writeFile(staging, JSON.stringify({ actor, missionId, token: randomBytes(24).toString('hex') }), { encoding: 'utf8', mode: 0o600 })
+  await rename(staging, path)
 }
 
 /** Every run that publishes an actor, missions and agent turns alike, in one line. */
@@ -73,15 +85,41 @@ export async function clearActor(): Promise<void> {
   await unlink(actorFilePath()).catch(() => undefined)
 }
 
-/** @returns the published record, or undefined when no mission runs. */
-export async function readActor(): Promise<{ actor: string; missionId: string } | undefined> {
+/** The published record of the running run. */
+export interface RunRecord {
+  readonly actor: string
+  readonly missionId: string
+  /** Never served, never logged: compared only (runOfToken). */
+  readonly token: string
+}
+
+/** @returns the published record (one read of one file), or undefined when no run runs. */
+export async function readActor(): Promise<RunRecord | undefined> {
   const raw = await readFile(actorFilePath(), 'utf8').catch(() => '')
   if (raw.trim() === '') return undefined
   try {
-    const record = JSON.parse(raw) as { actor?: unknown; missionId?: unknown }
+    const record = JSON.parse(raw) as { actor?: unknown; missionId?: unknown; token?: unknown }
     if (typeof record.actor !== 'string' || record.actor === '') return undefined
-    return { actor: record.actor, missionId: typeof record.missionId === 'string' ? record.missionId : '' }
+    return {
+      actor: record.actor,
+      missionId: typeof record.missionId === 'string' ? record.missionId : '',
+      token: typeof record.token === 'string' ? record.token : '',
+    }
   } catch {
     return undefined
   }
+}
+
+/**
+ * @param given - the token a connector sent with an action (x-mndt-run-token).
+ * @returns the running run's record when the token is its own, else undefined: a
+ * call of a run that ended, or of no run, acts for nobody.
+ */
+export async function runOfToken(given: unknown): Promise<RunRecord | undefined> {
+  if (typeof given !== 'string' || given === '') return undefined
+  const running = await readActor()
+  if (running === undefined || running.token === '') return undefined
+  const a = Buffer.from(given, 'utf8')
+  const b = Buffer.from(running.token, 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b) ? running : undefined
 }

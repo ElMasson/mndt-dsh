@@ -389,6 +389,7 @@ function serve(req, res) {
     // card belongs to: a browser that sends it could file a card in the thread
     // of another channel's turn.
     delete req.headers['x-mndt-run']
+    delete req.headers['x-mndt-run-token']
     // Whether this person gets the DSH shell (the page shows « Mode avancé » to
     // them alone): said by this gateway only, which alone knows OWNER.
     delete req.headers['x-mndt-shell']
