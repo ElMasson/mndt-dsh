@@ -3,7 +3,7 @@
  * services stopped, the two fields the 13th would serve as they are (a card's askedFrom, a
  * turn's traceReasoningKinds) leave state.json, after a backup; nothing else moves.
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,7 +32,9 @@ function dirWith(content: unknown): string {
   chmodSync(join(dir, 'state.json'), 0o600)
   return dir
 }
-const run = (dir: string, ...args: string[]): string => execFileSync('node', [script, dir, ...args], { encoding: 'utf8' })
+const run = (dir: string, ...args: string[]): string =>
+  execFileSync('node', [script, dir, ...args], { encoding: 'utf8', env: { ...process.env, MNDT_ROLLBACK_QUIET_MS: '0' } })
+const dockerless = spawnSync('docker', ['image', 'inspect', 'node:22-bookworm-slim'], { stdio: 'ignore' }).status !== 0
 
 describe('rollback-fourteenth.mjs', () => {
   it('counts only by default: state.json untouched, no backup', () => {
@@ -67,6 +69,38 @@ describe('rollback-fourteenth.mjs', () => {
     // Twice: nothing more to remove, nothing written, no second backup.
     expect(run(dir, '--apply')).toContain('nothing to remove')
     expect(readdirSync(dir).filter(name => name.startsWith('state.json.before-rollback-'))).toHaveLength(1)
+  })
+
+  it('refuses when state.json changes under it (a workbench still writing): nothing written, no backup, no temporary file', async () => {
+    const dir = dirWith(state)
+    const file = join(dir, 'state.json')
+    // A writer as a running workbench is: the whole file, again and again, for 2 s.
+    const writer = spawn('node', ['-e', `
+      const fs = require('node:fs'); const end = Date.now() + 2000; let i = 0
+      const tick = () => { if (Date.now() > end) return; const s = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8')); s.tick = i++
+        fs.writeFileSync(${JSON.stringify(file)}, JSON.stringify(s, null, 2) + '\\n'); setTimeout(tick, 50) }; tick()`])
+    const refused = spawnSync('node', [script, dir, '--apply'], { encoding: 'utf8', env: { ...process.env, MNDT_ROLLBACK_QUIET_MS: '500' } })
+    await new Promise(resolve => writer.on('exit', resolve))
+    expect(refused.status).toBe(1)
+    expect(refused.stderr).toContain('changed')
+    expect(refused.stderr).toContain('nothing written')
+    // The file is the writer's, never this script's: its fields are still there.
+    expect(readFileSync(file, 'utf8')).toContain('askedFrom')
+    expect(readFileSync(file, 'utf8')).toContain('traceReasoningKinds')
+    expect(readdirSync(dir)).toEqual(['state.json'])
+  })
+
+  it.skipIf(dockerless)('refuses another uid than state.json\'s owner: nothing written', () => {
+    const dir = dirWith(state)
+    chmodSync(dir, 0o777)
+    chmodSync(join(dir, 'state.json'), 0o666)
+    const before = readFileSync(join(dir, 'state.json'), 'utf8')
+    const refused = spawnSync('docker', ['run', '--rm', '-u', '4321', '-e', 'MNDT_ROLLBACK_QUIET_MS=0', '-v', `${dir}:/state`, '-v', `${script}:/rollback.mjs:ro`,
+      '--entrypoint', 'node', 'node:22-bookworm-slim', '/rollback.mjs', '/state', '--apply'], { encoding: 'utf8' })
+    expect(refused.status).toBe(1)
+    expect(refused.stderr).toContain('run as uid 4321, state.json belongs to uid')
+    expect(readFileSync(join(dir, 'state.json'), 'utf8')).toBe(before)
+    expect(readdirSync(dir)).toEqual(['state.json'])
   })
 
   it('refuses what is not a workbench state, and writes nothing', () => {

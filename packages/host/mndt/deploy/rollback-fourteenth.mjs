@@ -14,8 +14,17 @@
 //     /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state            # counts only
 //   … rollback-fourteenth.mjs /state --apply                                   # backup, then write
 // The backup: state.json.before-rollback-<UTC>, beside it, same mode. The write: a new file then a
-// rename, same mode. Prints counts only, never a value.
-import { chmodSync, copyFileSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+// rename, same mode, each flushed to the disk with its folder. Prints counts only, never a value.
+//
+// It refuses by itself, writing nothing:
+//   - run by another uid than state.json's owner (a file it would leave to root, or fail to replace);
+//   - when state.json changes under it: its size, date and fingerprint are read at the start, again
+//     after a quiet wait (MNDT_ROLLBACK_QUIET_MS, 3 s), and once more just before the rename. A
+//     running workbench leaves no sign a container can see (no lock, no pid in /state); one that
+//     writes is caught here, one that sits idle is not: the guide's « services arrêtés » stays the
+//     first step, and the rehearsal's way back checks the result (update-rollback-fourteenth-fields).
+import { createHash } from 'node:crypto'
+import { chmodSync, closeSync, copyFileSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const [dir, flag] = process.argv.slice(2)
@@ -24,6 +33,20 @@ if (dir === undefined || (flag !== undefined && flag !== '--apply')) {
   process.exit(2)
 }
 const path = join(dir, 'state.json')
+/** @returns what says the file changed: its size, its date, its fingerprint. */
+const fingerprint = () => {
+  const info = statSync(path)
+  return `${info.size}:${info.mtimeMs}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
+}
+const refuse = (why) => {
+  console.error(`rollback-fourteenth: ${why}; nothing written`)
+  process.exit(1)
+}
+const owner = statSync(path).uid
+if (typeof process.getuid === 'function' && process.getuid() !== owner) {
+  refuse(`run as uid ${process.getuid()}, state.json belongs to uid ${owner}: run it with -u ${owner}`)
+}
+const first = fingerprint()
 const text = readFileSync(path, 'utf8')
 const state = JSON.parse(text)
 if (state === null || typeof state !== 'object' || !Array.isArray(state.approvals) || !Array.isArray(state.messages)) {
@@ -60,12 +83,32 @@ if (askedFrom + kinds === 0) {
   console.log('rollback-fourteenth: nothing to remove; state.json left as it is')
   process.exit(0)
 }
+const quiet = Number(process.env.MNDT_ROLLBACK_QUIET_MS ?? 3000)
+await new Promise(resolve => setTimeout(resolve, Number.isFinite(quiet) && quiet >= 0 ? quiet : 3000))
+if (fingerprint() !== first || readFileSync(path, 'utf8') !== text) refuse('state.json changed while it was read: is the workbench still running? stop it first')
+/** @param file - a file or a folder, flushed to the disk. */
+const flush = (file) => {
+  const handle = openSync(file, 'r')
+  try { fsyncSync(handle) } finally { closeSync(handle) }
+}
 const mode = statSync(path).mode & 0o777
 const backup = `${path}.before-rollback-${new Date().toISOString().replace(/[:.]/g, '-')}`
 copyFileSync(path, backup)
 chmodSync(backup, mode)
+flush(backup)
 const next = `${path}.rollback.tmp`
 writeFileSync(next, `${JSON.stringify({ ...state, approvals, messages }, null, 2)}\n`, { mode })
 chmodSync(next, mode)
+flush(next)
+flush(dir)
+// The last look, just before the file is replaced.
+if (fingerprint() !== first) {
+  rmSync(next, { force: true })
+  rmSync(backup, { force: true })
+  flush(dir)
+  refuse('state.json changed before it was replaced: is the workbench still running? stop it first')
+}
 renameSync(next, path)
+flush(path)
+flush(dir)
 console.log(`rollback-fourteenth: backed up as ${backup.slice(dir.length).replace(/^\//, '')}, state.json written without them`)
