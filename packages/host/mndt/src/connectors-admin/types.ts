@@ -82,6 +82,7 @@ export const CONNECTOR_REFUSALS = {
   'read-unconfirmed': { status: 409, error: 'passer cet outil en lecture demande une confirmation' },
   'key-missing': { status: 409, error: 'aucune clé n’est enregistrée pour ce connecteur' },
   'not-ready': { status: 409, error: 'il faut une sonde réussie et au moins un outil choisi' },
+  'personal-unavailable': { status: 501, error: 'un compte personnel n’est pas encore possible pour ce connecteur' },
   'oauth-unavailable': { status: 501, error: 'la connexion OAuth n’est pas encore disponible' },
   'probe-failed': { status: 502, error: 'l’outil n’a pas répondu comme attendu' },
   'vault-unavailable': { status: 503, error: 'le coffre des connexions est momentanément indisponible' },

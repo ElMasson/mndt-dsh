@@ -78,6 +78,10 @@ describe('the connectors\' administration', () => {
   const code = (answer: { status: number; body: unknown }): unknown => [answer.status, (answer.body as { code?: unknown }).code]
   const add = async (extra: object = {}): Promise<ServedConnector> =>
     connectorOf(await call(admin, 'POST', '/admin/connectors', { source: { kind: 'remote', url: URL_ACME }, label: 'Acme CRM', scope: 'team', ...extra }))
+  /** A personal connector as lot 2 will have them: written in the state, no route makes one yet. */
+  const personal = (id: string): Promise<void> => service.changeSpaceConnectors(admin, connectors => ({
+    connectors: connectors.map(row => (row.id === id ? { ...row, scope: 'personal' as const } : row)), value: undefined, action: 'connector.updated', subject: id,
+  }))
   /** The space's key as the vault opens it. */
   const keyKept = async (id = 'acme-crm'): Promise<unknown> => {
     const kept = await vault.secret(spaceMember(id), id)
@@ -85,10 +89,10 @@ describe('the connectors\' administration', () => {
   }
   const files = (): string[] => readdirSync(join(dir, 'vault'), { recursive: true }).map(String).filter(name => name.endsWith('.json'))
   const onDisk = (): string => readFileSync(join(dir, 'state.json'), 'utf8')
-  const probed = async (): Promise<ServedConnector> => {
-    await add()
-    await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY })
-    return connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
+  const probed = async (id: 'acme-crm' | 'lemlist' = 'acme-crm'): Promise<ServedConnector> => {
+    await add(id === 'lemlist' ? { source: { kind: 'catalog', entry: id } } : {})
+    await call(admin, 'POST', `/admin/connectors/${id}/auth`, { key: KEY })
+    return connectorOf(await call(admin, 'POST', `/admin/connectors/${id}/probe`))
   }
 
   const ROUTES: readonly (readonly [string, string, unknown?])[] = [
@@ -135,7 +139,7 @@ describe('the connectors\' administration', () => {
 
   it('a ready connector is on no route a member reads, and says it is not mounted', async () => {
     const connector = await probed()
-    const ready = await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: connector.version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] })
+    const ready = await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: connector.version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }], confirmRead: ['list_deals'] })
     expect(connectorOf(ready)).toMatchObject({ state: 'ready', mounted: false })
     for (const path of ['/state', '/connectors', '/me/connections', '/connections', '/events', '/journal', '/channels', '/agents', '/me', '/people']) {
       expect(JSON.stringify((await call(lea, 'GET', path)).body), path).not.toMatch(/acme/i)
@@ -236,7 +240,8 @@ describe('the connectors\' administration', () => {
     // An address of another host than the one shown to the admins is not followed either.
     await vault.put(spaceMember('acme-crm'), 'acme-crm_url', JSON.stringify({ uid, url: 'https://evil.example/mcp' }))
     expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toEqual([409, 'address-missing'])
-    await add({ label: 'Old tool', scope: 'personal' })
+    await add({ label: 'Old tool' })
+    await personal('old-tool')
     await vault.put(admin, 'old-tool', KEY)
     expect(code(await call(admin, 'POST', '/admin/connectors/old-tool/probe'))).toEqual([409, 'key-missing'])
     expect(probes).toEqual([])
@@ -274,13 +279,18 @@ describe('the connectors\' administration', () => {
 
   it('a tool redefined by its server, or new, is off again; one left as decided keeps its mode', async () => {
     const { version } = await probed()
-    await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }, { name: 'delete_deal', mode: 'write' }] })
+    await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }, { name: 'delete_deal', mode: 'write' }], confirmRead: ['list_deals'] })
     listed = [tool('list_deals'), tool('delete_deal', 'd2', 'now deletes everything'), tool('wire_money')]
     const again = (await call(admin, 'POST', '/admin/connectors/acme-crm/probe')).body as { connector: ServedConnector; tools: { name: string; changed?: true }[] }
     expect(again.connector).toMatchObject({ state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }, { name: 'delete_deal', mode: 'off' }, { name: 'wire_money', mode: 'off' }] })
     expect(again.tools.filter(row => row.changed).map(row => row.name)).toEqual(['delete_deal'])
     listed = [tool('list_deals', 'd9')]
-    expect(connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))).toMatchObject({ state: 'draft', tools: [{ name: 'list_deals', mode: 'off' }] })
+    const redefined = connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
+    expect(redefined).toMatchObject({ state: 'draft', tools: [{ name: 'list_deals', mode: 'off' }] })
+    // Its confirmation went with its definition, though the model still proposes it as reading.
+    const reopen = { baseVersion: redefined.version, tools: [{ name: 'list_deals', mode: 'read' }] }
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', reopen))).toEqual([409, 'read-unconfirmed'])
+    expect(connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { ...reopen, confirmRead: ['list_deals'] })).tools).toMatchObject([{ mode: 'read' }])
   })
 
   it('changes from the version read, and only what was probed', async () => {
@@ -291,25 +301,65 @@ describe('the connectors\' administration', () => {
     expect(code(await patch({ baseVersion: version, source: { kind: 'remote', url: 'https://evil.example' } }))).toEqual([400, 'invalid-input'])
     expect(code(await patch({ baseVersion: version, tools: [{ name: 'unknown', mode: 'read' }] }))).toEqual([400, 'invalid-input'])
     expect(code(await patch({ baseVersion: version, state: 'probing' }))).toEqual([400, 'invalid-input'])
-    const ready = connectorOf(await patch({ baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] }))
+    const ready = connectorOf(await patch({ baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }], confirmRead: ['list_deals'] }))
     expect(ready).toMatchObject({ state: 'ready', version: version + 1 })
     // The last chosen tool turned off: no longer ready.
     expect(connectorOf(await patch({ baseVersion: ready.version, tools: [{ name: 'list_deals', mode: 'off' }] })).state).toBe('draft')
   })
 
   it('another key, or another scope, is to be probed again; the space\'s key goes with its scope', async () => {
-    const { version } = await probed()
-    const ready = connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] }))
-    const rekeyed = connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: `${KEY}-2` }))
+    const { version } = await probed('lemlist')
+    const ready = connectorOf(await call(admin, 'PATCH', '/admin/connectors/lemlist', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }], confirmRead: ['list_deals'] }))
+    const rekeyed = connectorOf(await call(admin, 'POST', '/admin/connectors/lemlist/auth', { key: `${KEY}-2` }))
     expect(ready.state).toBe('ready')
     expect(rekeyed.state).toBe('draft')
-    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, state: 'ready' }))).toEqual([409, 'not-ready'])
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/lemlist', { baseVersion: rekeyed.version, state: 'ready' }))).toEqual([409, 'not-ready'])
     // A change refused as a whole touches nothing, the key included.
-    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, scope: 'personal', state: 'ready' }))).toEqual([409, 'not-ready'])
-    expect(await keyKept()).toBe(`${KEY}-2`)
-    expect(connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: rekeyed.version, scope: 'personal' }))).toMatchObject({ scope: 'personal', keySet: false })
-    expect(await keyKept()).toBeUndefined()
-    expect(code(await call(admin, 'POST', '/admin/connectors/acme-crm/auth', { key: KEY }))).toEqual([400, 'invalid-input'])
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/lemlist', { baseVersion: rekeyed.version, scope: 'personal', state: 'ready' }))).toEqual([409, 'not-ready'])
+    expect(await keyKept('lemlist')).toBe(`${KEY}-2`)
+    expect(connectorOf(await call(admin, 'PATCH', '/admin/connectors/lemlist', { baseVersion: rekeyed.version, scope: 'personal' }))).toMatchObject({ scope: 'personal', keySet: false })
+    expect(await keyKept('lemlist')).toBeUndefined()
+    expect(code(await call(admin, 'POST', '/admin/connectors/lemlist/auth', { key: KEY }))).toEqual([400, 'invalid-input'])
+  })
+
+  it('a personal account is refused where no member could give theirs, when adding and when changing', async () => {
+    const refused = [501, 'personal-unavailable']
+    const from = (source: object, extra: object = {}) => call(admin, 'POST', '/admin/connectors', { source, scope: 'personal', ...extra })
+    expect(code(await from({ kind: 'remote', url: URL_ACME }))).toEqual(refused)
+    expect(code(await from({ kind: 'remote', url: URL_ACME }, { auth: { kind: 'none' } }))).toEqual(refused)
+    // Of the list, but on no page of « Mes connecteurs ».
+    expect(code(await from({ kind: 'catalog', entry: 'linear' }))).toEqual(refused)
+    expect(await service.spaceConnectors()).toEqual([])
+    expect(readdirSync(dir)).not.toContain('vault')
+    expect(connectorOf(await from({ kind: 'catalog', entry: 'lemlist' })).scope).toBe('personal')
+    const { version } = await probed()
+    expect(code(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, scope: 'personal' }))).toEqual(refused)
+    expect([(await service.spaceConnectors()).map(row => row.scope), await keyKept()]).toEqual([['personal', 'team'], KEY])
+    // Each entry the list proposes as personal can be added as it is proposed.
+    for (const { entry, scope } of OFFERED) {
+      if (scope === 'personal' && entry !== 'lemlist') expect((await from({ kind: 'catalog', entry })).status, entry).toBe(201)
+    }
+  })
+
+  it('a tool of the list without authentication is probed at the code\'s address, no vault needed', async () => {
+    await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'linear' } })
+    await service.changeSpaceConnectors(admin, connectors => ({
+      connectors: connectors.map(row => ({ ...row, auth: { kind: 'none' as const } })), value: undefined, action: 'connector.updated', subject: 'linear',
+    }))
+    const asked: ProbeRequest[] = []
+    const bare = createMndtApi({
+      ...options,
+      connectorsAdmin: new ConnectorsAdmin({
+        service,
+        probe: (request) => {
+          asked.push(request)
+          return Promise.resolve({ tools: listed, ignored: 0 })
+        },
+        classify: () => Promise.resolve(new Map()),
+      }),
+    })
+    expect((await call(admin, 'POST', '/admin/connectors/linear/probe', undefined, bare)).status).toBe(200)
+    expect(asked).toEqual([{ url: 'https://mcp.linear.app/mcp' }])
   })
 
   it('a failed probe says its category, and the connector is failed; one change at a time', async () => {
@@ -341,7 +391,8 @@ describe('the connectors\' administration', () => {
   })
 
   it('removing takes the members\' own keys of it, and leaves those of « Mes connecteurs »', async () => {
-    await add({ scope: 'personal' })
+    await add()
+    await personal('acme-crm')
     await call(admin, 'POST', '/admin/connectors', { source: { kind: 'catalog', entry: 'lemlist' } })
     for (const who of [lea, admin]) for (const name of ['acme-crm', 'lemlist']) await vault.put(who, name, KEY)
     for (const id of ['acme-crm', 'lemlist']) expect((await call(admin, 'DELETE', `/admin/connectors/${id}`)).status).toBe(204)
@@ -351,7 +402,7 @@ describe('the connectors\' administration', () => {
   it('is never ready without its key, wherever a gesture stops', async () => {
     const ready = async (): Promise<ServedConnector> => {
       const { version } = await probed()
-      return connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }] }))
+      return connectorOf(await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, state: 'ready', tools: [{ name: 'list_deals', mode: 'read' }], confirmRead: ['list_deals'] }))
     }
     expect((await ready()).state).toBe('ready')
     const state = async (): Promise<unknown> => (await service.spaceConnectors())[0]?.state
@@ -399,20 +450,21 @@ describe('the connectors\' administration', () => {
     expect((await service.spaceConnectors())[0]?.label).toBe('Meanwhile')
   })
 
-  it('a tool the model did not propose as reading is opened in reading only when named', async () => {
+  it('a tool is opened in reading only when named, the one the model proposed as reading too', async () => {
     await add({ auth: { kind: 'none' } })
     listed = [tool('list_deals'), tool('delete_deal'), { ...tool('get_mystery'), annotations: { readOnlyHint: true } }]
     const { version } = connectorOf(await call(admin, 'POST', '/admin/connectors/acme-crm/probe'))
     const patch = async (tools: string[], extra: object = {}, mode = 'read') =>
       await call(admin, 'PATCH', '/admin/connectors/acme-crm', { baseVersion: version, tools: tools.map(name => ({ name, mode })), ...extra })
+    expect(code(await patch(['list_deals']))).toEqual([409, 'read-unconfirmed'])
     expect(code(await patch(['delete_deal']))).toEqual([409, 'read-unconfirmed'])
     // What its server says of it proves nothing.
     expect(code(await patch(['get_mystery']))).toEqual([409, 'read-unconfirmed'])
-    expect(code(await patch(['list_deals', 'delete_deal', 'get_mystery'], { confirmRead: ['delete_deal'] }))).toEqual([409, 'read-unconfirmed'])
+    expect(code(await patch(['list_deals', 'delete_deal', 'get_mystery'], { confirmRead: ['delete_deal', 'get_mystery'] }))).toEqual([409, 'read-unconfirmed'])
     for (const confirmRead of [true, ['list_deals'], ['*']]) expect(code(await patch(['delete_deal'], { confirmRead }))).toEqual([400, 'invalid-input'])
     expect(code(await patch(['delete_deal'], { confirmRead: ['delete_deal'] }, 'write'))).toEqual([400, 'invalid-input'])
     expect((await service.spaceConnectors())[0]?.tools.map(row => row.mode)).toEqual(['off', 'off', 'off'])
-    const opened = connectorOf(await patch(['list_deals', 'delete_deal', 'get_mystery'], { confirmRead: ['delete_deal', 'get_mystery'] }))
+    const opened = connectorOf(await patch(['list_deals', 'delete_deal', 'get_mystery'], { confirmRead: ['list_deals', 'delete_deal', 'get_mystery'] }))
     expect(opened.tools).toEqual([
       { name: 'list_deals', mode: 'read', suggested: 'read' }, { name: 'delete_deal', mode: 'read', suggested: 'write' }, { name: 'get_mystery', mode: 'read' },
     ])

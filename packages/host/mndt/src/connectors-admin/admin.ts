@@ -10,12 +10,12 @@
  * memory. Two workbenches on one state.json would break both, as everywhere else in mndt.
  */
 import { randomUUID } from 'node:crypto'
-import { ConnectionBusy, CONNECTIONS, keyShape, VaultUnavailable } from '../connections/index.ts'
+import { ConnectionBusy, connectionEntry, CONNECTIONS, keyShape, VaultUnavailable } from '../connections/index.ts'
 import type { ConnectionVault } from '../connections/index.ts'
 import { freeSlug, slugOf } from '../core/index.ts'
 import type { WorkbenchService } from '../core/index.ts'
 import { ALWAYS_SERVERS } from '../tool-policy.ts'
-import { OFFERED, offeredEntry } from './catalog.ts'
+import { listedAddress, OFFERED, offeredEntry } from './catalog.ts'
 import type { OfferedConnector } from './catalog.ts'
 import type { ToolClassifier } from './classify.ts'
 import { checkedUrl, hostOf, publicAddressOf, systemResolve } from './host-guard.ts'
@@ -194,6 +194,7 @@ export class ConnectorsAdmin {
       this.#openSecrets()
       await publicAddressOf(host, this.#resolve, this.#options.denied)
     } else throw new ConnectorRefusal('invalid-input')
+    if (wanted.scope === 'personal') personalOffered(wanted.source)
     const mounted = await this.#options.mounted?.() ?? []
     const created = await refusing(() => this.#options.service.changeSpaceConnectors(actor, async (connectors, at) => {
       const taken = new Set([...connectors.map(connector => connector.id), ...mounted])
@@ -242,8 +243,9 @@ export class ConnectorsAdmin {
     return await this.#alone(id, 'probing', async (connector) => {
       const auth = connector.auth
       if (auth.kind === 'oauth') throw new ConnectorRefusal('oauth-unavailable')
-      const secrets = auth.kind === 'none' && connector.source.kind === 'catalog' ? this.#secrets : this.#openSecrets()
-      const url = await secrets?.address(connector) ?? ''
+      // Neither key nor typed address: the code's address is enough, the vault is not needed.
+      const secrets = auth.kind === 'none' && connector.source.kind === 'catalog' ? undefined : this.#openSecrets()
+      const url = connector.source.kind === 'catalog' ? listedAddress(connector.source.entry) : await this.#openSecrets().address(connector)
       const secret = auth.kind === 'none' ? undefined : await secrets?.key(connector, url, actor)
       let found
       try {
@@ -290,8 +292,8 @@ export class ConnectorsAdmin {
 
   /**
    * Change a connector from the version read: its tools' modes, its label, its scope, whether it is used.
-   * A tool goes to `read` when the model proposed it, or when `confirmRead` names it: what its
-   * server says of it (its annotations) is never enough.
+   * A tool goes to `read` only when `confirmRead` names it: what the model proposed is shown, never
+   * decides, and neither does what its server says of it (its annotations).
    * @param id - the connector. @param input - baseVersion and what changes. @param actor - who decides.
    * @returns the connector.
    */
@@ -313,13 +315,14 @@ export class ConnectorsAdmin {
       }
       const apply = (current: SpaceConnector): SpaceConnector => {
         if ([...modes.keys()].some(name => !current.tools.some(tool => tool.name === name))) throw new ConnectorRefusal('invalid-input')
-        if (current.tools.some(({ name, mode, suggested }) => modes.get(name) === 'read' && mode !== 'read' && suggested !== 'read' && !confirmed.has(name))) {
+        if (current.tools.some(({ name, mode }) => modes.get(name) === 'read' && mode !== 'read' && !confirmed.has(name))) {
           throw new ConnectorRefusal('read-unconfirmed')
         }
         let next: SpaceConnector = {
           ...current, label: wantedLabel ?? current.label,
           tools: current.tools.map(tool => ({ ...tool, mode: modes.get(tool.name) ?? tool.mode })),
         }
+        if (wantedScope === 'personal' && current.scope !== 'personal') personalOffered(current.source)
         // Another scope is another account: what was listed with the first says nothing of it.
         if (wantedScope !== undefined && wantedScope !== current.scope) next = unprobed({ ...next, scope: wantedScope })
         if (state === 'disabled') return { ...next, state }
@@ -421,6 +424,15 @@ async function refusing<T>(work: () => Promise<T>): Promise<T> {
     if (error instanceof ConnectionBusy) throw new ConnectorRefusal('connector-busy')
     throw error
   }
+}
+
+/**
+ * Refuse a personal account where no member can give theirs yet: only the tools of « Mes
+ * connecteurs » have a page for it. Any other would answer `key-missing` for ever.
+ * @param source - the connector's.
+ */
+function personalOffered(source: SpaceConnector['source']): void {
+  if (source.kind !== 'catalog' || connectionEntry(source.entry) === undefined) throw new ConnectorRefusal('personal-unavailable')
 }
 
 /** @param value - the tools of a change. @returns the mode asked for each. */

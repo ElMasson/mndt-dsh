@@ -8,7 +8,7 @@
  */
 import { connectionEntry, VaultDamaged } from '../connections/index.ts'
 import type { ConnectionVault } from '../connections/index.ts'
-import { offeredEntry } from './catalog.ts'
+import { listedAddress } from './catalog.ts'
 import { ConnectorRefusal } from './types.ts'
 import type { SpaceConnector } from './types.ts'
 
@@ -73,11 +73,7 @@ export class ConnectorSecrets {
 
   /** @param connector - one. @returns its whole address: the code's for an entry of the list, else the vault's. */
   async address(connector: Pick<SpaceConnector, 'id' | 'uid' | 'source'>): Promise<string> {
-    if (connector.source.kind === 'catalog') {
-      const entry = offeredEntry(connector.source.entry)
-      if (entry === undefined) throw new ConnectorRefusal('unknown-entry')
-      return entry.url
-    }
+    if (connector.source.kind === 'catalog') return listedAddress(connector.source.entry)
     const kept = await this.#opened(spaceMember(connector.id), addressName(connector.id), connector.uid)
     if (kept === undefined || new URL(kept.url).origin !== connector.source.origin) throw new ConnectorRefusal('address-missing')
     return kept.url

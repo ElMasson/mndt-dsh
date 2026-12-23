@@ -4,6 +4,7 @@
  * not known for sure is not here: an admin types it. Office 365 has none (its connector
  * is a program of the deployment, not a remote server).
  */
+import { ConnectorRefusal } from './types.ts'
 import type { ConnectorAuth, ConnectorScope } from './types.ts'
 
 /** One entry of the list. */
@@ -35,4 +36,11 @@ export const OFFERED: readonly OfferedConnector[] = [
 /** @param entry - a name from a request or the state. @returns its entry, when it is one. */
 export function offeredEntry(entry: unknown): OfferedConnector | undefined {
   return OFFERED.find(candidate => candidate.entry === entry)
+}
+
+/** @param entry - a connector's entry, as kept. @returns the address the code has for it. */
+export function listedAddress(entry: string): string {
+  const offered = offeredEntry(entry)
+  if (offered === undefined) throw new ConnectorRefusal('unknown-entry')
+  return offered.url
 }
