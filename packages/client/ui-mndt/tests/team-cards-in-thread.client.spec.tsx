@@ -315,7 +315,13 @@ describe('edges of the thread (C on α, 22/12)', () => {
       { you, agents: [], channels: [team], messages: [message(team, 'msg_1', 5, 'Bonjour'), message(team, 'msg_3', 40, 'Merci')] },
       () => t0 + 3_600_000,
     )
-    const changes = vi.spyOn(chat, 'changes').mockResolvedValue({ messages: [message(team, 'msg_2', 20, 'La question')], cursor: at(41) })
+    // The message comes on a later poll only, never before the first look (a 50 ms poll could win the race).
+    let polls = 0
+    let shown = false
+    const changes = vi.spyOn(chat, 'changes').mockImplementation(async () => {
+      polls += 1
+      return shown ? { messages: [message(team, 'msg_2', 20, 'La question')], cursor: at(41) } : { messages: [], cursor: at(40) }
+    })
     render(
       <ChannelThread
         chat={chat} channel={team} agents={[]} cards={[note(team, 'apr_1', 21, 'Hors page.', { messageId: 'msg_2' })]} canDecide
@@ -324,7 +330,9 @@ describe('edges of the thread (C on α, 22/12)', () => {
     )
     await screen.findByText('Bonjour', {}, { timeout: 5000 })
     expect(screen.getByTestId('loose-card').textContent).toContain('Hors page.')
+    shown = true
     await screen.findByText('La question', {}, { timeout: 5000 })
+    expect(polls).toBeGreaterThan(0)
     expect(changes).toHaveBeenCalled()
     expect(screen.queryByTestId('loose-card')).toBeNull()
     expect(screen.getAllByText(/Hors page\./u)).toHaveLength(1)
