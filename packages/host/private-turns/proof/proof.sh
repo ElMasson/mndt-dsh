@@ -1,7 +1,7 @@
 #!/bin/bash
 # The proof of the private turns: a unique marker in a request, a thought, a
 # tool's arguments, its results and a provider's error, then a search of every
-# file the workbench may write, after four kinds of turns; and the same turns
+# file the workbench may write, after five kinds of turns; and the same turns
 # without the module's protection, where the marker must be found.
 # Usage: proof.sh <workbench image> [scenario ...]. One container at a time, no network.
 set -euo pipefail
@@ -58,6 +58,7 @@ run() { # $1: scenario, $2: module|none, $3: private 1|0
     normal) expect 'the turn answered' 'turn answered: true' ;;
     stopped) if [ "$3" = 1 ]; then expect 'the turn was stopped' 'turn failed: Error: turn stopped'; else expect 'the stop was asked' 'PROOF stop asked'; fi ;;
     error) expect 'the turn failed' 'turn failed: ' ;;
+    titled) expect 'the title was asked, marker and all' 'PROOF side-call with the marker'; expect 'the turn ended' 'titled turn ended' ;;
     killed) expect 'the engine was killed answering' 'ready to be killed' ;;
   esac
   if [ "$3" = 1 ]; then
@@ -71,7 +72,7 @@ run() { # $1: scenario, $2: module|none, $3: private 1|0
     expect 'the image was kept' 'image kept'
   fi
 }
-for scenario in "${@:-normal stopped error killed}"; do
+for scenario in "${@:-normal stopped error killed titled}"; do
   for one in $scenario; do
     run "$one" module 1
     run "$one" none 0

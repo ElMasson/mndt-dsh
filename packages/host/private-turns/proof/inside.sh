@@ -7,7 +7,7 @@ modules=$here/node_modules/@deepseek-ai
 mkdir -p "$modules" /state/home /state/work /run/mndt-launch
 cp /proof/*.mjs "$here/"
 printf '{"type":"module","name":"private-turns-proof"}' > "$here/package.json"
-for pair in cordis:vendor/cordis schemastery:vendor/schemastery dsh-tools:packages/core/tools dsh-session:packages/core/session \
+for pair in cordis:vendor/cordis dsh-llm:packages/llm/llm schemastery:vendor/schemastery dsh-tools:packages/core/tools dsh-session:packages/core/session \
   dsh-session-persistence:packages/session/session-persistence dsh-session-persistence-jsonl:packages/session/session-persistence-jsonl \
   dsh-session-projection-cache:packages/session/session-projection-cache dsh-spill:packages/spill/spill dsh-spill-local:packages/spill/spill-local \
   dsh-attachment-local:packages/attachment/attachment-local dsh-client-ui-governance:packages/client/ui-governance; do

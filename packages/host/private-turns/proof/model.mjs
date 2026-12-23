@@ -44,7 +44,7 @@ createServer((req, res) => {
       return
     }
     // Stopped or killed: the answer has begun and never ends.
-    if (SCENARIO !== 'normal') {
+    if (SCENARIO !== 'normal' && SCENARIO !== 'titled') {
       send([thought, { content: `début ${MARK}-reponse` }])
       process.stdout.write('PROOF answering\n')
       return

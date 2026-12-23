@@ -1,6 +1,7 @@
 // The turn of the proof, run by the workbench's own runner inside the whole
 // composition. It says on the standard output what happened, never the marker.
 import { deflateSync } from 'node:zlib'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { DshTurnRunner } from './runner.mjs'
 
@@ -36,7 +37,27 @@ export function apply(ctx) {
   setTimeout(() => { turn(ctx).catch((error) => { say(`driver failed: ${error.stack.replaceAll(MARK, 'MARK')}`) }) }, 3000)
 }
 
+/**
+ * A person's message straight to an agent, the only way the engine asks a model
+ * for a title: the runner's turns go through a child, which never gets one.
+ */
+async function titled(ctx) {
+  const id = 'proof-titled'
+  const work = async () => {
+    const made = await ctx.agents.create({ sessionId: id, meta: { cwd: '/state/work/preuve' }, agentOptions: { provider: 'proof', model: 'proof' } })
+    made.agent.send(createUserMessage({ content: [{ type: 'text', text: `Lis le fichier ${MARK}-demande` }], source: { kind: 'user' } }), 'next-turn', true)
+    await made.agent.whenIdle()
+    // The title is asked beside the turn: left the time to come back.
+    await new Promise((resolve) => { setTimeout(resolve, 5000) })
+    await made.dispose()
+  }
+  await (PRIVATE ? ctx.get('privateTurns').run(id, work) : work())
+  say('titled turn ended')
+  setTimeout(() => { say('done') }, 8000)
+}
+
 async function turn(ctx) {
+  if (SCENARIO === 'titled') { await titled(ctx); return }
   const runner = new DshTurnRunner(ctx, undefined, () => false)
   const stop = new AbortController()
   const turnId = 'proof-turn'
