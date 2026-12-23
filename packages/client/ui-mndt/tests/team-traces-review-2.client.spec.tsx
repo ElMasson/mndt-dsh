@@ -154,3 +154,76 @@ describe('6. another person on the same page', () => {
     expect(screen.queryByText('Ancien de l\'autre')).toBeNull()
   })
 })
+
+describe('7. a change set aside replays only over its own page (coordination, 23/12)', () => {
+  it('m3 changed while m50-m99 came: not shown above them, then deleted with its own page', async () => {
+    const three = said('m3', 3, 'Trois')
+    let changes: readonly ChatMessage[] = []
+    const answers: ((page: OlderMessages) => void)[] = []
+    const chat = face({
+      messages: async () => ({ messages: [said('m100', 100, 'Cent')], cursor: 'c0', more: true }),
+      changes: async (): Promise<ChatChanges> => {
+        const page = changes
+        changes = []
+        return { messages: page, cursor: 'c1' }
+      },
+      older: async () => new Promise<OlderMessages>((resolve) => { answers.push(resolve) }),
+    })
+    render(threadOf(chat))
+    await screen.findByText('Cent')
+    fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
+    changes = [{ ...three, text: 'Trois modifié', updatedAt: at(200) }]
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
+    await act(async () => { answers[0]?.({ messages: [said('m50', 50, 'Cinquante'), said('m99', 99, 'Quatre-vingt-dix-neuf')], more: true }) })
+    await screen.findByText('Cinquante')
+    expect(ids()).toEqual(['m50', 'm99', 'm100'])
+    fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
+    await act(async () => { answers[1]?.({ messages: [{ ...three, deletedAt: at(201), updatedAt: at(201) }, said('m4', 4, 'Quatre')], more: false }) })
+    await screen.findByText('Quatre')
+    expect(ids()).toEqual(['m3', 'm4', 'm50', 'm99', 'm100'])
+    expect(screen.queryByText('Trois modifié')).toBeNull()
+  })
+
+  it('an empty page replays nothing', async () => {
+    let changes: readonly ChatMessage[] = []
+    let answer: ((page: OlderMessages) => void) | undefined
+    const chat = face({
+      messages: async () => ({ messages: [said('m100', 100, 'Cent')], cursor: 'c0', more: true }),
+      changes: async (): Promise<ChatChanges> => {
+        const page = changes
+        changes = []
+        return { messages: page, cursor: 'c1' }
+      },
+      older: async () => new Promise<OlderMessages>((resolve) => { answer = resolve }),
+    })
+    render(threadOf(chat))
+    await screen.findByText('Cent')
+    fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
+    changes = [said('m3', 3, 'Trois')]
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
+    await act(async () => { answer?.({ messages: [], more: false }) })
+    expect(ids()).toEqual(['m100'])
+  })
+})
+
+describe('8. two loads of the same count are both said', () => {
+  it('the live region is emptied while a page is read, then says the same sentence again', async () => {
+    const answers: ((page: OlderMessages) => void)[] = []
+    const chat = face({
+      messages: async () => ({ messages: [said('m9', 9, 'Neuf')], cursor: 'c0', more: true }),
+      changes: async () => ({ messages: [], cursor: 'c1' }),
+      older: async () => new Promise<OlderMessages>((resolve) => { answers.push(resolve) }),
+    })
+    render(threadOf(chat, { pollMs: 10_000 }))
+    await screen.findByText('Neuf')
+    const live = screen.getByTestId('older-loaded')
+    fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
+    await act(async () => { answers[0]?.({ messages: [said('m7', 7, 'Sept'), said('m8', 8, 'Huit')], more: true }) })
+    expect(live.textContent).toBe('2 messages plus anciens chargés.')
+    fireEvent.click(screen.getByRole('button', { name: 'Messages plus anciens' }))
+    // On its way: emptied, so the next sentence is a change, said even when it is the same.
+    expect(live.textContent).toBe('')
+    await act(async () => { answers[1]?.({ messages: [said('m5', 5, 'Cinq'), said('m6', 6, 'Six')], more: false }) })
+    expect(live.textContent).toBe('2 messages plus anciens chargés.')
+  })
+})

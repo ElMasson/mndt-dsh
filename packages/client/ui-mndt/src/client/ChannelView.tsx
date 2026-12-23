@@ -274,7 +274,6 @@ export function ChannelThread(props: {
   // page and the bound of what is shown. Never moved by a read of changes, which can bring back an old
   // message edited or deleted outside the pages read: shown before its page, it would hide the gap.
   const oldestLoaded = useRef<{ readonly id: string; readonly createdAt: string } | undefined>(undefined)
-  // Which channel a read of older messages was asked in: an answer for another one is dropped.
   // Which thread is shown now: its channel, for its reader. An answer asked for another is dropped.
   const shownThread = `${channel.id}\u0000${props.you ?? ''}`
   const shownChannel = useRef(shownThread)
@@ -368,6 +367,8 @@ export function ChannelThread(props: {
     if (chat.older === undefined || head === undefined || olderState === 'reading') return
     const asked = shownThread
     setOlderState('reading')
+    // Emptied while the page is read: the next count is then a change, said even when it is the same.
+    setLoaded(undefined)
     setAside.current = []
     try {
       const page = await chat.older(channel.id, head.id)
@@ -378,8 +379,9 @@ export function ChannelThread(props: {
       const ordered = mergeThread([], page.messages)
       const oldest = ordered[0]
       if (oldest !== undefined) oldestLoaded.current = { id: oldest.id, createdAt: oldest.createdAt }
-      // What changed while the page was on its way, played again over it: the later version wins.
-      const replayed = setAside.current ?? []
+      // What changed while the page was on its way, played again over it (the later version wins); only
+      // within its dates: an older one comes up to date with its own page, never shown before it.
+      const replayed = oldest === undefined ? [] : (setAside.current ?? []).filter(m => m.createdAt >= oldest.createdAt)
       setAside.current = undefined
       const landed = mergeThread(page.messages, replayed)
       shown.current = mergeThread(landed, shown.current)
