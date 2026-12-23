@@ -141,7 +141,7 @@ export function canReadSchedule(reader: Reader, schedule: Schedule, state: Workb
 }
 
 /** What a risen card's journal line says to a reader outside its channel. */
-export const RISEN_CARD_DETAIL = 'carte d’un canal que vous ne lisez pas'
+export const RISEN_CARD_DETAIL = 'carte d’un canal que tu ne lis pas'
 
 /**
  * A readable event as served to this reader: the line of a card risen from a

@@ -374,7 +374,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       warnInternal(`mndt memory: ${route} refused by the base (${error.code})`)
       if (error.code === 'invalid') return respond(400, { error: 'cette note n’est pas valide', code: 'invalid' })
       if (error.code === 'not-found') return respond(404, { error: 'note introuvable', code: 'not-found' })
-      return respond(403, { error: 'cette note sort de vos droits', code: 'not-allowed' })
+      return respond(403, { error: 'cette note sort de tes droits', code: 'not-allowed' })
     }
     options.warn?.(`mndt memory: ${route} failed (${(error as { code?: string } | null)?.code ?? (error instanceof Error ? error.name : 'error')})`)
     return respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' })
@@ -1639,7 +1639,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const decided = channel !== undefined && table.ok && channel.members.some(member => can(table.grants, member, 'rights.write').allowed)
           if (!decided) {
             return respond(409, {
-              error: 'le contexte de ce canal se décide par un owner ou un admin membre du canal ; ajoutez-en un au canal',
+              error: 'le contexte de ce canal se décide par un owner ou un admin membre du canal ; ajoutes-en un au canal',
               code: 'no-context-decider',
             })
           }

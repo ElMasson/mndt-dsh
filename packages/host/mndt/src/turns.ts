@@ -127,6 +127,12 @@ const WORKER_FRAME = 'Dans ce tour, tu rassembles ce qui répond à la demande, 
   + 'Tu ne demandes aucune action et aucune carte : une action se demande ensuite en mentionnant un agent seul.'
 
 /** A step stopped by its cost bound, with what it had already used. */
+/** What a synthesis step not run says, by its kind: never the words of the refusal that stopped it. */
+export const SYNTHESIS_NOT_RUN = {
+  budget: 'le coût du tour a atteint sa borne pendant l’appel',
+  refused: 'l’appel de la synthèse a été refusé',
+} as const satisfies Partial<Record<TurnFailureKind, string>>
+
 export class TurnBudgetReached extends Refusal {
   readonly tokens: NonNullable<Mission['tokens']>
   constructor(tokens: NonNullable<Mission['tokens']>) {
@@ -526,18 +532,21 @@ export class TurnScheduler {
         steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'] })
         throw error
       }
-      // Refused at the call itself (its route marked since, its fallback over a ceiling): the parts are not lost.
-      if (error instanceof Refusal && !(error instanceof TurnBudgetReached)) {
-        steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: [error.message] })
-        return asIs(error.message)
-      }
-      if (!(error instanceof TurnBudgetReached)) throw error
-      const price = priceOf(prices, call.played(synthesizer, 's'))
+      // Refused at the call itself (its route marked since, its fallback over a ceiling), or
+      // stopped at the bound: the parts are not lost. A fixed sentence and its kind are served,
+      // the refusal's own words go to the operator's log.
+      if (!(error instanceof Refusal)) throw error
+      const failureKind = error instanceof TurnBudgetReached ? 'budget' : 'refused'
+      const said = SYNTHESIS_NOT_RUN[failureKind]
+      this.#log(`mndt: the synthesis step was not run (${failureKind}): ${error.message}`)
+      const price = error instanceof TurnBudgetReached ? priceOf(prices, call.played(synthesizer, 's')) : undefined
       steps.push({
-        role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: [error.message],
-        tokens: error.tokens, ...(price === undefined ? {} : { eur: eurOf(error.tokens, price) }),
+        role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: [said], failureKind,
+        ...(error instanceof TurnBudgetReached
+          ? { tokens: error.tokens, ...(price === undefined ? {} : { eur: eurOf(error.tokens, price) }) }
+          : {}),
       })
-      return asIs(error.message)
+      return asIs(said)
     }
   }
 

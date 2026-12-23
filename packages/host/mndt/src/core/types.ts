@@ -519,6 +519,8 @@ export interface TurnStep {
   readonly reasonKind?: 'same-model'
   /** What the verifier asked to fix, or why the check did not happen. */
   readonly notes?: readonly string[]
+  /** A step not run, by kind (the host's fixed sentence is in `notes`): the cost bound, or a refused call. */
+  readonly failureKind?: 'budget' | 'refused'
   /**
    * A worker's part (« en parallèle puis synthèse »), kept apart from the
    * published text: the screen presents each part under its agent, so a part

@@ -3,7 +3,8 @@ import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { Channel, Message, PriceGrid } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
-import { TurnBudgetReached, TurnScheduler } from '../src/turns.ts'
+import { Refusal } from '../src/core/index.ts'
+import { SYNTHESIS_NOT_RUN, TurnBudgetReached, TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -244,6 +245,23 @@ describe('« en parallèle puis synthèse »: a turn', () => {
     const synthesis = b.engine.seen.find(input => input.turnId.endsWith('-s'))
     expect(synthesis?.prompt).toContain('Parts manquantes : @beta (le coût du tour a atteint sa borne pendant l’appel)')
     expect(asked?.turns?.[0]?.eur).toBe(2.3)
+  })
+
+  it('a synthesis refused or stopped at its call says a fixed sentence and its kind, never the refusal\'s words', async () => {
+    for (const [thrown, kind] of [
+      [new Refusal('plafond de @synthese (fournisseur/modele-secret) atteint'), 'refused'],
+      [new TurnBudgetReached({ input: 100_000, output: 0 }), 'budget'],
+    ] as const) {
+      const b = bench()
+      const { first, second, synthesizer, channel } = await team(b)
+      await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'parallel-synthesis', workers: [first, second], synthesizer, maxEurPerTurn: 5 })
+      b.engine.before = (input) => { if (input.turnId.endsWith('-s')) throw thrown }
+      const { asked, replies } = await ask(b, channel, '@synthese fais le point')
+      const step = asked?.turns?.[0]?.steps?.[2]
+      expect(step).toMatchObject({ role: 'synthesis', verdict: 'skipped', notes: [SYNTHESIS_NOT_RUN[kind]], failureKind: kind })
+      expect(replies.at(-1)?.text).toBe(`Non synthétisé : ${SYNTHESIS_NOT_RUN[kind]}.\n\nLes parts de @alpha, @beta sont dans le détail du tour.`)
+      expect(JSON.stringify(asked)).not.toContain('modele-secret')
+    }
   })
 
   it('a stop during a worker is « tour arrêté », and what was spent still counts', async () => {
