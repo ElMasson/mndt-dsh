@@ -81,9 +81,10 @@ describe('the memory\'s cards in the prompt', () => {
 
 describe('the computer, when it is not opened to the turn (14th C)', () => {
   it('every turn is told where it is opened, as information the model judges, the same line for all (cached prefix)', () => {
-    const line = 'tu dis où l’ouvrir : un owner ou un admin ajoute le connecteur « machine » à l’agent (sa fiche, « Modifier ») et à ce canal (panneau du canal, section « Connecteurs »)'
+    const line = 'tu dis où l’ouvrir : un owner ou un admin ajoute son connecteur (« machine » dans la liste des connecteurs) à l’agent (sa fiche, « Modifier ») et à ce canal (panneau du canal, section « Connecteurs »)'
     expect(prompt(team)).toContain(line)
     expect(prompt(lane, { notes: [] })).toContain(line)
-    expect(prompt(team)).toContain('jamais sur celui d’un autre')
+    expect(prompt(team)).toContain('l’Ordinateur des agents ne t’est pas ouvert ici')
+    expect(prompt(team)).toContain('sans accès au PC de la personne : tu y agis pour la personne qui te le demande, jamais pour un autre')
   })
 })
