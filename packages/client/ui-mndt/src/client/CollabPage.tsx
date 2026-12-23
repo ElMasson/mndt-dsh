@@ -699,7 +699,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
-  // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
+  // Whether the instance serves computers (« Ordinateur des agents »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
   // The tile shows only where the core serves the domains (tenth jump).
   const [domainsOn, setDomainsOn] = useState(false)

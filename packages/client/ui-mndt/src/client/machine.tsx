@@ -1,5 +1,5 @@
 /**
- * « Mon ordinateur » (#163): the person's own computer, which their agents use for the terminal,
+ * « Ordinateur des agents » (#163): the person's own computer, which their agents use for the terminal,
  * the desktop and the browser. Its state, Démarrer or Arrêter in one click, when it stops by itself;
  * the refusal when every computer is taken, in one sentence; for the owner, who has one on, never
  * what another's shows. Everything is read defensively: a state the page does not know reads as
@@ -90,7 +90,7 @@ export async function machinesServed(face: MachineFace): Promise<boolean> {
   }
 }
 
-/** The « Mon ordinateur » screen. */
+/** The « Ordinateur des agents » screen. */
 export function MachineScreen(props: {
   readonly face: MachineFace
   /** The owner and admins see who has a computer on (rights.write). */

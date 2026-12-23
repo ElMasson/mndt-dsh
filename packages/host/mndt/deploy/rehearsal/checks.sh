@@ -46,6 +46,24 @@ exit_check() {
   if [ "$2" = 0 ]; then echo "OK  $1  $3: exit 0"; else echo "KO  $1  $3: exit $2"; return 1; fi
 }
 
+# team_favicon_check <base URL> <member> <work dir>
+# The mndt icon on the page the members open: the team page at « / », read as a member who is
+# not the owner, declares its icons under /team-assets/; each is fetched, and the check is OK
+# only for the four (16, 32, 48, 180 px) answered 200, image/png and not empty.
+team_favicon_check() {
+  local page href sizes='' got=0 answer
+  page=$(curl -s -m 20 -H "x-forwarded-email: $2" "$1/")
+  for href in $(printf '%s' "$page" | grep -o 'href="/team-assets/mndt-icon-[0-9]*\.png"' | cut -d'"' -f2 | sort -u | sort -V); do
+    answer=$(curl -s -m 20 -o "$3/favicon.png" -w '%{http_code} %{content_type}' -H "x-forwarded-email: $2" "$1$href")
+    if [ "$answer" = '200 image/png' ] && [ -s "$3/favicon.png" ]; then
+      got=$((got + 1)); sizes="$sizes, $(printf '%s' "$href" | grep -o '[0-9]*\.png' | cut -d. -f1)"
+    fi
+    rm -f "$3/favicon.png"
+  done
+  if [ "$got" = 4 ]; then echo "OK  team-favicon   4 icons served under /team-assets/ to a member (${sizes#, } px)"
+  else echo "KO  team-favicon   $got/4 icons served to a member (each: 200, image/png, not empty)"; return 1; fi
+}
+
 # deposit_check <base URL> <owner> <work dir>
 # The gateway grants its large ceiling (20 MiB) to POST …/channels/<id>/files, and to it
 # alone. A deposit of 4 MiB there must pass the gateway: the API answers 404 (no such
