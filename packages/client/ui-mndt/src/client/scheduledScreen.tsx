@@ -180,7 +180,7 @@ export function ScheduledScreen(props: {
       {owner && rows === undefined && !failed ? <p className="mw-empty">{t('scheduledLoading')}</p> : undefined}
       {(shown?.length ?? 0) === 0 && tasks.length === 0 && (rows !== undefined || !owner) ? <div className="mw-empty-state"><p>{t('scheduledNone')}</p></div> : undefined}
       {shown === undefined || shown.length === 0 ? undefined : (
-        <div className="mw-card">
+        <div className="mw-card mw-capped">
           {shown.map(row => (
             <div key={row.id} className="mw-ctx-row" data-testid="scheduled-row" data-enabled={row.enabled ? 'true' : 'false'}>
               <p className="mw-ctx-small">

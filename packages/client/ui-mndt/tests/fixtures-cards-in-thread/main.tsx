@@ -127,11 +127,18 @@ function view(): ReactNode {
   if (which === 'memory') {
     const chat = createMockChat({
       you, agents: [], channels: [lane, compta, direct],
-      memory: [{ id: 'mem_1', scope: { kind: 'person', id: you }, kind: 'fact', text: 'Je relis les factures le vendredi.', createdBy: you, createdAt: at(5) }],
+      memory: [
+        { id: 'mem_1', scope: { kind: 'person', id: you }, kind: 'fact', text: 'Je relis les factures le vendredi.', createdBy: you, createdAt: at(5) },
+        // An owner's own note: « Effacer » offered, behind its « … » (23/12).
+        {
+          id: 'mem_2', scope: { kind: 'person', id: you }, kind: 'fact', text: 'Le comité se tient le mardi.', createdBy: you, createdAt: at(6),
+          canErase: true,
+        },
+      ],
     }, () => t0 + 3_600_000)
     return (
       <MemoryScreen
-        face={chat} channels={[lane, compta, direct]} you={you} agents={[]} names={names} title="Mémoire" fallback={<p />} t={chatFrench}
+        face={{ ...chat, eraseMemory: async () => undefined }} channels={[lane, compta, direct]} you={you} agents={[]} names={names} title="Mémoire" fallback={<p />} t={chatFrench}
       />
     )
   }

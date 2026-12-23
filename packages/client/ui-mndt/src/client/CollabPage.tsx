@@ -2169,7 +2169,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               {chatChannels === undefined
                 ? <p className="mw-empty">{chatError === undefined ? t('ui.chargement-de-l-espace') : `${tc('notServed')} (${chatError})`}</p>
                 : (
-                  <div className="mw-card">
+                  <div className="mw-card mw-capped">
                     <ChannelList
                       channels={chatChannels.filter(c => c.kind === 'team')}
                       selected={undefined}

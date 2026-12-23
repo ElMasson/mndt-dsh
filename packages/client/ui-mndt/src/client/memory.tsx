@@ -342,9 +342,10 @@ export interface ShareTarget {
 }
 
 /**
- * A note's « … »: always visible (no hover), at its top right. It offers what the reader may do
- * with it: « Partager avec un canal » on their own personal note, « Effacer » to an owner.
- * Nothing to offer, no « … ».
+ * A note's gestures, under its text (Stéphane, 23/12: twice he did not find a « … » at the far right of
+ * a full-width card). The usual one in clear: « Partager avec un canal », a text button, on the reader's
+ * own personal note. The rare one behind « … », next to it and contrasted: « Effacer », to an owner —
+ * never in clear (his rule). Nothing to offer, no row.
  */
 function NoteMenu(props: {
   readonly erase?: (() => Promise<void>) | undefined
@@ -381,21 +382,33 @@ function NoteMenu(props: {
   const target = props.targets.find(c => c.id === chosen)
   return (
     <div className="mw-note-menu">
-      <button
-        type="button"
-        className="mw-note-more"
-        data-testid="memory-more"
-        aria-label={t('memoryMore')}
-        aria-expanded={step !== 'closed'}
-        onClick={() => { if (step === 'closed') setStep('open'); else close() }}
-      >
-        …
-      </button>
+      <div className="mw-note-actions" data-testid="memory-actions">
+        {!sharable ? undefined : (
+          <button
+            type="button"
+            className="mw-text-button mw-note-share"
+            data-testid="memory-share-open"
+            aria-expanded={step === 'share'}
+            onClick={() => { if (step === 'share') close(); else { close(); setStep('share') } }}
+          >
+            {t('memoryShare')}
+          </button>
+        )}
+        {props.erase === undefined ? undefined : (
+          <button
+            type="button"
+            className="mw-note-more"
+            data-testid="memory-more"
+            aria-label={t('memoryMore')}
+            aria-expanded={step === 'open' || step === 'confirm'}
+            onClick={() => { if (step === 'open' || step === 'confirm') close(); else { close(); setStep('open') } }}
+          >
+            …
+          </button>
+        )}
+      </div>
       {step !== 'open' ? undefined : (
         <div className="mw-note-panel mw-decide-buttons">
-          {!sharable ? undefined : (
-            <button type="button" className="mw-secondary" onClick={() => { setStep('share') }}>{t('memoryShare')}</button>
-          )}
           {props.erase === undefined ? undefined : (
             <button type="button" className="mw-secondary" data-tone="danger" onClick={() => { setStep('confirm') }}>{t('memoryErase')}</button>
           )}
@@ -560,7 +573,7 @@ export function MemoryScreen(props: {
   const places = new Map<string | undefined, MemoryNote[]>()
   for (const note of notes ?? []) places.set(placeOf(note), [...places.get(placeOf(note)) ?? [], note])
   return (
-    <section className="mw-screen" data-testid="team-memory">
+    <section className="mw-screen mw-memory-screen" data-testid="team-memory">
       <h1 className="mw-title">{props.title}</h1>
       <p className="mw-intro">{t('memoryIntro')}</p>
       <div className="mw-pills" role="tablist" aria-label={t('memoryTabs')}>

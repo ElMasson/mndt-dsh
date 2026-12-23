@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium, type Browser } from 'playwright'
+import { chromium, type Browser, type Page } from 'playwright'
 import { build } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -172,43 +172,90 @@ describe('a channel thread, in the page\'s styles: a pending card, folded ones, 
   })
 })
 
-describe('Mémoire: the note\'s « … » and « Partager avec un canal »', () => {
+describe('Mémoire: « Partager avec un canal » in clear under the note, the « … » next to it (23/12)', () => {
   const open = (): string => `${origin}/?view=memory`
   const note = 'Je relis les factures le vendredi.'
+  const shareOf = (page: Page) => page.getByTestId('memory-note').filter({ hasText: note }).getByRole('button', { name: 'Partager avec un canal' })
 
-  it('the note\'s « … » is seen without hover', async () => {
-    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+  it.each([
+    [1900, 1000, 'memoire-1900.png'],
+    [390, 844, 'memoire-mobile.png'],
+  ])('at %i px: the note at a reading width, its gestures next to its text, seen without hover', async (width, height, name) => {
+    const page = await browser!.newPage({ viewport: { width, height } })
+    await page.goto(open(), { waitUntil: 'domcontentloaded' })
+    const text = page.getByText(note, { exact: true })
+    await text.waitFor({ timeout: 30_000 })
+    const card = page.getByTestId('memory-note').filter({ hasText: note })
+    const cardBox = await card.boundingBox()
+    // As « À traiter »: never the whole of a large window.
+    expect(cardBox?.width ?? 9999).toBeLessThanOrEqual(Math.min(768, width))
+    const share = shareOf(page)
+    const shareBox = await share.boundingBox()
+    const textBox = await text.boundingBox()
+    // Under the text, starting where the text starts.
+    expect((shareBox?.y ?? 0)).toBeGreaterThan((textBox?.y ?? 0))
+    expect(Math.abs((shareBox?.x ?? 0) - (textBox?.x ?? 999))).toBeLessThanOrEqual(2)
+    expect(await share.evaluate(node => getComputedStyle(node).opacity)).toBe('1')
+    // The owner's note: its « … » right after « Partager », in reach, opaque, contrasted.
+    const owned = page.getByTestId('memory-note').filter({ hasText: 'Le comité se tient le mardi.' })
+    const more = owned.getByLabel('Plus sur cette note')
+    const moreBox = await more.boundingBox()
+    const ownedShare = await owned.getByRole('button', { name: 'Partager avec un canal' }).boundingBox()
+    expect(moreBox?.width ?? 0).toBeGreaterThanOrEqual(24)
+    expect((moreBox?.x ?? 9999) - ((ownedShare?.x ?? 0) + (ownedShare?.width ?? 0))).toBeLessThanOrEqual(24)
+    expect(await more.evaluate(node => getComputedStyle(node).borderTopColor)).toBe('rgb(90, 100, 117)')
+    // Never « Effacer » in clear.
+    expect(await page.getByRole('button', { name: /Effacer/u }).count()).toBe(0)
+    await page.screenshot(captured(name))
+    await more.click()
+    await page.screenshot(captured(name.replace('.png', '-menu.png')))
+    await page.close()
+  })
+
+  it('by keyboard alone: Tab reaches « Partager avec un canal », Enter opens it, the list and « Partager » follow; the « … » too', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1900, height: 1000 } })
     await page.goto(open(), { waitUntil: 'domcontentloaded' })
     await page.getByText(note, { exact: true }).waitFor({ timeout: 30_000 })
-    const more = page.getByLabel('Plus sur cette note')
-    // On screen, a real size, opaque.
-    const box = await more.boundingBox()
-    expect(box?.width ?? 0).toBeGreaterThanOrEqual(24)
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(24)
-    expect(await more.evaluate(node => getComputedStyle(node).opacity)).toBe('1')
-    await page.screenshot(captured('memoire-note.png'))
-    await more.click()
-    await page.screenshot(captured('memoire-menu.png'))
+    const focused = async (): Promise<string> => page.evaluate(() => {
+      const el = document.activeElement
+      return el === null ? '' : el.getAttribute('aria-label') ?? el.textContent ?? ''
+    })
+    const reach = async (name: string): Promise<void> => {
+      for (let n = 0; n < 30 && await focused() !== name; n += 1) await page.keyboard.press('Tab')
+      expect(await focused()).toBe(name)
+    }
+    await reach('Partager avec un canal')
+    await page.keyboard.press('Enter')
+    const box = page.getByTestId('memory-share')
+    await box.waitFor()
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('SELECT')
+    await box.getByRole('combobox').selectOption('chn_c')
+    await page.keyboard.press('Tab')
+    expect(await focused()).toBe('Partager')
+    await page.screenshot(captured('memoire-clavier-partage.png'))
+    await page.keyboard.press('Escape')
+    // The « … » of the owner's note, by keyboard: Enter opens it, « Effacer définitivement » is next.
+    await reach('Plus sur cette note')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Tab')
+    expect(await focused()).toBe('Effacer définitivement')
+    await page.screenshot(captured('memoire-clavier-menu.png'))
     await page.close()
   })
 
   it.each([
     ['chn_c', 'Tout le monde dans # Compta lira cette note : Stéphane, duke, Sophie.', 'memoire-partage-canal.png'],
     ['chn_d', 'Cette note sera lue par Stéphane, Sophie.', 'memoire-partage-direct.png'],
-  ])('shared with %s: who will read it, said before « Partager », then shared', async (target, words, name) => {
+  ])('shared with %s: who will read it, said before « Partager »; the list stands still', async (target, words, name) => {
     const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
     const errors: string[] = []
     page.on('pageerror', (error) => { errors.push(error.message) })
     await page.goto(open(), { waitUntil: 'domcontentloaded' })
     await page.getByText(note, { exact: true }).waitFor({ timeout: 30_000 })
-    const more = page.getByLabel('Plus sur cette note')
-    const share = page.getByText('Partager avec un canal', { exact: true })
     const box = page.getByTestId('memory-share')
-    const readers = page.getByTestId('memory-share-readers')
-    await more.click()
-    await share.click()
+    await shareOf(page).click()
     const list = box.getByRole('combobox')
-    // The list stands still from one target to the other: the panel has one width, whatever the sentence.
     await list.selectOption('chn_c')
     const before = await list.boundingBox()
     const picked: readonly string[] = await list.selectOption(target)
@@ -216,7 +263,7 @@ describe('Mémoire: the note\'s « … » and « Partager avec un canal »', () 
     const after = await list.boundingBox()
     expect(Math.abs((after?.x ?? 0) - (before?.x ?? -99))).toBeLessThanOrEqual(1)
     expect(Math.abs((after?.width ?? 0) - (before?.width ?? -99))).toBeLessThanOrEqual(1)
-    expect(await readers.innerText()).toBe(words)
+    expect(await page.getByTestId('memory-share-readers').innerText()).toBe(words)
     await page.screenshot(captured(name))
     expect(errors).toEqual([])
     await page.close()
@@ -227,8 +274,7 @@ describe('Mémoire: the note\'s « … » and « Partager avec un canal »', () 
     await page.goto(open(), { waitUntil: 'domcontentloaded' })
     await page.getByText(note, { exact: true }).waitFor({ timeout: 30_000 })
     const box = page.getByTestId('memory-share')
-    await page.getByLabel('Plus sur cette note').click()
-    await page.getByText('Partager avec un canal', { exact: true }).click()
+    await shareOf(page).click()
     const picked: readonly string[] = await box.getByRole('combobox').selectOption('chn_c')
     expect(picked).toHaveLength(1)
     await box.locator('button', { hasText: /^Partager$/u }).click()
