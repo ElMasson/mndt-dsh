@@ -100,3 +100,25 @@ describe('the space\'s words (14th D: « tu », short answers, a note kept in it
     expect(text).toContain('tu n’y recopies pas le texte d’une note personnelle')
   })
 })
+
+describe('the space\'s words, their two exceptions (14th D, asked by the coordination)', () => {
+  const rule = 'Tu ne vouvoies que si les informations du canal ou la demande le disent'
+  it('a channel whose information says « vous » keeps « vous »: the rule names it, and the turn reads that information', () => {
+    const client = { ...team, name: 'orange', context: { text: 'Canal client Orange : on vouvoie nos interlocuteurs.', version: 3 } } as Channel
+    const text = prompt(client)
+    expect(text).toContain(rule)
+    expect(text).toContain('Canal client Orange : on vouvoie nos interlocuteurs.')
+    // The rule comes first (the space's preamble), the channel's information after it: both read in one turn.
+    expect(text.indexOf(rule)).toBeLessThan(text.indexOf('on vouvoie nos interlocuteurs'))
+  })
+
+  it('a request in « vous », or one asking for the source, is not overridden: the rules leave both to the request', () => {
+    const vous = { ...asked(team), text: '@assistant merci de me répondre en me vouvoyant : où en est la facture ?' } as Message
+    const text = turnPrompt(agent, team, [], vous, [agent], 'mark1234', [], [], undefined)
+    expect(text).toContain(rule)
+    expect(text).toContain('en me vouvoyant')
+    // The source: left out only when nobody asks; cited whenever the answer depends on it.
+    expect(text).toContain('Tu n’ajoutes pas ce que tu n’as pas trouvé, ni d’où vient la réponse, si personne ne le demande')
+    expect(text).toContain('tu cites ce sur quoi tu t’appuies quand la réponse en dépend')
+  })
+})
