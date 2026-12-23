@@ -42,6 +42,7 @@ import type {
   WorkbenchEvent,
   WorkbenchState,
 } from './types.ts'
+import type { SpaceConnector } from '../connectors-admin/types.ts'
 import type { WorkbenchStore } from './store.ts'
 import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, ConnectionProposal, MessageNotice, MissionFailureKind, RouteMark, TurnFailureKind } from './types.ts'
 import type { MandateDraft } from '../mandates.ts'
@@ -111,6 +112,16 @@ function assertCardInChannel(
   // its people's own notes (person) and this direct's (group) alone.
   const scope = (approval.memoryProposal ?? approval.memoryScopeProposal)?.scope.kind
   if (scope !== undefined && !DIRECT_MEMORY_SCOPES.has(scope)) throw new DirectRefusal('not-in-direct')
+}
+
+/** One change of the space's connectors (changeSpaceConnectors). */
+export interface ConnectorsChange<T> {
+  readonly connectors: readonly SpaceConnector[]
+  readonly value: T
+  readonly action: string
+  readonly subject: string
+  readonly detail?: string
+  readonly detach?: boolean
 }
 
 /** The scopes a memory card of a direct may name: its people's own notes, and this direct's. */
@@ -2771,6 +2782,39 @@ export class WorkbenchService {
           question: escalation.question, ...(escalation.summary === undefined ? {} : { summary: escalation.summary }), at: escalation.at,
         }]
       }))
+  }
+
+  /** @returns the connectors the space's admins added, in the order they were. */
+  async spaceConnectors(): Promise<readonly SpaceConnector[]> {
+    return (await this.#ready()).connectors ?? []
+  }
+
+  /**
+   * Change the space's connectors, in one write.
+   * @param actor - an owner or an admin.
+   * @param work - from the connectors as they stand and the instant: the connectors after,
+   * what is journalled (never a secret), and whether the subject leaves the channels and agents that named it.
+   * @returns the change's value.
+   */
+  changeSpaceConnectors<T>(
+    actor: string,
+    work: (connectors: readonly SpaceConnector[], at: string) => ConnectorsChange<T> | Promise<ConnectorsChange<T>>,
+  ): Promise<T> {
+    return this.#write(async (state) => {
+      const at = this.#at()
+      const { connectors, value, action, subject, detail, detach } = await work(state.connectors ?? [], at)
+      const without = <R extends { readonly connectors?: readonly string[] }>(row: R): R =>
+        (row.connectors?.includes(subject) === true ? { ...row, connectors: row.connectors.filter(name => name !== subject) } : row)
+      return {
+        state: {
+          ...state, connectors,
+          ...(detach !== true || state.channels === undefined ? {} : { channels: state.channels.map(without) }),
+          ...(detach !== true || state.agents === undefined ? {} : { agents: state.agents.map(without) }),
+        },
+        event: { at, actor, action, subject, ...(detail === undefined ? {} : { detail }) },
+        value,
+      }
+    })
   }
 
   /** @returns the space's library of skills, by name. */

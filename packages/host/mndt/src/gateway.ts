@@ -7,6 +7,7 @@
  * starts the HTTP face only when the deployment gives it a port.
  */
 import { ConnectionVault, missingConnections, unsafeVaultEnv, vaultApiOf, VaultKeySource } from './connections/index.ts'
+import { ConnectorsAdmin, connectorsAdminSettings, hostModel, mcpProbe, modelClassifier } from './connectors-admin/index.ts'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -391,6 +392,16 @@ export class WorkbenchGateway extends TypertRemoteService {
     if (this.proxyUserHeader !== undefined && gatewaySecret === undefined) {
       warnOperator(ctx, 'mndt: no gateway secret (DSH_MNDT_GATEWAY_SECRET_FILE): the proxy identity header is refused, every person reads 401')
     }
+    // Administration → Connecteurs: closed (404) unless the deployment opens it (MNDT_CONNECTORS_ADMIN=1).
+    const warnConnectors = (line: string): void => { warnOperator(ctx, line) }
+    const connectorsSettings = connectorsAdminSettings(process.env, warnConnectors)
+    const connectorsAdmin = connectorsSettings === undefined
+      ? undefined
+      : new ConnectorsAdmin({
+        service: this.service, vault, denied: connectorsSettings.denied, probe: mcpProbe(connectorsSettings),
+        classify: modelClassifier(hostModel(ctx, modelRoles), warnConnectors),
+        mounted: () => Promise.resolve(this.connectorRows().map(row => row.server)),
+      })
     const ready = reconciled.then(() => (this.tokensFile === undefined ? Promise.resolve({}) : loadTokens(this.tokensFile))).then(tokens =>
       startMndtApi({
         service: this.service,
@@ -407,6 +418,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         },
         grants: this.grants,
         connections: { vault },
+        ...(connectorsAdmin === undefined ? {} : { connectorsAdmin }),
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),

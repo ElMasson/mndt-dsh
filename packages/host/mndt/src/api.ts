@@ -52,6 +52,8 @@ import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } f
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
 import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, TooManyConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
+import { connectorsRoute, isConnectorsPath } from './connectors-admin/index.ts'
+import type { ConnectorsAdmin } from './connectors-admin/index.ts'
 
 /** One request as the handler sees it. */
 export interface MndtApiRequest {
@@ -175,6 +177,8 @@ export interface MndtApiOptions {
    * key read from Secret Manager. Absent: /me/connections and /connections answer 404.
    */
   readonly connections?: PersonalConnections
+  /** Administration → Connecteurs, when the deployment opens it. Absent: /admin/connectors answers 404. */
+  readonly connectorsAdmin?: ConnectorsAdmin
   /** Agent turns of mentions; without it, a mention queues a turn nobody runs. */
   readonly turns?: TurnScheduler
   /** Runs a task by hand (POST /schedules/:id/run). */
@@ -830,7 +834,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
       const written = typeof input.text === 'string' ? input.text : ''
       // The masking reads a bounded text: a longer one is refused whole, never kept in part nor echoed.
-      if (written.length > MAX_MASKED_LENGTH) return respond(413, { error: 'message trop long', code: 'message-too-long' })
+      if (written.length > MAX_MASKED_LENGTH) return respond(413, MESSAGE_TOO_LONG)
       // Fails closed: a writer whose keys cannot be opened now is refused, never kept in clear (its text is not echoed).
       let known: readonly string[] = []
       if (options.connections !== undefined) {
@@ -2803,6 +2807,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         })
       }
 
+      if (options.connectorsAdmin !== undefined && isConnectorsPath(path)) {
+        const denied = await authorise(identity, 'rights.write')
+        // Without the right, the route does not exist, opened or not: the answer below, word for word.
+        if (denied !== undefined && denied.status !== 403) return denied
+        const answer = denied === undefined ? await connectorsRoute(options.connectorsAdmin, { ...request, path }, identity) : undefined
+        if (answer !== undefined) return answer
+      }
+
       if (request.method === 'GET' && path === '/models') {
         // The models an agent may be given, for the agent form: the priced routes only.
         return respond(200, { models: options.models === undefined ? [] : await options.models() })
@@ -3080,11 +3092,42 @@ export interface MndtListenOptions extends MndtApiOptions {
   readonly host?: string
 }
 
-/** @param request - incoming message. @returns its body as text. */
-async function readBody(request: IncomingMessage): Promise<string> {
-  const parts: string[] = []
-  for await (const chunk of request) parts.push(String(chunk))
-  return parts.join('')
+/** What a body too long is answered (413), here and by the message route. */
+const MESSAGE_TOO_LONG = { error: 'message trop long', code: 'message-too-long' } as const
+
+/**
+ * The largest request body read, in bytes: the gateway's own bound (deploy/gateway/server.mjs,
+ * MAX_BODY), so nothing it lets through is refused here. The largest body a page sends is a
+ * message of 64 Ki code units (MAX_MASKED_LENGTH), 384 KiB when each is escaped (\uXXXX).
+ * The gateway's 20 MiB are for a deposit route this API does not have.
+ */
+export const MAX_REQUEST_BYTES = 1024 * 1024
+
+/**
+ * Read a request's body: whole bytes first, decoded once, so a character split between two
+ * chunks stays itself.
+ * @param request - the incoming request.
+ * @returns the body; `too-large` as soon as it passes MAX_REQUEST_BYTES, declared or not (the
+ * rest is read and dropped, so the caller gets its answer); `gone` when the caller left before
+ * its end (never a rejection: nothing would catch it, and the process stops on one).
+ */
+function readBody(request: IncomingMessage): Promise<{ readonly text: string } | 'too-large' | 'gone'> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_REQUEST_BYTES) {
+        chunks.length = 0
+        resolve('too-large')
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => { resolve({ text: Buffer.concat(chunks).toString('utf8') }) })
+    request.on('error', () => { resolve('gone') })
+    request.on('close', () => { resolve('gone') })
+  })
 }
 
 /**
@@ -3097,7 +3140,14 @@ export function startMndtApi(options: MndtListenOptions): Server {
   return createServer((request: IncomingMessage, response: ServerResponse) => {
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://localhost')
-      const body = request.method === 'POST' ? await readBody(request) : undefined
+      const body = request.method === 'POST' || request.method === 'PATCH' ? await readBody(request) : undefined
+      if (body === 'gone') return
+      if (body === 'too-large') {
+        // The message route's own answer: a page already says it in its language.
+        response.writeHead(413, { 'content-type': 'application/json; charset=utf-8' })
+        response.end(JSON.stringify(MESSAGE_TOO_LONG))
+        return
+      }
       const result = await handle({
         method: request.method ?? 'GET',
         path: url.pathname,
@@ -3106,7 +3156,7 @@ export function startMndtApi(options: MndtListenOptions): Server {
         headers: Object.fromEntries(
           Object.entries(request.headers).map(([name, value]) => [name, Array.isArray(value) ? value[0] : value]),
         ),
-        ...(body === undefined ? {} : { body }),
+        ...(body === undefined ? {} : { body: body.text }),
       })
       if (result.file !== undefined) {
         response.writeHead(result.status, {
