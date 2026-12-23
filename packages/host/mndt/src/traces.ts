@@ -144,14 +144,30 @@ function distinct(origins: readonly TraceOrigin[]): TraceOrigin[] {
 }
 
 /**
+ * The tools of the approvals server whose card every member of the turn's channel reads
+ * (api.ts files it in the running turn's channel; visibility.ts canReadApproval). Any other
+ * of its tools, a future one too, is the actor's alone: a connection, a personal note, a
+ * note moved, a task that may aim at a person's lane, a list or a card read from elsewhere.
+ */
+export const SHARED_APPROVAL_TOOLS: ReadonlySet<string> = new Set(['request_approval', 'propose_agent', 'propose_context', 'ask_peers'])
+
+/**
  * @param server - a tool's server. @param servers - the servers the call was given.
- * @param actor - who the turn acts for. @returns the origin of what its tools bring.
+ * @param actor - who the turn acts for. @param spaceServer - whether a server is the space's.
+ * @param tool - the tool's name on its server. @returns the origin of what its tools bring.
  * A server the call was not given, or a tool of no server: the actor's alone.
  */
 export function connectorOrigin(
-  server: string | undefined, servers: readonly string[], actor: string, spaceServer: (server: string) => boolean = () => false,
+  server: string | undefined, servers: readonly string[], actor: string,
+  spaceServer: (server: string) => boolean = () => false, tool?: string,
 ): TraceOrigin {
   if (server === undefined || !servers.includes(server)) return { kind: 'actor' }
+  // The approvals server, by exact tool: closed for any tool not known as a shared card's.
+  if (server === 'approvals') {
+    return tool !== undefined && SHARED_APPROVAL_TOOLS.has(tool) && spaceServer(server)
+      ? { kind: 'connector', server, account: 'space' }
+      : { kind: 'actor' }
+  }
   if (server === 'machine') return { kind: 'machine', person: actor }
   // A catalog connection is the actor's own (the turn leaves it out when they lack it).
   if (connectionEntry(server) !== undefined) return { kind: 'connector', server, account: { person: actor } }
@@ -215,6 +231,8 @@ export class TurnTrace {
   readonly #known: readonly string[] | undefined
   readonly #now: () => Date
   readonly #spaceServer: (server: string) => boolean
+  /** A capture threw: nothing more is kept. */
+  #broken = false
   /** Everything seen so far in the turn: what the next reasoning, compaction, sub-agent or tool arguments may carry. */
   #seen: TraceOrigin[] = []
   #bytes = 0
@@ -318,13 +336,14 @@ export class TurnTrace {
       ? { kind: 'help' }
       : part === 'council' ? { kind: 'council' } : undefined
     return (event, session) => {
-      // A capture cut: nothing more is kept, and the cut is said.
-      if (this.#trace.truncated === 'capture') return
+      // A capture cut: nothing more is kept, and the cut is said, unless one was said before.
+      if (this.#broken) return
       try {
         if (hiddenBy !== undefined) this.read([hiddenBy])
         this.#capture(part, servers, event, session)
       } catch (error) {
-        this.#trace.truncated = 'capture'
+        this.#broken = true
+        this.#trace.truncated ??= 'capture'
         throw error
       }
     }
@@ -354,9 +373,9 @@ export class TurnTrace {
         const call = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }
         if (call.type !== 'tool-call' || typeof call.name !== 'string') continue
         const server = mcpServerOf(call.name)
-        const own = connectorOrigin(server, servers, this.#trace.actor, this.#spaceServer)
-        const args = this.#mask(typeof call.arguments === 'string' ? call.arguments : '', TOOL_CHARS)
         const tool = server === undefined ? call.name : call.name.slice(`mcp__${server}__`.length)
+        const own = connectorOrigin(server, servers, this.#trace.actor, this.#spaceServer, tool)
+        const args = this.#mask(typeof call.arguments === 'string' ? call.arguments : '', TOOL_CHARS)
         // Its arguments read everything seen before it; its result brings its own connector.
         const step = this.#add({
           part, type: 'tool-call', ...under, origins: distinct([...this.#seen, own]), pending: true,

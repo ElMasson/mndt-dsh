@@ -705,3 +705,45 @@ describe('the count of a turn\'s steps, as a message serves it (C, 23/12)', () =
     expect(shown).not.toHaveProperty('traceHidden')
   })
 })
+
+describe('the approvals server, by exact tool (C, second pass of 23/12)', () => {
+  const event = (type: string, data: unknown) => ({ type, data })
+  const main = { id: 'sess', child: false }
+  const think = (text: string) => event('assistant/message', { message: { content: [{ type: 'reasoning', text }] } })
+  const callTool = (id: string, name: string) => event('assistant/message', { message: { content: [{ type: 'tool-call', id, name, arguments: '{}' }] } })
+  const result = (id: string, text: string) => event('tool/result', { message: { toolCallId: id, content: [{ type: 'text', text }] } })
+  /** @param tool - an approvals tool. @returns what a member who is not the actor is served of its call and of the step after it. */
+  const servedOf = (tool: string): boolean[] => {
+    // approvals mounted for the space, as turns.ts says (ALWAYS_SERVERS): the tool alone decides.
+    const trace = new TurnTrace({ turnId: 'trn_1', channelId: CHANNEL, actor, startedAt: at }, [], () => new Date(at), server => server === 'approvals')
+    const listen = trace.listener('answer', ['approvals'])
+    listen(callTool('c1', `mcp__approvals__${tool}`), main)
+    listen(result('c1', 'carte'), main)
+    listen(think('après la carte'), main)
+    return servedTrace(trace.finish(at), turn, accessOf(member)).steps.map(step => !('masked' in step))
+  }
+
+  it('a card every member of the turn\'s channel reads: its call is the space\'s', () => {
+    for (const tool of ['request_approval', 'propose_agent', 'propose_context', 'ask_peers']) expect(servedOf(tool), tool).toEqual([true, true])
+  })
+
+  it('any other tool, a future one too: the actor\'s alone, and every step after it', () => {
+    for (const tool of ['propose_memory', 'propose_memory_scope', 'propose_connection', 'propose_schedule', 'list_pending_approvals', 'read_approval', 'propose_whatever']) {
+      expect(servedOf(tool), tool).toEqual([false, false])
+    }
+    expect(connectorOrigin('approvals', ['approvals'], actor, () => true, 'propose_memory')).toEqual({ kind: 'actor' })
+    expect(connectorOrigin('approvals', ['approvals'], actor, () => true, 'request_approval')).toEqual({ kind: 'connector', server: 'approvals', account: 'space' })
+  })
+
+  it('a capture cut never overwrites a cut already said', () => {
+    const trace = traceFor([])
+    const listen = trace.listener('answer', [])
+    for (let index = 0; index < TRACE_MAX_STEPS + 1; index += 1) listen(think(`r${index}`), main)
+    const broken = { type: 'assistant/message', get data(): unknown { throw new Error('boom') } }
+    expect(() => { listen(broken, main) }).toThrow()
+    listen(think('après'), main)
+    const kept = trace.finish(at)
+    expect(kept.truncated).toBe('steps')
+    expect(kept.steps).toHaveLength(TRACE_MAX_STEPS)
+  })
+})
