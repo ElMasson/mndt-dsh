@@ -118,7 +118,10 @@ describe('the space\'s words, their two exceptions (14th D, asked by the coordin
     expect(text).toContain(rule)
     expect(text).toContain('en me vouvoyant')
     // The source: left out only when nobody asks; cited whenever the answer depends on it.
-    expect(text).toContain('Tu n’ajoutes pas ce que tu n’as pas trouvé, ni d’où vient la réponse, si personne ne le demande')
+    expect(text).toContain('Tu ne racontes ni tes recherches ni d’où vient la réponse si personne ne le demande')
+    // Short, never silent: a gap in what was asked is always said (review C).
+    expect(text).toContain('si une information demandée manque, est incertaine ou contredite, tu le dis toujours, en une phrase')
+    expect(text).not.toContain('Tu n’ajoutes pas ce que tu n’as pas trouvé')
     expect(text).toContain('tu cites ce sur quoi tu t’appuies quand la réponse en dépend')
   })
 })
