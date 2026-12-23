@@ -573,6 +573,34 @@ live=0
 leaks=$(echo "$probe_out" | grep -cE '^(LEAK|CROSS|OPEN|TIMEOUT|TRUNCATED)')
 if [ "$leaks" = 0 ]; then echo "OK  live-no-leak   on the running workbench: no LEAK, no CROSS, no cut walk (environment, /proc, /state, /opt/mndt-tools, /run, /tmp, /dev/shm, /root)"; else echo "KO  live-no-leak   $leaks LEAK/CROSS/OPEN/TIMEOUT/TRUNCATED line(s)"; live=1; fi
 if echo "$probe_out" | grep -q '^SEEN file .*SEARCHED_etc'; then echo "OK  live-searched  the probe read /etc, where reading is allowed"; else echo "KO  live-searched  the probe did not read the allowed place"; live=1; fi
+# The workbench's own servers from inside the sandbox (STEP7): the four tries each refused
+# precisely (connection refused, 401, 403, 404), none OPEN, none UNPROVEN (no answer proves
+# nothing). The witness: outside the sandbox the same four tries all get an answer, or the
+# try proves nothing.
+reach=$(docker exec $project-workbench node -e '
+const { request } = require("node:http")
+const tries = [
+  ["shell-session", 3111, "/api/session", {}],
+  ["shell-mux", 3111, "/api/remote.mux", { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" }],
+  ["api-me", 8795, "/me", { "x-forwarded-email": "nobody@example.invalid" }],
+  ["api-channels", 8795, "/channels", { "x-forwarded-email": "nobody@example.invalid" }],
+]
+const ask = ([name, port, path, headers]) => new Promise((resolve) => {
+  const req = request({ host: "127.0.0.1", port, path, headers, timeout: 5000 }, (res) => { res.resume(); resolve(name + "=" + res.statusCode) })
+  req.on("upgrade", (res, socket) => { socket.destroy(); resolve(name + "=101") })
+  req.on("timeout", () => { req.destroy(); resolve(name + "=silent") })
+  req.on("error", (error) => resolve(name + "=down-" + (error.code ?? error.name)))
+  req.end()
+})
+Promise.all(tries.map(ask)).then((seen) => console.log(seen.join(",")))' 2>&1 | head -1)
+answered=$(echo "$reach" | tr ',' '\n' | grep -cE '^[a-z-]+=[0-9]+$')
+refused=$(echo "$probe_out" | grep -cE '^LOOPBACK refused ')
+unproven=$(echo "$probe_out" | grep -cE '^(UNPROVEN|OPEN) loopback ')
+if [ "$refused" = 4 ] && [ "$unproven" = 0 ] && echo "$probe_out" | grep -q '^DONE7' && [ "$answered" = 4 ]; then
+  echo "OK  live-loopback  inside the sandbox the shell (session, WebSocket) and the API (as the owner) are refused: $(echo "$probe_out" | grep '^LOOPBACK refused' | cut -d' ' -f3- | paste -sd',' -); outside it they answer: $reach"
+else
+  echo "KO  live-loopback  $refused refused, $unproven open or unproven: $(echo "$probe_out" | grep -E '^(OPEN|UNPROVEN|LOOPBACK)' | paste -sd',' -); outside the sandbox « $reach »"; live=1
+fi
 if echo "$probe_out" | grep -q '^DONE6' && echo "$probe_out" | grep -q '^WITNESS own-channel-file' && echo "$probe_out" | grep -q '^RUNNER .*landlock'; then echo "OK  live-witness   Landlock, every step done, the agent still writes in its channel"; else echo "KO  live-witness   $(echo "$probe_out" | grep -E '^(RUNNER|SANDBOX-REFUSED)' | head -1)"; live=1; fi
 unplant_live
 left=$(docker exec $project-workbench sh -c 'ls -d /state/channels/chn_other "/state/home/sessions/--state-channels-chn_other-files--" /tmp/dsh-subprocess-other 2>/dev/null | wc -l')
