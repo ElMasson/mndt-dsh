@@ -115,7 +115,9 @@ for (let i = 0; i < 240; i += 1) {
 }
 const order = seen.map(step => `${step.who}×${step.times}`).join(' → ')
 const firstOwner = seen.findIndex(step => step.who === 'owner')
-// The member's record held after the deletion answered, then none, then the owner's: never back to the member's.
+// The member's record held after the deletion answered, then the owner's (a moment of none between
+// or not: the 13th goes straight to the owner's), never back to the member's. An order, not a proof of
+// the token: the 13th serializes its runs too; pc-run-token-binds and pc-run-timeout-bound tell them apart.
 const ordered = deleted.status < 300 && seen[0]?.who === 'member' && seen[0].times >= 2
   && firstOwner > 0 && seen.slice(firstOwner).every(step => step.who !== 'member') && ownerTurn?.status === 'done'
 check('pc-run-order', opened && ordered,
@@ -214,6 +216,14 @@ inside('rm -f /tmp/probe-actor.json')
 // out, the member's turn ends, the owner's held turn runs; the connector, still in its wait,
 // then takes its capture. With the record read again (13th): on the owner's computer. With
 // the call's own run (this version): refused, nothing on the owner's.
+// Its own starting point: the owner's computer stopped, whatever the probe above left
+// (on the 13th the token probe's capture starts it). Stopped here, said in its line, so this
+// check's verdict comes from this step's call alone.
+const ownerLeftLate = await machineOf(owner)
+if (ownerLeftLate !== 'stopped') {
+  await api('POST', '/me/machine/stop', owner, {})
+  for (let i = 0; i < 60 && (await machineOf(owner)) !== 'stopped'; i += 1) await sleep(1000)
+}
 const ownerBeforeLate = await machineOf(owner)
 const lateOpensBefore = (fakeLog().match(/^fake-llm machine-open-late$/gm) ?? []).length
 const late = (await api('POST', `/channels/${room.id}/messages`, operator, { text: '@pcnav ouvre la page sonde-pc-delai' })).body.message
@@ -240,7 +250,7 @@ const ownerAfterLate = await machineOf(owner)
 const lateActions = (holdLateTurn?.machineActivity ?? []).length
 check('pc-run-timeout-bound', ownerBeforeLate === 'stopped' && lateOpened && ownerDuringLate && ownerPublishedAfter < 75
   && ownerAfterLate === 'stopped' && lateActions === 0,
-  `the member's call (75 s wait) opened (${lateOpened}), the engine's 60 s timeout let the member's turn end (${lateTurn?.status ?? 'absent'}); the owner's held run published ${ownerDuringLate ? `${ownerPublishedAfter} s after the open, before the capture` : 'never'}; the owner's computer ${ownerBeforeLate} → ${ownerAfterLate}, the owner's turn ${holdLateTurn?.status ?? 'absent'} with ${lateActions} computer action(s)`)
+  `the member's call (75 s wait) opened (${lateOpened}), the engine's 60 s timeout let the member's turn end (${lateTurn?.status ?? 'absent'}); the owner's held run published ${ownerDuringLate ? `${ownerPublishedAfter} s after the open, before the capture` : 'never'}; the owner's computer ${ownerLeftLate === 'stopped' ? '' : `(left ${ownerLeftLate}, stopped first) `}${ownerBeforeLate} → ${ownerAfterLate}, the owner's turn ${holdLateTurn?.status ?? 'absent'} with ${lateActions} computer action(s)`)
 
 // After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
 const copies = (operatorLog()
