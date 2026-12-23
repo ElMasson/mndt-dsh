@@ -284,6 +284,34 @@ describe('Mémoire: « Partager avec un canal » in clear under the note, the «
   })
 })
 
+describe('a message\'s « Supprimer », where it shows (23/12)', () => {
+  it('on a phone (no hover): under its own message\'s corner, discreet; on a computer: on hover or focus only', async () => {
+    const phone = await browser!.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    const page = await phone.newPage()
+    await page.goto(`${origin}/?view=mixed`, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Non, merci.', { exact: true }).waitFor({ timeout: 30_000 })
+    const mine = page.getByTestId('chat-message').filter({ hasText: 'Non, merci.' })
+    const remove = mine.getByRole('button', { name: 'Supprimer' })
+    expect(await remove.evaluate(node => getComputedStyle(node).opacity)).toBe('1')
+    // Only on one's own messages; never in Mémoire (no message there).
+    const theirs = page.getByTestId('chat-message').filter({ hasText: 'Autre chose ?' })
+    expect(await theirs.getByRole('button', { name: 'Supprimer' }).count()).toBe(0)
+    await mine.scrollIntoViewIfNeeded()
+    await page.screenshot(captured('fil-supprimer-telephone.png'))
+    await phone.close()
+    const desk = await browser!.newPage({ viewport: { width: 1900, height: 1000 } })
+    await desk.goto(`${origin}/?view=mixed`, { waitUntil: 'domcontentloaded' })
+    await desk.getByText('Non, merci.', { exact: true }).waitFor({ timeout: 30_000 })
+    const deskMine = desk.getByTestId('chat-message').filter({ hasText: 'Non, merci.' })
+    const deskRemove = deskMine.getByRole('button', { name: 'Supprimer' })
+    expect(await deskRemove.evaluate(node => getComputedStyle(node).opacity)).toBe('0')
+    await deskMine.hover()
+    await desk.waitForTimeout(300)
+    expect(await deskRemove.evaluate(node => getComputedStyle(node).opacity)).toBe('1')
+    await desk.close()
+  })
+})
+
 describe('a turn\'s trace under its answer (23/12): folded, unfolded, in course; the lane, a channel, a direct', () => {
   const traceAt = (kind: string): string => `${origin}/?view=trace&kind=${kind}`
 
