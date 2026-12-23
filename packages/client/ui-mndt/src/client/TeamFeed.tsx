@@ -34,6 +34,7 @@ import { endWordOf, turnEndWords } from './turnReason.ts'
 import { ScheduleSheet, scheduleProposalOf } from './schedule.tsx'
 import { shownName } from './names.ts'
 import { ConnectionsContext, MissingConnection, connectableHere, connectionCardIsYours, connectionLabel, disconnectableHere } from './connections.tsx'
+import { traceStepsOf } from './turnTrace.tsx'
 
 // Re-exported for the screens that already read it here; it lives in names.ts (no import cycle).
 export { shownName }
@@ -96,10 +97,9 @@ export interface TurnTrace {
   readonly served?: boolean | undefined
 }
 
-/** @param turn - a turn. @returns whether its trace steps were recorded (`traceSteps` > 0). */
+/** @param turn - a turn. @returns whether its trace steps were recorded: read as the trace line reads them. */
 function stepsRecorded(turn: ChatTurn): boolean {
-  const n = turn.traceSteps
-  return typeof n === 'number' && Number.isFinite(n) && n > 0
+  return traceStepsOf(turn) > 0
 }
 
 /** A turn's trace, when the page follows its turns and the turn has a session. */

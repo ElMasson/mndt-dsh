@@ -25,10 +25,9 @@ function automationDays(row: AutomationRow, t: ChatTranslate): string {
   return words.replace(/\s\S+\s00:00$/u, '')
 }
 
-/** @param zone - the scheduler's zone, when served. @param t - the copy. @returns which hour it is. */
-function zoneWords(zone: string | undefined, t: ChatTranslate): string {
-  if (zone === 'Indian/Reunion') return t('scheduledZoneReunion')
-  return zone === undefined ? t('scheduledZoneInstance') : t('scheduledZoneNamed', { zone })
+/** @param zone - the space's zone, as served. @param t - the copy. @returns which hour it is. */
+function zoneWords(zone: string, t: ChatTranslate): string {
+  return zone === 'Indian/Reunion' ? t('scheduledZoneReunion') : t('scheduledZoneNamed', { zone })
 }
 
 /** @param row - an automation. @returns its hour in words (days: 0 is Sunday on an automation). */
@@ -83,6 +82,8 @@ export function ScheduledScreen(props: {
   // Whether the tasks were read (or could not be): until then the space's zone may be theirs.
   const [tasksSettled, setTasksSettled] = useState(props.tasks === undefined)
   const settled = useCallback(() => { setTasksSettled(true) }, [])
+  // The zone GET /schedules serves beside its list, to every member (23/12).
+  const [listZone, setListZone] = useState<string | undefined>(undefined)
   const [rows, setRows] = useState<readonly AutomationRow[] | undefined>(undefined)
   const [zone, setZone] = useState<string | undefined>(undefined)
   // How long the scheduler has been silent, on the server's clock alone; undefined when unknown.
@@ -169,19 +170,23 @@ export function ScheduledScreen(props: {
   // `auto_briefing` is the contract (A1's migration removes it from the registry): this is only a
   // defence while both are served during the change, never a rule on a name the model writes.
   const shown = rows?.filter(row => !(briefed && row.id === 'auto_briefing'))
-  // The space's zone, said once for the whole page (23/12): the registry's, else the tasks'.
-  const space = zone ?? tasks.find(task => task.timeZone !== undefined)?.timeZone
-  const known = zone !== undefined || space !== undefined || (shown?.length ?? 0) > 0
+  // The space's zone, said once for the whole page (23/12): the registry's, else the one served beside
+  // the tasks, else a task's. Still unknown, the hours are the computer's, and said so.
+  const space = zone ?? listZone ?? tasks.find(task => task.timeZone !== undefined)?.timeZone
+  const recent = owner && (props.missions?.length ?? 0) > 0
+  const hours = (shown?.length ?? 0) > 0 || tasks.length > 0 || recent
   // No hour in the browser's zone while the space's is not known yet (23/12): a wait, then the right hours.
   const zoneReady = zone !== undefined || tasksSettled
   return (
     <section className="mw-screen" data-testid="team-scheduled">
       <h1 className="mw-title">{props.title}</h1>
-      {zoneReady || (shown?.length ?? 0) === 0 ? undefined : (
+      {zoneReady || !hours ? undefined : (
         <p className="mw-intro" role="status" data-testid="scheduled-zone-wait">{t('scheduledZoneWait')}</p>
       )}
-      {!zoneReady || !known || ((shown?.length ?? 0) === 0 && tasks.length === 0) ? undefined : (
-        <p className="mw-intro" data-testid="scheduled-zone">{t('scheduledZoneOnce', { zone: zoneWords(space, t) })}</p>
+      {!zoneReady || !hours ? undefined : (
+        <p className="mw-intro" data-testid="scheduled-zone">
+          {space === undefined ? t('scheduledZoneComputer') : t('scheduledZoneOnce', { zone: zoneWords(space, t) })}
+        </p>
       )}
       {failed ? <p className="mw-empty" role="alert">{t('scheduledUnreadable')}</p> : undefined}
       {/* A scheduler silent for over 2 minutes is said, with its last sign of life; no field, no alarm. */}
@@ -257,6 +262,7 @@ export function ScheduledScreen(props: {
             agents={props.tasks.agents}
             onRows={setTasks}
             onSettled={settled}
+            onZone={setListZone}
             inline={{ zone: space }}
             t={t}
           />
