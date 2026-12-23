@@ -229,6 +229,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     readonly outputCap?: number
     /** The context window it reports (with an output cap). */
     readonly window?: number
+    /** The reasoning efforts the model's info offers (14th A). */
+    readonly efforts?: readonly string[]
     /** The workstation's default model, the one a mission runs on. */
     readonly defaultModel?: { readonly provider: string; readonly model: string }
     /** What the run settles with (« Réponse. » when absent). */
@@ -254,7 +256,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       /** The actor record the tools read while it ran. */
       published?: unknown
       /** The model the agent was created on. */
-      agentOptions?: { provider: string; model: string }
+      agentOptions?: { provider: string; model: string; reasoningEffort?: string }
     }
     const seen: Seen = {}
     let runDisposed = false
@@ -306,14 +308,18 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       get tools(): never { throw new Error('cannot get property "tools" without inject') },
       get: (name: string) => ({
         tools: host.tools, workflowEngine: engine, subagents,
-        ...(options.outputCap === undefined ? {} : { llm: {
-          resolveModelInfo: async () => ({ defaultMaxTokens: options.outputCap, context: { contextWindow: options.window } }),
+        ...(options.outputCap === undefined && options.efforts === undefined ? {} : { llm: {
+          resolveModelInfo: async () => ({
+            defaultMaxTokens: options.outputCap,
+            context: { contextWindow: options.window },
+            ...(options.efforts === undefined ? {} : { reasoning: { efforts: options.efforts.map(id => ({ id, name: id })) } }),
+          }),
         } }),
         ...(options.defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => options.defaultModel } }),
       } as Record<string, unknown>)[name],
       agents: {
         get: host.agents.get,
-        create: async (create: { sessionId: string; agentOptions?: { provider: string; model: string } }) => {
+        create: async (create: { sessionId: string; agentOptions?: { provider: string; model: string; reasoningEffort?: string } }) => {
           seen.guardsAtCreate = guards.size
           if (create.agentOptions !== undefined) seen.agentOptions = create.agentOptions
           const root = agentOf(options.createdAs ?? create.sessionId)
@@ -772,5 +778,22 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(soloWorkstation(undefined, { DSH_MNDT_SOLO_WORKSTATION: 'true' })).toBe(false)
     expect(soloWorkstation(undefined, { DSH_MNDT_SOLO_WORKSTATION: '1' })).toBe(true)
     expect(soloWorkstation('x-forwarded-email', { DSH_MNDT_SOLO_WORKSTATION: '1' })).toBe(false)
+  })
+
+  it('a drafting call reasons « low » where its model offers it; any other call, and a model without it, sends none (14th A)', async () => {
+    const scw = ['none', 'low', 'high', 'max']
+    const drafting = fakeCtx({ efforts: scw })
+    await new DshTurnRunner(drafting.ctx).run({ ...turn(), reasoning: 'low' })
+    expect(drafting.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model, reasoningEffort: 'low' })
+    const check = fakeCtx({ efforts: scw })
+    await new DshTurnRunner(check.ctx).run(turn())
+    expect(check.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
+    // vLLM's Qwen: off and high only; no info at all: none either.
+    const qwen = fakeCtx({ efforts: ['high'] })
+    await new DshTurnRunner(qwen.ctx).run({ ...turn(), reasoning: 'low' })
+    expect(qwen.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
+    const unknown = fakeCtx({})
+    await new DshTurnRunner(unknown.ctx).run({ ...turn(), reasoning: 'low' })
+    expect(unknown.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
   })
 })

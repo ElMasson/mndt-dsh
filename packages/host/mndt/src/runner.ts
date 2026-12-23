@@ -554,11 +554,16 @@ export class DshTurnRunner implements TurnEngine {
         ? noCardsPolicy(input.servers)
         : input.read === undefined ? channelPolicy(input.servers) : readingPolicy(input.read)
     assertInProcessChildren(this.#ctx, engine)
+    // Read before the agent exists: nothing to release if it fails (modelLimits never throws).
+    const limits = await modelLimits(this.#ctx, input.agent)
+    // A drafting call reasons « low » where its model offers that effort; any other, and a
+    // model without it, sends none (the routes' off -> none).
+    const effort = input.reasoning === 'low' && limits.efforts.includes('low') ? { reasoningEffort: 'low' as never } : {}
     const { created, unscope } = await createUnderPolicy(this.#ctx, policy, input.turnId, () => this.#ctx.agents.create({
       sessionId: input.turnId as never,
       meta: { cwd: input.cwd },
       // The agent's own model, never the workstation default.
-      agentOptions: { provider: input.agent.provider, model: input.agent.model },
+      agentOptions: { provider: input.agent.provider, model: input.agent.model, ...effort },
     }))
     const limits = await modelLimits(this.#ctx, input.agent)
     // The cards of a step are filed in the thread of the turn it belongs to. Stopped during
@@ -821,8 +826,12 @@ export function sessionIdFor(): string {
  */
 async function modelLimits(
   ctx: Context, route: { readonly provider: string; readonly model: string },
-): Promise<{ readonly outputCap: number; readonly window?: number }> {
-  type ModelInfo = { defaultMaxTokens?: number; context?: { contextWindow?: number } }
+): Promise<{ readonly outputCap: number; readonly window?: number; readonly efforts: readonly string[] }> {
+  type ModelInfo = {
+    defaultMaxTokens?: number
+    context?: { contextWindow?: number }
+    reasoning?: { efforts?: readonly { id?: unknown }[] }
+  }
   type ModelInfoReader = { resolveModelInfo?: (provider: string, model: string) => Promise<ModelInfo> }
   const positive = (value: number | undefined): value is number => value !== undefined && Number.isSafeInteger(value) && value > 0
   try {
@@ -830,9 +839,10 @@ async function modelLimits(
     const cap = info?.defaultMaxTokens
     const window = info?.context?.contextWindow
     const outputCap = positive(cap) ? Math.min(cap, RESERVED_OUTPUT_TOKENS) : RESERVED_OUTPUT_TOKENS
-    return { outputCap, ...(positive(window) ? { window } : {}) }
+    const efforts = (info?.reasoning?.efforts ?? []).map(effort => effort.id).filter((id): id is string => typeof id === 'string')
+    return { outputCap, efforts, ...(positive(window) ? { window } : {}) }
   } catch {
-    return { outputCap: RESERVED_OUTPUT_TOKENS }
+    return { outputCap: RESERVED_OUTPUT_TOKENS, efforts: [] }
   }
 }
 

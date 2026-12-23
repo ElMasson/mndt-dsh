@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parsePrices } from '../src/core/index.ts'
-import { NO_MODEL_ROLES, parseModelRoles, readModelRoles, resolveModel, stepRole } from '../src/model-roles.ts'
+import { draftingStep, NO_MODEL_ROLES, parseModelRoles, readModelRoles, resolveModel, stepRole } from '../src/model-roles.ts'
 import { modelRolesReader } from '../src/gateway.ts'
 
 const deploy = join(import.meta.dirname, '..', 'deploy', 'llm')
@@ -129,5 +129,12 @@ describe('the gateway\'s reader of the policy', () => {
       else process.env.DSH_MNDT_MODEL_ROLES_FILE = before
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('the calls that draft (14th A)', () => {
+  it('the answer, the synthesis, a peer, the help\'s reading, a council member and the council\'s decision draft; the checks, the correction, the workers and the framing do not', () => {
+    for (const suffix of ['', 's', 'cs', 'hr1', 'h1a', 'h2b', 'cpa', 'ccd']) expect(draftingStep(suffix), suffix).toBe(true)
+    for (const suffix of ['v', 'v2', 'r', 'w1', 'cf']) expect(draftingStep(suffix), suffix).toBe(false)
   })
 })

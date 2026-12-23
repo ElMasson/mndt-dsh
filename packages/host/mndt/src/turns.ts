@@ -15,7 +15,7 @@ import { settleMachineActivity, takeMachineActivity } from './machine-activity.t
 import { takeToolRefusals } from './machine-tools.ts'
 import { reservedFor, reserveSpend, TURN_RESERVE_EUR } from './spend-reservations.ts'
 import { join } from 'node:path'
-import { NO_MODEL_ROLES, playedOn, resolveModel, stepRole } from './model-roles.ts'
+import { draftingStep, NO_MODEL_ROLES, playedOn, resolveModel, stepRole } from './model-roles.ts'
 import type { ModelRolesRead, ModelRoute } from './model-roles.ts'
 import type {
   Agent,
@@ -170,6 +170,8 @@ export class RouteUnreachable extends Error {
 /** Everything one turn gives the engine. */
 export interface TurnInput {
   readonly turnId: string
+  /** A drafting call (model-roles.ts draftingStep): it reasons « low » where its model offers it; else none. */
+  readonly reasoning?: 'low'
   /** What the runner hands on of this call's sessions, for the turn's trace (traces.ts). */
   readonly trace?: TraceListener
   readonly agent: Agent
@@ -1314,6 +1316,7 @@ export class TurnScheduler {
           // Every prompt ends with the date and time, computed at this very call: at
           // the end, so that what comes before stays the same from one call to the
           // next (the model servers' prefix cache).
+          ...(draftingStep(suffix) ? { reasoning: 'low' as const } : {}),
           prompt: `${text}${missingSentence}\n\n${dateLine((this.#options.now ?? (() => new Date()))(), this.#options.timeZone ?? instanceTimeZone(undefined).timeZone)}`,
           cwd: channelFolder(dataDir, channel.id),
           servers: tools === 'none' ? [] : turnServers(who, channel).filter(server => !lacking.has(server)),
