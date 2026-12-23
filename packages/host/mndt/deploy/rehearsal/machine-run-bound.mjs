@@ -91,7 +91,7 @@ const leftovers = inside('ls /state/actor | grep -c "\\.tmp$" || true')
 check('pc-run-record', record.startsWith('600 ') && connectorUids !== '' && connectorUids.split(' ').every(uid => uid === record.split(' ')[1]) && leftovers === '0',
   `the run record « ${record} » (mode, owner uid); the machine connector runs as uid « ${connectorUids} »; .tmp left: ${leftovers}`)
 // 2. The owner's turn, queued behind; then the member's message is deleted: its turn stops.
-const next = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav et pour moi, rien sur l ordinateur' })).body.message
+const next = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav sonde-attente-5 et pour moi, rien sur l ordinateur' })).body.message
 // The API's deletion (api.ts: POST …/messages/<id>/delete), which stops the message's turn.
 const deleted = await api('POST', `/channels/${room.id}/messages/${asked?.id}/delete`, operator, {})
 // 3. In what order the record passes from the stopped run to the owner's (pc-run-order): the
