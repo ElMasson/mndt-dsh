@@ -76,7 +76,7 @@ describe('2. a page of one channel never lands in another', () => {
   })
 })
 
-const turnOf = (over: Partial<ChatTurn>): ChatTurn => ({ id: 'trn_1', agentId: 'agt_1', status: 'running', startedAt: at(0), traceSteps: 1, ...over })
+const turnOf = (over: Partial<ChatTurn>): ChatTurn => ({ id: 'trn_1', agentId: 'agt_1', status: 'running', startedAt: at(0), traceReasoning: true, traceSteps: 1, ...over })
 const step = (id: string, text: string): unknown => ({ id, part: 'answer', type: 'reasoning', at: at(0), durationMs: 2000, code: 'reasoning', text })
 const body = (status: string, steps: unknown[], more: Record<string, unknown> = {}): unknown => ({ turnId: 'trn_1', status, kept: true, steps, ...more })
 const faceWith = (read: NonNullable<ChatFace['turnTrace']>): ChatFace => ({ ...createMockChat({ you, agents: [], channels: [], messages: [] }), turnTrace: read })
@@ -151,7 +151,7 @@ describe('5. an expired trace keeps its line, and says so', () => {
         if (reply === '404') throw new ChatRefusal('gone', 404, 'trace-not-found')
         return { turnId: 'trn_1', status: 'done', kept: false, code: reply === 'expired' ? 'trace-expired' : 'trace-none', steps: [] }
       })
-      render(line(chat, turnOf({ status: 'done', finishedAt: at(1), traceSteps: 4 })))
+      render(line(chat, turnOf({ status: 'done', finishedAt: at(1), traceReasoning: true, traceSteps: 4 })))
       fireEvent.click(screen.getByRole('button', { name: /Réflexion/u }))
       expect(await screen.findByText('Les étapes ne sont plus gardées.')).toBeTruthy()
       expect(screen.getByTestId('turn-trace-line')).toBeTruthy()
@@ -163,8 +163,8 @@ describe('5. an expired trace keeps its line, and says so', () => {
 describe('6. unfolded while the turn runs, still unfolded when the answer comes', () => {
   it('the line moves under the answer, unfolded: its state is the thread\'s, by turn', async () => {
     const c = channelNamed('chn_a')
-    const ask: ChatMessage = { ...said(c, 1), mentions: ['agt_1'], turns: [turnOf({ traceSteps: 1 })] }
-    const done: ChatMessage = { ...ask, turns: [turnOf({ status: 'done', finishedAt: at(2), traceSteps: 1 })], updatedAt: at(2) }
+    const ask: ChatMessage = { ...said(c, 1), mentions: ['agt_1'], turns: [turnOf({ traceReasoning: true, traceSteps: 1 })] }
+    const done: ChatMessage = { ...ask, turns: [turnOf({ status: 'done', finishedAt: at(2), traceReasoning: true, traceSteps: 1 })], updatedAt: at(2) }
     const reply: ChatMessage = {
       id: 'chn_a_02', channelId: c.id, author: { kind: 'agent', agentId: 'agt_1' }, replyTo: ask.id, text: 'Voilà.', mentions: [], createdAt: at(2), updatedAt: at(2),
     }

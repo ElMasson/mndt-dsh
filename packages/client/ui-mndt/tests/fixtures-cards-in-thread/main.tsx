@@ -90,7 +90,7 @@ function view(): ReactNode {
     })
     const messages: ChatMessage[] = [
       ...said20.map((text, index) => message(channel, `msg_${String(index + 1)}`, 5 + index * 5, text, index % 2 === 0 ? you : sophie)),
-      { ...message(channel, 'ask_1', 200, '@assistant quels virements en décembre ?'), mentions: [assistant.id], turns: [turn('trn_1', 200, { traceSteps: 5 })] },
+      { ...message(channel, 'ask_1', 200, '@assistant quels virements en décembre ?'), mentions: [assistant.id], turns: [turn('trn_1', 200, { traceReasoning: true, traceSteps: 5 })] },
       {
         id: 'ans_1', channelId: channel.id, author: { kind: 'agent', agentId: assistant.id }, replyTo: 'ask_1',
         text: 'Trois virements en décembre : 1 200 €, 640 € et 2 310 €.', mentions: [], createdAt: at(201), updatedAt: at(201),
@@ -98,7 +98,7 @@ function view(): ReactNode {
       message(channel, 'msg_after', 210, 'Merci, je relance Orange.'),
       {
         ...message(channel, 'ask_2', 220, '@assistant et les relances ?'), mentions: [assistant.id],
-        turns: [{ id: 'trn_2', agentId: assistant.id, status: 'running', startedAt: at(220), traceSteps: 2 }],
+        turns: [{ id: 'trn_2', agentId: assistant.id, status: 'running', startedAt: at(220), traceReasoning: true, traceSteps: 2 }],
       },
     ]
     const chat = createMockChat(

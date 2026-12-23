@@ -27,9 +27,9 @@ import type { MentionQuery } from './mention.ts'
 import { isHostDown } from './hostDown.ts'
 import { mergeThread, settledTurns } from './thread.ts'
 import { euros } from './format.ts'
-import { DaySeparator, WebCard, WebMessage, placeOf } from './TeamFeed.tsx'
+import { DaySeparator, WebCard, WebMessage, WebTurn, placeOf } from './TeamFeed.tsx'
 import type { TurnTrace } from './TeamFeed.tsx'
-import { TurnTraceLine } from './turnTrace.tsx'
+import { TurnTraceLine, traceStepsOf } from './turnTrace.tsx'
 
 export { euros } from './format.ts'
 
@@ -473,6 +473,7 @@ export function ChannelThread(props: {
   const byMessage = new Map((thread ?? []).map(m => [m.id, m]))
   const answerTraces = new Map<string, { readonly messageId: string; readonly turn: ChatTurn }>()
   const answered = new Set<string>()
+  const moved = new Set<string>()
   for (const m of thread ?? []) {
     if (m.author.kind !== 'agent' || m.replyTo === undefined || m.deletedAt !== undefined) continue
     const asking = byMessage.get(m.replyTo)
@@ -481,6 +482,8 @@ export function ChannelThread(props: {
     if (asking === undefined || turn === undefined) continue
     answerTraces.set(m.id, { messageId: asking.id, turn })
     answered.add(turn.id)
+    // One detail per turn: a finished turn whose trace is shown under the answer has its line there too.
+    if (turn.status === 'done' && chat.turnTrace !== undefined && traceStepsOf(turn) > 0) moved.add(turn.id)
   }
   const traceOf = (messageId: string, turn: ChatTurn): ReactNode => (
     <TurnTraceLine
@@ -614,8 +617,21 @@ export function ChannelThread(props: {
                   trace={props.trace}
                   answerTrace={(() => {
                     const of = answerTraces.get(m.id)
-                    return of === undefined ? undefined : traceOf(of.messageId, of.turn)
+                    if (of === undefined) return undefined
+                    if (!moved.has(of.turn.id)) return traceOf(of.messageId, of.turn)
+                    const asker = byMessage.get(of.messageId)
+                    return (
+                      <>
+                        <WebTurn
+                          turn={of.turn} agent={byAgent.get(of.turn.agentId)} agents={byAgent}
+                          noticed={asker === undefined ? undefined : noticedBy(asker, thread, t)}
+                          trace={props.trace} withSteps={false} t={t}
+                        />
+                        {traceOf(of.messageId, of.turn)}
+                      </>
+                    )
                   })()}
+                  moved={moved}
                   turnTrace={turn => (answered.has(turn.id) ? undefined : traceOf(m.id, turn))}
                   t={t}
                 />

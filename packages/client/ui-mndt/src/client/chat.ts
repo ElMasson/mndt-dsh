@@ -152,6 +152,8 @@ export interface ChatTurn {
   readonly council?: unknown
   /** How many steps of its trace were kept (traces, 23/12): absent or 0, no trace to show. Read by `traceStepsOf`. */
   readonly traceSteps?: unknown
+  /** Whether the turn's trace kept a reasoning step: the line says « Réflexion » only then (A3). */
+  readonly traceReasoning?: unknown
 }
 
 /** One message of a channel. */

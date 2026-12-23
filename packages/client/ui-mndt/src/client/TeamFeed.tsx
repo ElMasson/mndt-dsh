@@ -103,13 +103,17 @@ function TraceOf(props: { readonly turn: ChatTurn; readonly trace?: TurnTrace | 
   )
 }
 
-/** One turn under the message that started it. */
-function WebTurn(props: {
+/**
+ * One turn's line: under the message that started it, or under its answer when its trace is shown there
+ * (then without its folded steps: the trace is the one detail).
+ */
+export function WebTurn(props: {
   readonly turn: ChatTurn
   readonly agent: ChatAgent | undefined
   readonly agents: ReadonlyMap<string, ChatAgent>
   readonly noticed?: Noticed | undefined
   readonly trace?: TurnTrace | undefined
+  readonly withSteps?: boolean | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { turn, agent, t } = props
@@ -144,7 +148,7 @@ function WebTurn(props: {
     return steps === undefined ? line : <div className="mw-turn-coord">{line}{steps}</div>
   }
   // A coordinated turn (#84) says who wrote and who checked; unreadable steps fall back to the plain line.
-  const coordinated = coordinatedTurn(turn, props.agents, t, props.noticed)
+  const coordinated = coordinatedTurn(turn, props.agents, t, props.noticed, props.withSteps !== false)
   if (coordinated !== undefined) return props.trace === undefined ? coordinated : <div className="mw-turn-coord">{coordinated}{traced}</div>
   const seconds = turn.startedAt === undefined || turn.finishedAt === undefined
     ? undefined
@@ -779,6 +783,8 @@ export function WebMessage(props: {
   readonly answerTrace?: ReactNode
   /** On a message that mentioned agents: a turn's trace when its answer is not in the thread (running, or not loaded). */
   readonly turnTrace?: ((turn: ChatTurn) => ReactNode) | undefined
+  /** The turns whose line is drawn under their answer (with their trace): not drawn here again. */
+  readonly moved?: ReadonlySet<string> | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { message: m, agents, t } = props
@@ -903,7 +909,9 @@ export function WebMessage(props: {
         const council = councilOf(turn)
         return (
           <Fragment key={turn.id}>
-            <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} trace={props.trace} t={t} />
+            {props.moved?.has(turn.id) === true ? undefined : (
+              <WebTurn turn={turn} agent={agents.get(turn.agentId)} agents={agents} noticed={props.noticed} trace={props.trace} t={t} />
+            )}
             {props.turnTrace?.(turn)}
             <ToolsUnavailable turn={turn} t={t} />
             <MissingConnection turn={turn} you={props.you} names={props.names} t={t} />

@@ -431,6 +431,9 @@ export function TurnTraceLine(props: {
   const [goneOf, setGoneOf] = useState<string | undefined>(undefined)
   const panel = useId()
   const running = isOpen(turn)
+  // « Réflexion » only when the core says a reasoning step was kept; else « Étapes », never changed by
+  // what an unfolding reads (coordination, 23/12).
+  const thought = turn.traceReasoning === true
   // What was read is this line's only while it reads the same turn of the same message, in the same channel.
   const of = `${channelId}\u0000${messageId}\u0000${turn.id}`
   const read: Read = held.state !== 'idle' && held.of !== of ? { state: 'idle' } : held
@@ -501,10 +504,10 @@ export function TurnTraceLine(props: {
   const timed = Number.isFinite(total) && total >= 0
   const line =
     goneOf === of && !running
-      ? timed ? t('traceLineGone', { duration: durationWords(total, t) }) : t('traceLineBare')
+      ? timed ? t(thought ? 'traceLineGone' : 'traceStepsLineGone', { duration: durationWords(total, t) }) : t(thought ? 'traceLineBare' : 'traceStepsLineBare')
       : running || !timed
-        ? t('traceLineRunning', { steps: stepsWords })
-        : t('traceLine', {
+        ? t(thought ? 'traceLineRunning' : 'traceStepsLineRunning', { steps: stepsWords })
+        : t(thought ? 'traceLine' : 'traceStepsLine', {
           duration: durationWords(total, t),
           steps: stepsWords,
         })
