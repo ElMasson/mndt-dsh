@@ -43,6 +43,17 @@ async function api(method, path, who, body) {
 
 /** @returns the fake LLM's log. */
 const fakeLog = () => execFileSync('sh', ['-c', `docker logs ${project}-fakellm 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+/**
+ * @returns the workbench's operator log, where the host's « host-mndt: » lines go (rehearse.sh
+ * plugin-loaded reads it too), the previous start's (.1) first; empty when it cannot be read.
+ */
+const operatorLog = () => {
+  try {
+    return execFileSync('docker', ['exec', `${project}-workbench`, 'sh', '-c', 'f="${DSH_MNDT_WEB_LOG:-/run/mndt-launch/web.log}"; cat "$f.1" "$f" 2>/dev/null'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  } catch {
+    return ''
+  }
+}
 /** @param who - a member. @returns their computer's state. */
 const machineOf = async who => (await api('GET', '/me/machine', who)).body?.state
 
@@ -78,7 +89,8 @@ check('pc-run-record', record.startsWith('600 ') && connectorUids !== '' && conn
   `the run record « ${record} » (mode, owner uid); the machine connector runs as uid « ${connectorUids} »; .tmp left: ${leftovers}`)
 // 2. The owner's turn, queued behind; then the member's message is deleted: its turn stops.
 const next = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav et pour moi, rien sur l ordinateur' })).body.message
-const deleted = await api('DELETE', `/channels/${room.id}/messages/${asked?.id}`, operator)
+// The API's deletion (api.ts: POST …/messages/<id>/delete), which stops the message's turn.
+const deleted = await api('POST', `/channels/${room.id}/messages/${asked?.id}/delete`, operator, {})
 // 3. The owner's turn runs during the wait of the stopped call.
 let ownerTurn
 for (let i = 0; i < 60; i += 1) {
@@ -96,14 +108,14 @@ await sleep(Math.max(0, 50_000 - (Date.now() - openedAt)))
 const ownerAfter = await machineOf(owner)
 const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
 const activity = messages.find(message => message.id === next?.id)?.turns?.[0]?.machineActivity ?? []
-const workbench = execFileSync('sh', ['-c', `docker logs --since 3m ${project}-workbench 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+const workbench = execFileSync('sh', ['-c', `docker logs --since 3m ${project}-workbench 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }) + operatorLog()
 const tokenSeen = /x-mndt-run-token|"token":"[0-9a-f]{48}"/.test(workbench + fakeLog())
 check('pc-run-bound', ownerAfter === 'stopped' && activity.length === 0,
   `after the wait: the owner's computer ${ownerAfter} (stopped expected: the stopped turn's capture was not taken on it), the owner's turn carries ${activity.length} computer action(s)`)
 check('pc-run-token-unseen', !tokenSeen, `the run's token in the workbench's or the fake model's logs: ${tokenSeen ? 'FOUND' : 'absent'}`)
 
 // After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
-const copies = (execFileSync('sh', ['-c', `docker logs ${project}-workbench 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+const copies = (operatorLog()
   .match(/host-mndt: the connector copies in [^\n]*/g) ?? []).at(-1) ?? ''
 check('tool-copies-current', copies.endsWith("are this image's"), `the workbench's last word on its tools folder: « ${copies || 'none'} »`)
 
