@@ -134,12 +134,25 @@ describe('the host never asks a reasoning effort', () => {
     'deploy/rehearsal/rehearse.sh': 'checks those logs (scaleway-reasoning-none)',
     'deploy/rehearsal/expected-checks-rehearse.txt': 'names that check',
   }
+  /**
+   * Literals a file may hold, and nothing else of the kind: a turn's trace (src/traces.ts)
+   * names the step type « reasoning » and reads the engine's own « reasoning-chunks »
+   * records (for a reflection's duration). Any other word of the kind there, an
+   * identifier or an effort, still bites.
+   */
+  const LITERALS: Readonly<Record<string, readonly string[]>> = {
+    'src/traces.ts': ["'reasoning'", "'reasoning-chunks'"],
+  }
   const COMMENT = /^\s*(\/\/|\/\*|\*|#)/
   const SPOKEN = /effort|thinking|reasoning/i
 
-  /** @param text - a file's text. @returns whether a line outside a comment names an effort, a thinking or a reasoning. */
-  function namesEffort(text: string): boolean {
-    return text.split('\n').some(line => !COMMENT.test(line) && SPOKEN.test(line))
+  /**
+   * @param text - a file's text. @param file - its path in the package, for its tolerated literals.
+   * @returns whether a line outside a comment names an effort, a thinking or a reasoning.
+   */
+  function namesEffort(text: string, file: string): boolean {
+    const tolerated = LITERALS[file] ?? []
+    return text.split('\n').some(line => !COMMENT.test(line) && SPOKEN.test(tolerated.reduce((rest, literal) => rest.split(literal).join(''), line)))
   }
 
   /** @param bytes - a file. @returns whether it is text: no NUL byte in its first 8 KiB. */
@@ -155,7 +168,7 @@ describe('the host never asks a reasoning effort', () => {
       .filter(file => statSync(join(root, file)).isFile())
       .filter((file) => {
         const bytes = readFileSync(join(root, file))
-        return isText(bytes) && namesEffort(bytes.toString('utf8'))
+        return isText(bytes) && namesEffort(bytes.toString('utf8'), file)
       })
       .sort()
   }
@@ -179,6 +192,27 @@ describe('the host never asks a reasoning effort', () => {
       await write('deploy/blob.bin', Buffer.from([0, 1, 2, ...Buffer.from('reasoning_effort high')]))
       await write('deploy/__pycache__/x.pyc', 'reasoning')
       expect(filesNamingEffort(root)).toEqual(['deploy/Dockerfile.workbench', 'deploy/llm/llm.env.example', 'deploy/notes.txt', 'src/turn.ts'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('the trace\'s literals pass, nothing else of the kind in that file: an effort or an identifier there bites', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'effort-guard-traces-'))
+    try {
+      await mkdir(join(root, 'src'), { recursive: true })
+      await mkdir(join(root, 'deploy'), { recursive: true })
+      const file = join(root, 'src', 'traces.ts')
+      await writeFile(file, "    case 'reasoning': return 1\n    if (record.type === 'reasoning-chunks') n += 1\n")
+      expect(filesNamingEffort(root)).toEqual([])
+      await writeFile(file, "    case 'reasoning': return 1\n    reasoningEffort: 'high',\n")
+      expect(filesNamingEffort(root)).toEqual(['src/traces.ts'])
+      await writeFile(file, '    const reasoning = 1\n')
+      expect(filesNamingEffort(root)).toEqual(['src/traces.ts'])
+      // The same literal elsewhere is no exception.
+      await rm(file)
+      await writeFile(join(root, 'src', 'turn.ts'), "    kind: 'reasoning',\n")
+      expect(filesNamingEffort(root)).toEqual(['src/turn.ts'])
     } finally {
       await rm(root, { recursive: true, force: true })
     }

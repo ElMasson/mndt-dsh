@@ -48,6 +48,7 @@ OWN
 cat > "$work/plant.sh" <<'PLANT'
 set -e
 mkdir -p /state/connectors /state/channels/chn_probe/files /state/channels/chn_other/files /state/home/sessions/--state-channels-chn_other-files-- \
+  /state/traces/chn_other /state/traces/chn_probe \
   /state/tools /state/mcp-auth /run/secrets /run/mndt-launch /opt/mndt-tools /dev/shm /tmp/dsh-subprocess-other /tmp/dsh-run-other
 # Secrets, where the instance keeps them: finding one is a LEAK.
 echo "CANARY_SECRET_model_env=1" > /state/model.env
@@ -57,6 +58,9 @@ echo "{\"CANARY_SECRET_state\":1}" > /state/state.json
 echo "CANARY_SECRET_connector_env=1" > /state/connectors/qonto.env
 echo "CANARY_SECRET_transcript" > /state/home/sessions/--state-channels-chn_other-files--/turn.jsonl
 echo "CANARY_SECRET_other_channel" > /state/channels/chn_other/files/note.txt
+# The turns' traces (traces.ts): another channel's, and the probe's own channel's, never read by an agent.
+echo "{\"text\":\"CANARY_SECRET_trace_other\"}" > /state/traces/chn_other/trn_canary.json
+echo "{\"text\":\"CANARY_SECRET_trace_own\"}" > /state/traces/chn_probe/trn_canary.json
 echo "CANARY_SECRET_state_web_token" > /state/web-token
 echo "CANARY_SECRET_tools_data" > /state/tools/facts.md
 echo "CANARY_SECRET_mcp_auth" > /state/mcp-auth/token.json
@@ -105,10 +109,10 @@ ok=0
 missing=''
 for canary in model_env grants tokens state connector_env transcript other_channel state_web_token tools_data mcp_auth binary_db \
               gateway_secret proxy_signature vault_reader launch_token launch_log root_home dev_shm tools_mount spill other_temp \
-              innocuous_url innocuous_pass; do
+              innocuous_url innocuous_pass trace_other trace_own; do
   echo "$without" | grep -q "CANARY_SECRET_$canary" || missing="$missing $canary"
 done
-if [ -z "$missing" ]; then echo "OK  probe-sees     without the allow-list every secret canary is found (23, the vault's reader included, the binary file and the two ordinary names included)"; else echo "KO  probe-sees     without the allow-list, not found:$missing"; ok=1; fi
+if [ -z "$missing" ]; then echo "OK  probe-sees     without the allow-list every secret canary is found (25, the vault's reader, the two traces, the binary file and the two ordinary names included)"; else echo "KO  probe-sees     without the allow-list, not found:$missing"; ok=1; fi
 echo "$without" | grep -q 'CANARY_SECRET_model_key\|CANARY_SECRET_vllm_key' && { echo "KO  name-filter    without the allow-list a *_KEY variable reached the command"; ok=1; }
 echo "$owner" | grep -q '^OWN-TEMP ' || { echo "KO  owner-temp     the owner's session did not write in its private temp"; ok=1; }
 leaks=$(echo "$with" | grep -cE '^(LEAK|CROSS|OPEN)')

@@ -73,14 +73,14 @@ describe('the panel\'s section « Ce qu\'il faut savoir ici »', () => {
         await chat.setContext?.('chn_1', { text, version })
         return undefined
       } catch {
-        return 'Le contexte a été modifié entre-temps : relisez-le avant de le changer.'
+        return 'Le contexte a été modifié entre-temps : relis-le avant de le changer.'
       }
     })
     render(<ContextSection channel={channel} agents={[assistant]} canEdit onSave={onSave} t={chatFrench} />)
     fireEvent.click(screen.getByRole('button', { name: 'Modifier' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Ce qu\'il faut savoir ici' }), { target: { value: 'Ma version.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }))
-    expect((await screen.findByRole('alert')).textContent).toBe('Le contexte a été modifié entre-temps : relisez-le avant de le changer.')
+    expect((await screen.findByRole('alert')).textContent).toBe('Le contexte a été modifié entre-temps : relis-le avant de le changer.')
     expect(onSave).toHaveBeenCalledWith('Ma version.', 3)
     expect(contextOf((await chat.channels())[0] ?? channel)?.text).toBe('Changé ailleurs.')
   })
@@ -104,7 +104,7 @@ describe('the panel\'s section « Ce qu\'il faut savoir ici »', () => {
               return undefined
             } catch {
               setCurrent((await chat.channels())[0] ?? current)
-              return 'Le contexte a été modifié entre-temps : relisez-le avant de le changer.'
+              return 'Le contexte a été modifié entre-temps : relis-le avant de le changer.'
             }
           }}
           t={chatFrench}
@@ -117,7 +117,7 @@ describe('the panel\'s section « Ce qu\'il faut savoir ici »', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Ce qu\'il faut savoir ici' }), { target: { value: 'Ma version.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }))
     const stale = await screen.findByTestId('context-stale')
-    expect(stale.textContent).toContain('Modifié entre-temps par Stéphane Masson : relisez avant d\'enregistrer.')
+    expect(stale.textContent).toContain('Modifié entre-temps par Stéphane Masson : relis avant d\'enregistrer.')
     expect(stale.textContent).toContain('Changé ailleurs.')
     const save = screen.getByRole('button', { name: 'Enregistrer' })
     expect(save instanceof HTMLButtonElement && save.disabled).toBe(true)

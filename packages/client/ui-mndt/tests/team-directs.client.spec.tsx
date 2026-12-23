@@ -72,7 +72,7 @@ describe('naming and reading', () => {
     ).toBe('Sophie')
     expect(
       directLabel(channelOf({ members: [you] }), you, names, chatFrench),
-    ).toBe('Toi seul')
+    ).toBe('Toi uniquement')
     expect(
       channelLabel(channelOf({ title: 'TITRE' }), chatFrench, you, names),
     ).toBe('Sophie')
@@ -502,7 +502,7 @@ describe('the whole way, on the team page and the double', () => {
       channels: [lane, compta, channelOf({ id: 'chn_d', members: [you] })],
     })
     fireEvent.click(
-      await within(rail()).findByRole('button', { name: 'Toi seul' }),
+      await within(rail()).findByRole('button', { name: 'Toi uniquement' }),
     )
     expect(await screen.findByTestId('direct-alone')).toBeTruthy()
     expect(screen.getByTestId('direct-alone').textContent).toBe(

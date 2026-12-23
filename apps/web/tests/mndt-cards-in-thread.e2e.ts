@@ -237,3 +237,117 @@ describe('Mémoire: the note\'s « … » and « Partager avec un canal »', () 
     await page.close()
   })
 })
+
+describe('a turn\'s trace under its answer (23/12): folded, unfolded, in course; the lane, a channel, a direct', () => {
+  const traceAt = (kind: string): string => `${origin}/?view=trace&kind=${kind}`
+
+  it.each(['solo', 'team', 'direct'])('%s: « Réflexion · 41 s · 5 étapes » under the answer, the same way', async (kind) => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    const errors: string[] = []
+    page.on('pageerror', (error) => { errors.push(error.message) })
+    await page.goto(traceAt(kind), { waitUntil: 'domcontentloaded' })
+    const answer = page.locator('[data-testid="chat-message"][data-id="ans_1"]')
+    await answer.waitFor({ timeout: 30_000 })
+    const line = answer.getByTestId('turn-trace-line')
+    expect(await line.innerText()).toContain('Réflexion · 41 s · 5 étapes')
+    await answer.evaluate((node) => { node.scrollIntoView({ block: 'center' }) })
+    await page.screenshot(captured(`trace-repliee-${kind}.png`))
+    expect(errors).toEqual([])
+    await page.close()
+  })
+
+  it('unfolded from the keyboard: the steps in order, the reader\'s place kept; a long text scrolls in its own box', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    await page.goto(traceAt('team'), { waitUntil: 'domcontentloaded' })
+    const answer = page.locator('[data-testid="chat-message"][data-id="ans_1"]')
+    await answer.waitFor({ timeout: 30_000 })
+    await answer.evaluate((node) => { node.scrollIntoView({ block: 'center' }) })
+    const asked = page.getByText('@assistant quels virements en décembre ?', { exact: true })
+    const yOf = async (): Promise<number> => (await asked.boundingBox())?.y ?? Number.NaN
+    const feed = page.getByTestId('chat-thread')
+    const gap = async (): Promise<number> => feed.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)
+    const y0 = await yOf()
+    const head = answer.getByRole('button', { name: /Réflexion · 41 s/u })
+    await head.focus()
+    await page.keyboard.press('Enter')
+    await answer.getByTestId('trace-step').first().waitFor()
+    const y1 = await yOf()
+    expect(Math.abs(y1 - y0)).toBeLessThan(2)
+    expect(await head.getAttribute('aria-expanded')).toBe('true')
+    const steps = await answer.getByTestId('trace-step').allInnerTexts()
+    expect(steps.map(s => s.replace(/^[▸▾]\s*/u, ''))).toEqual([
+      'Note de mémoire lue · < 1 s',
+      'Réflexion · 12 s',
+      'Qonto : list_transactions · < 1 s',
+      'Contexte résumé · 10 s',
+      'Étape masquée (accès restreint)',
+    ])
+    await page.screenshot(captured('trace-depliee.png'))
+    // The thinking, unfolded on its own: 40 lines in a box that scrolls inside; the thread does not grow with it.
+    await answer.getByRole('button', { name: /^Réflexion · 12 s$/u }).click()
+    const box = answer.locator('pre.mw-trace-text')
+    const sizes = await box.evaluate(node => ({ client: node.clientHeight, scroll: node.scrollHeight }))
+    expect(sizes.client).toBeLessThanOrEqual(260)
+    expect(sizes.scroll).toBeGreaterThan(sizes.client)
+    expect(await answer.getByTestId('trace-cut').innerText()).toBe('Contenu coupé, trop long.')
+    const y2 = await yOf()
+    expect(Math.abs(y2 - y0)).toBeLessThan(2)
+    expect(await gap()).toBeGreaterThan(0)
+    await page.screenshot(captured('trace-etape-longue.png'))
+    const measure = captured('trace-position-de-lecture.json')
+    if (measure !== undefined) writeFileSync(measure.path, `${JSON.stringify({ y0, y1, y2 })}\n`)
+    await page.close()
+  })
+
+  it('while the turn runs: the step in course is said, and moves on every 2 s', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    await page.goto(traceAt('team'), { waitUntil: 'domcontentloaded' })
+    const asking = page.locator('[data-testid="chat-message"][data-id="ask_2"]')
+    await asking.waitFor({ timeout: 30_000 })
+    const line = asking.getByTestId('turn-trace-line')
+    expect(await line.innerText()).toContain('Réflexion en cours · 2 étapes')
+    await line.getByRole('button').first().click()
+    const now = asking.getByTestId('trace-current')
+    await now.waitFor()
+    const first = await now.innerText()
+    expect(first).toMatch(/^En cours : Qonto : list_transactions · \d+ s$/u)
+    await page.waitForTimeout(2600)
+    expect(await now.innerText()).not.toBe(first)
+    await asking.evaluate((node) => { node.scrollIntoView({ block: 'end' }) })
+    await page.screenshot(captured('trace-en-cours.png'))
+    await page.close()
+  })
+})
+
+describe('« Messages plus anciens » (23/12): above the thread, the reader\'s place kept, a decided card joins its message', () => {
+  it('reads the older messages without moving what is read; the card of an older message comes under it', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1200, height: 800 } })
+    const errors: string[] = []
+    page.on('pageerror', (error) => { errors.push(error.message) })
+    await page.goto(`${origin}/?view=older`, { waitUntil: 'domcontentloaded' })
+    const first = page.locator('[data-testid="chat-message"][data-id="msg_19"]')
+    await first.waitFor({ timeout: 30_000 })
+    const feed = page.getByTestId('chat-thread')
+    await feed.evaluate((node) => { node.scrollTop = 0 })
+    expect(await page.getByTestId('card-decided-line').count()).toBe(0)
+    await page.screenshot(captured('historique-avant.png'))
+    const y0 = (await first.boundingBox())?.y ?? Number.NaN
+    await page.getByRole('button', { name: 'Messages plus anciens' }).click()
+    await page.locator('[data-testid="chat-message"][data-id="msg_01"]').waitFor()
+    const y1 = (await first.boundingBox())?.y ?? Number.NaN
+    expect(Math.abs(y1 - y0)).toBeLessThan(2)
+    expect(await page.getByRole('button', { name: 'Messages plus anciens' }).count()).toBe(0)
+    await page.screenshot(captured('historique-apres.png'))
+    // The decided card of msg_02, older than the first page: now under its message, once.
+    const lines = page.getByTestId('card-decided-line')
+    expect(await lines.count()).toBe(1)
+    const under = page.locator('[data-testid="chat-message"][data-id="msg_02"]').getByTestId('card-decided-line')
+    expect(await under.count()).toBe(1)
+    await feed.evaluate((node) => { node.scrollTop = 0 })
+    await page.screenshot(captured('historique-carte.png'))
+    const measure = captured('historique-position-de-lecture.json')
+    if (measure !== undefined) writeFileSync(measure.path, `${JSON.stringify({ y0, y1 })}\n`)
+    expect(errors).toEqual([])
+    await page.close()
+  })
+})

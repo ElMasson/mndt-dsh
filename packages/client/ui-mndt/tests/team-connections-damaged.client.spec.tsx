@@ -375,7 +375,7 @@ describe('a role changed since its proposal (409 role-changed, contrat-roles-coe
     ['role-changed', 'Le rôle a changé depuis cette proposition : redemande-la.'],
     // C on #211: the skills' conflicts keep their own words, not the generic refusal.
     ['too-many-skills', 'Un agent lit trois compétences au plus.'],
-    ['skill-changed', 'Cette compétence a été modifiée entre-temps : relisez-la avant de la changer.'],
+    ['skill-changed', 'Cette compétence a été modifiée entre-temps : relis-la avant de la changer.'],
   ] as const) {
     it(`the core's 409 ${code}: fixed words, never the core's sentence`, async () => {
       const lane: ChatChannel = {

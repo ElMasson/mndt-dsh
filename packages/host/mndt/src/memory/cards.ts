@@ -50,10 +50,10 @@ export const REFUSED_SENTENCES: Readonly<Record<RefusedBecause, string>> = {
   'person-only': 'une note personnelle s’approuve par la personne elle-même',
   'member-only': 'seul un membre du canal l’approuve',
   'owner-or-admin': 'la mémoire d’un agent s’approuve par un owner ou un admin',
-  'role-too-low': 'votre rôle ne permet pas d’approuver cette note pour ces lecteurs',
-  'domain-missing': 'il vous manque un des domaines de cette note',
+  'role-too-low': 'ton rôle ne permet pas d’approuver cette note pour ces lecteurs',
+  'domain-missing': 'il te manque un des domaines de cette note',
   'author-only': 'seul l’auteur d’une note la déplace',
-  'note-gone': 'cette note n’existe plus, ou vous ne la lisez pas',
+  'note-gone': 'cette note n’existe plus, ou tu ne la lis pas',
   'memory-unavailable': 'la mémoire est indisponible',
 }
 

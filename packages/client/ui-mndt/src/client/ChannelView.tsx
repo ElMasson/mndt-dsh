@@ -14,10 +14,10 @@ import type { TurnHelp } from './help.tsx'
 import { endWordOf } from './turnReason.ts'
 import { helpOf } from './help.tsx'
 import { councilOf } from './council.tsx'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
-import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
+import type { CardState, ChatAgent, ChatChannel, ChatFace, ChatMessage, ChatTurn, MountedConnector, OfferedModel, OpenEscalation } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { DecideOptions } from './face.ts'
 import type { ApprovalRow } from './face.ts'
@@ -29,6 +29,7 @@ import { mergeThread, settledTurns } from './thread.ts'
 import { euros } from './format.ts'
 import { DaySeparator, WebCard, WebMessage, placeOf } from './TeamFeed.tsx'
 import type { TurnTrace } from './TeamFeed.tsx'
+import { TurnTraceLine } from './turnTrace.tsx'
 
 export { euros } from './format.ts'
 
@@ -248,6 +249,8 @@ export function ChannelThread(props: {
   readonly offered?: readonly OfferedModel[] | undefined
   /** The tenant's roles (B6), for the cards that propose or name one. */
   readonly roles?: readonly Role[] | undefined
+  /** For tests: how often an unfolded trace of a running turn is read again. */
+  readonly tracePollMs?: number
 }): ReactNode {
   const { chat, channel, t } = props
   const [thread, setThread] = useState<readonly ChatMessage[] | undefined>(undefined)
@@ -262,6 +265,26 @@ export function ChannelThread(props: {
   const shown = useRef<readonly ChatMessage[]>([])
   const onSettled = useRef(props.onSettled)
   onSettled.current = props.onSettled
+  // The history beyond the first page (§D): whether older messages remain, and what reading them gave.
+  const [more, setMore] = useState(false)
+  const [olderState, setOlderState] = useState<'idle' | 'reading' | 'unreadable'>('idle')
+  // Before older messages come in above: how far the reader stood from the thread's end, kept after.
+  const anchor = useRef<number | undefined>(undefined)
+  // The oldest message of the pages read (the first, then each older one): the cursor of the next older
+  // page and the bound of what is shown. Never moved by a read of changes, which can bring back an old
+  // message edited or deleted outside the pages read: shown before its page, it would hide the gap.
+  const oldestLoaded = useRef<{ readonly id: string; readonly createdAt: string } | undefined>(undefined)
+  // Which thread is shown now: its channel, for its reader. An answer asked for another is dropped.
+  const shownThread = `${channel.id}\u0000${props.you ?? ''}`
+  const shownChannel = useRef(shownThread)
+  shownChannel.current = shownThread
+  // After older messages: the newest of them takes the focus, and how many came is said once.
+  const [loaded, setLoaded] = useState<{ readonly n: number; readonly focus: string } | undefined>(undefined)
+  // Changes of messages older than the pages read, set aside while an older page is on its way: that
+  // page was read before them, so they are played again over it (a deletion never undone by the page).
+  const setAside = useRef<ChatMessage[] | undefined>(undefined)
+  // The traces unfolded, by turn: held by the thread, so a line moving under its answer stays unfolded.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set())
   const byAgent = useMemo(() => new Map(props.agents.map(a => [a.id, a])), [props.agents])
   // Every note the reader may read, for a proposed move's text; absent on a face without the memory.
   const readNotes = useMemo(() => {
@@ -276,16 +299,40 @@ export function ChannelThread(props: {
     shown.current = []
     setThread(undefined)
     setError(undefined)
+    setMore(false)
+    setOlderState('idle')
+    setLoaded(undefined)
+    setUnfolded(new Set())
+    anchor.current = undefined
+    oldestLoaded.current = undefined
+    setAside.current = undefined
+    // Not yet past the pages read: everything older than them waits for its page.
+    const inWindow = (m: ChatMessage): boolean => {
+      const bound = oldestLoaded.current
+      // By its date alone, its millisecond included: a new message in the bound's own millisecond is shown,
+      // whatever its id; merging by id keeps it once.
+      return bound === undefined || m.createdAt >= bound.createdAt
+    }
     const read = async (): Promise<void> => {
       try {
-        const page = cursor.current === undefined
+        const since = cursor.current
+        const first = since === undefined
+        const page = since === undefined
           ? await chat.messages(channel.id)
-          : await chat.changes(channel.id, cursor.current)
+          : await chat.changes(channel.id, since)
         if (!live) return
+        if (first) {
+          // Older messages before the first page: as the core says (it always does), never guessed.
+          setMore(chat.older !== undefined && page.more === true)
+          const head = mergeThread([], page.messages)[0]
+          oldestLoaded.current = head === undefined ? undefined : { id: head.id, createdAt: head.createdAt }
+        }
         cursor.current = page.cursor
-        const ended = settledTurns(shown.current, page.messages)
-        shown.current = mergeThread(shown.current, page.messages)
-        setThread(held => mergeThread(held ?? [], page.messages))
+        const brought = first ? page.messages : page.messages.filter(inWindow)
+        if (!first && setAside.current !== undefined) setAside.current.push(...page.messages.filter(m => !inWindow(m)))
+        const ended = settledTurns(shown.current, brought)
+        shown.current = mergeThread(shown.current, brought)
+        setThread(held => mergeThread(held ?? [], brought))
         setError(undefined)
         if (ended > 0) onSettled.current?.()
       } catch (failure) {
@@ -298,7 +345,7 @@ export function ChannelThread(props: {
       live = false
       clearInterval(timer)
     }
-  }, [chat, channel.id, props.pollMs])
+  }, [chat, channel.id, props.pollMs, props.you])
 
   const last = thread === undefined || thread.length === 0 ? undefined : thread[thread.length - 1]
   const lastSeen = last === undefined ? '' : `${last.id}:${last.updatedAt}:${String(props.cards.length)}`
@@ -306,6 +353,59 @@ export function ChannelThread(props: {
     const box = feed.current
     if (box !== null && atBottom.current) box.scrollTop = box.scrollHeight
   }, [lastSeen])
+
+  // Older messages came in above: the reader stays on what they were reading, nothing jumps.
+  useLayoutEffect(() => {
+    const box = feed.current
+    if (box === null || anchor.current === undefined) return
+    box.scrollTop = box.scrollHeight - anchor.current
+    anchor.current = undefined
+  }, [thread])
+
+  const readOlder = async (): Promise<void> => {
+    const head = oldestLoaded.current
+    if (chat.older === undefined || head === undefined || olderState === 'reading') return
+    const asked = shownThread
+    setOlderState('reading')
+    // Emptied while the page is read: the next count is then a change, said even when it is the same.
+    setLoaded(undefined)
+    setAside.current = []
+    try {
+      const page = await chat.older(channel.id, head.id)
+      // Another channel, or another reader, is shown now: this page is not its own, nor is anything it would set.
+      if (shownChannel.current !== asked || oldestLoaded.current !== head) return
+      const box = feed.current
+      if (box !== null) anchor.current = box.scrollHeight - box.scrollTop
+      const ordered = mergeThread([], page.messages)
+      const oldest = ordered[0]
+      if (oldest !== undefined) oldestLoaded.current = { id: oldest.id, createdAt: oldest.createdAt }
+      // What changed while the page was on its way, played again over it (the later version wins); only
+      // within its dates: an older one comes up to date with its own page, never shown before it.
+      const replayed = oldest === undefined ? [] : (setAside.current ?? []).filter(m => m.createdAt >= oldest.createdAt)
+      setAside.current = undefined
+      const landed = mergeThread(page.messages, replayed)
+      shown.current = mergeThread(landed, shown.current)
+      setThread(held => mergeThread(landed, held ?? []))
+      setMore(page.more)
+      setOlderState('idle')
+      const newest = ordered.at(-1)
+      if (newest !== undefined) setLoaded({ n: ordered.length, focus: newest.id })
+    } catch {
+      if (shownChannel.current !== asked) return
+      setAside.current = undefined
+      setOlderState('unreadable')
+    }
+  }
+
+  // The newest older message takes the focus, without moving the reading (the anchor already holds it).
+  useEffect(() => {
+    if (loaded === undefined) return
+    const item = [...feed.current?.querySelectorAll<HTMLElement>('[data-testid="chat-message"]') ?? []]
+      .find(node => node.getAttribute('data-id') === loaded.focus)
+    if (item === undefined) return
+    if (!item.hasAttribute('tabindex')) item.setAttribute('tabindex', '-1')
+    item.focus({ preventScroll: true })
+  }, [loaded])
 
   const followed = (): void => {
     const box = feed.current
@@ -369,6 +469,34 @@ export function ChannelThread(props: {
     }
   }
 
+  // Each turn's trace, under its agent's answer when the answer is in the thread; else under the turn's line.
+  const byMessage = new Map((thread ?? []).map(m => [m.id, m]))
+  const answerTraces = new Map<string, { readonly messageId: string; readonly turn: ChatTurn }>()
+  const answered = new Set<string>()
+  for (const m of thread ?? []) {
+    if (m.author.kind !== 'agent' || m.replyTo === undefined || m.deletedAt !== undefined) continue
+    const asking = byMessage.get(m.replyTo)
+    const agentId = m.author.agentId
+    const turn = (asking?.turns ?? []).filter(turn => turn.agentId === agentId && !answered.has(turn.id)).at(-1)
+    if (asking === undefined || turn === undefined) continue
+    answerTraces.set(m.id, { messageId: asking.id, turn })
+    answered.add(turn.id)
+  }
+  const traceOf = (messageId: string, turn: ChatTurn): ReactNode => (
+    <TurnTraceLine
+      chat={chat} channelId={channel.id} messageId={messageId} turn={turn} pollMs={props.tracePollMs} t={t}
+      open={unfolded.has(turn.id)}
+      onOpen={(open) => {
+        setUnfolded((now) => {
+          const next = new Set(now)
+          if (open) next.add(turn.id)
+          else next.delete(turn.id)
+          return next
+        })
+      }}
+    />
+  )
+
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
   const drawnIds = new Set((thread ?? []).map(m => m.id))
@@ -377,9 +505,9 @@ export function ChannelThread(props: {
   // an item of the thread at its date, like a message, right after what came before it; never pinned
   // under the thread, never in the team channel it was born in (its channelId is the lane).
   // So is a card whose message is not on the page read (C on α): at its date, until its message comes,
-  // then under it, never twice. The screen reads the last 200 messages and has no way back beyond
-  // them (ticket of the 13th): a decided card older than all of them is not shown, as its message is
-  // not; a pending one stays in sight, since it still asks something of the reader.
+  // then under it, never twice. The screen reads the last 200 messages, and older ones on « Messages
+  // plus anciens » (§D): a decided card older than all those read is not shown, as its message is not,
+  // and joins it when it comes; a pending one stays in sight, since it still asks something of the reader.
   const loose = [...props.cards.filter((card) => {
     if (card.channelId !== channel.id) return false
     if (card.messageId === undefined) return true
@@ -416,10 +544,22 @@ export function ChannelThread(props: {
 
   return (
     <section className="mndt-thread" aria-label={props.closed?.label ?? (channel.kind === 'solo' ? t('lane') : `# ${channel.title || channel.name}`)}>
+      {/* Kept mounted, its text changed when older messages come: polite, never a second status of the thread. */}
+      <p className="mw-visually-hidden" aria-live="polite" data-testid="older-loaded">
+        {loaded === undefined ? '' : loaded.n === 1 ? t('olderLoadedOne') : t('olderLoadedMany', { n: String(loaded.n) })}
+      </p>
       <div className="mndt-thread-feed" data-testid="chat-thread" ref={feed} onScroll={followed}>
         {error === undefined ? undefined : <p role="alert" className="mndt-error mndt-error-banner">{t('unreadable', { reason: error })}</p>}
         {props.cardsError === undefined ? undefined : (
           <p role="alert" className="mndt-error mndt-error-banner">{t('cardsUnreadable', { reason: props.cardsError })}</p>
+        )}
+        {olderState === 'unreadable' ? <p role="alert" className="mndt-error mndt-error-banner" data-testid="older-unreadable">{t('olderUnreadable')}</p> : undefined}
+        {!more || thread === undefined || thread.length === 0 ? undefined : (
+          <p className="mw-older">
+            <button type="button" className="mw-secondary" data-testid="older-messages" disabled={olderState === 'reading'} onClick={() => { void readOlder() }}>
+              {t('olderMessages')}
+            </button>
+          </p>
         )}
         {thread === undefined ? (
           error === undefined ? <p className="mndt-hint">{t('loading')}</p> : undefined
@@ -472,6 +612,11 @@ export function ChannelThread(props: {
                   canAnswer={props.canAnswer}
                   you={props.you}
                   trace={props.trace}
+                  answerTrace={(() => {
+                    const of = answerTraces.get(m.id)
+                    return of === undefined ? undefined : traceOf(of.messageId, of.turn)
+                  })()}
+                  turnTrace={turn => (answered.has(turn.id) ? undefined : traceOf(m.id, turn))}
                   t={t}
                 />
               </div>

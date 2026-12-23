@@ -519,6 +519,8 @@ export interface TurnStep {
   readonly reasonKind?: 'same-model'
   /** What the verifier asked to fix, or why the check did not happen. */
   readonly notes?: readonly string[]
+  /** A step not run, by kind (the host's fixed sentence is in `notes`): the cost bound, or a refused call. */
+  readonly failureKind?: 'budget' | 'refused'
   /**
    * A worker's part (« en parallèle puis synthèse »), kept apart from the
    * published text: the screen presents each part under its agent, so a part
@@ -607,6 +609,17 @@ export interface Turn {
   readonly memoryRead?: { readonly count: number; readonly byScope: Readonly<Partial<Record<'person' | 'group' | 'company' | 'agent', number>>> }
   /** The memory could not be read for this turn: said, never read as « nothing remembered ». */
   readonly memoryUnavailable?: true
+  /**
+   * How many steps its trace holds (traces.ts): the trace itself is a file of its own,
+   * served by its route to each reader with their rights of the moment, never here.
+   * Served without the steps of a help or a council not revealed yet (servedMessage).
+   */
+  readonly traceSteps?: number
+  /**
+   * Of those steps, the ones that came of the peers' help only, of the council only, of
+   * both: kept for the count served, never served itself.
+   */
+  readonly traceHidden?: { readonly help: number; readonly council: number; readonly both: number }
   readonly startedAt?: string
   readonly finishedAt?: string
 }

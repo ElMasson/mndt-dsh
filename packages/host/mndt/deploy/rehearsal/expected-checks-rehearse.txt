@@ -37,11 +37,13 @@ grants-typo
 guard-refusals
 help-escalated-anonymous
 help-revealed
+trace-peers-hidden
 image-clean
 landing-text
 lane-card-rises
 live-no-leak
 live-searched
+live-loopback
 live-unplanted
 live-witness
 llm-called
@@ -70,6 +72,7 @@ route-fallback
 route-direct
 route-lifted
 memory-agent-rule
+trace-member-masked
 memory-card
 restart-closes
 restart-closes-council
@@ -118,3 +121,5 @@ vault-back
 vault-connectors
 vault-file-measured
 vault-no-key-logs
+deposit-gateway
+steps-exit

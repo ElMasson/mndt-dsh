@@ -46,7 +46,7 @@ describe('the memory, by scope', () => {
     expect(screen.getAllByRole('tab').map(n => n.textContent?.trim())).toEqual(['Moi', 'Mes canaux', 'Entreprise', 'Agents'])
     tab('Mes canaux')
     await waitFor(() => { expect(texts()).toEqual(['Clôture le 30', 'Ailleurs']) })
-    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['# Compta', 'Un lieu que vous ne lisez pas'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent)).toEqual(['# Compta', 'Un lieu que tu ne lis pas'])
     expect(screen.getByTestId('memory-source').textContent).toContain('d\'après un message')
   })
 
@@ -107,7 +107,7 @@ describe('what is served is not trusted blindly', () => {
 
   it('a failure reads a fixed sentence, not « nothing »; no route, the former view', async () => {
     draw({ memory: async () => { throw new ChatRefusal('pg 10.0.0.4 sk-live', 503, 'memory-unavailable') } })
-    expect((await screen.findByRole('alert')).textContent).toBe('La mémoire ne répond pas pour l\'instant : réessayez dans un moment.')
+    expect((await screen.findByRole('alert')).textContent).toBe('La mémoire ne répond pas pour l\'instant : réessaie dans un moment.')
     expect(screen.queryByText('Rien de retenu ici pour l\'instant.')).toBeNull()
     cleanup()
     draw({ memory: async () => ({ rows: [] }) })
@@ -117,7 +117,7 @@ describe('what is served is not trusted blindly', () => {
     expect(await screen.findByTestId('old-memory')).toBeTruthy()
     cleanup()
     draw({ memory: async () => { throw new ChatRefusal('la mémoire démarre', 503, 'memory-unavailable') } })
-    expect((await screen.findByRole('alert')).textContent).toBe('La mémoire ne répond pas pour l\'instant : réessayez dans un moment.')
+    expect((await screen.findByRole('alert')).textContent).toBe('La mémoire ne répond pas pour l\'instant : réessaie dans un moment.')
     cleanup()
     draw({ memory: async () => { throw new ChatRefusal('no route', 404) } })
     expect(await screen.findByTestId('old-memory')).toBeTruthy()

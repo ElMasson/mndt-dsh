@@ -47,6 +47,10 @@ export interface MockSeed {
   readonly agents: readonly ChatAgent[]
   readonly channels: readonly ChatChannel[]
   readonly messages?: readonly ChatMessage[]
+  /** How many of the last messages the first page serves (the core serves 200); absent, all of them. */
+  readonly firstPage?: number
+  /** Each turn's trace as the core would serve it to this reader, by turn id; absent, no trace route. */
+  readonly traces?: Readonly<Record<string, unknown>>
   readonly cards?: readonly ChatCard[]
   /**
    * Directs as the core would serve them (B5): the space's members one may write to, the agents
@@ -253,7 +257,9 @@ export function createMockChat(
       return settle(() => {
         channelOf(channelId)
         const page = inChannel(channelId)
-        return { messages: page, cursor: now() }
+        return seed.firstPage === undefined
+          ? { messages: page, cursor: now() }
+          : { messages: page.slice(-seed.firstPage), cursor: now(), more: page.length > seed.firstPage }
       })
     },
     pauseChannel(channelId: string) {
@@ -262,6 +268,26 @@ export function createMockChat(
     resumeChannel(channelId: string) {
       return settle(() => { setPaused(channelId, false) })
     },
+    older(channelId, before, limit = 50) {
+      return settle(() => {
+        channelOf(channelId)
+        const all = inChannel(channelId)
+        const at = all.findIndex(m => m.id === before)
+        if (at < 0) throw new ChatRefusal('no such message', 404, 'message-not-found')
+        const earlier = all.slice(0, at)
+        return { messages: earlier.slice(-limit), more: earlier.length > limit }
+      })
+    },
+    ...(seed.traces === undefined ? {} : {
+      turnTrace(channelId: string, _messageId: string, turnId: string) {
+        return settle(() => {
+          channelOf(channelId)
+          const trace = seed.traces?.[turnId]
+          if (trace === undefined) throw new ChatRefusal('no such trace', 404, 'trace-not-found')
+          return trace
+        })
+      },
+    }),
     changes(channelId, since): Promise<ChatChanges> {
       return settle(() => {
         channelOf(channelId)

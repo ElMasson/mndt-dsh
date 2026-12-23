@@ -112,7 +112,7 @@ describe('a propose_context card', () => {
     expect(refused.status).toBe(409)
     expect(refused.body).toMatchObject({
       code: 'no-context-decider',
-      error: 'le contexte de ce canal se décide par un owner ou un admin membre du canal ; ajoutez-en un au canal',
+      error: 'le contexte de ce canal se décide par un owner ou un admin membre du canal ; ajoutes-en un au canal',
     })
     expect(((await call('GET', '/approvals', 'owner', undefined)).body.approvals as unknown[]).length).toBe(0)
   })

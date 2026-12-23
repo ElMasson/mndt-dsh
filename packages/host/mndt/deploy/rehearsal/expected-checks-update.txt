@@ -25,6 +25,7 @@ gateway-alive
 guard-refusals
 help-escalated-anonymous
 help-revealed
+trace-peers-hidden
 landing-text
 lane-card-rises
 llm-called
@@ -51,6 +52,7 @@ route-fallback
 route-direct
 route-lifted
 memory-agent-rule
+trace-member-masked
 memory-card
 restart-closes
 restart-closes-council
@@ -95,3 +97,6 @@ update-old-scope-card
 update-old-task-card
 update-old-task-runs
 update-rollback-measured
+update-rollback-traces
+deposit-gateway
+steps-exit

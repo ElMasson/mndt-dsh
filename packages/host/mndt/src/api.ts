@@ -26,6 +26,8 @@ import { isPlainAscii } from './core/address.ts'
 import { operatorLine } from './operator-log.ts'
 import { isRefusal, publicFailure } from './public-failure.ts'
 import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
+import { dropTraces, liveTrace, readTrace, servedTrace } from './traces.ts'
+import type { TraceAccess } from './traces.ts'
 import { noteToolRefusal, readActor } from './machine-tools.ts'
 import { identityOf } from './identity.ts'
 import type { Headers, IdentityOptions } from './identity.ts'
@@ -144,6 +146,8 @@ export interface MndtApiOptions {
   readonly machines?: { readonly baseUrl: string; readonly token: string; readonly timeoutMs?: number }
   /** Where the captures of the turns' computers are kept (machine-activity.ts). Absent: none is served. */
   readonly capturesDir?: string
+  /** Where the turns' traces are kept (traces.ts). Absent: only a running turn's is served. */
+  readonly tracesDir?: string
   readonly service: WorkbenchService
   readonly runner: MissionRunner
   /**
@@ -374,7 +378,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       warnInternal(`mndt memory: ${route} refused by the base (${error.code})`)
       if (error.code === 'invalid') return respond(400, { error: 'cette note n’est pas valide', code: 'invalid' })
       if (error.code === 'not-found') return respond(404, { error: 'note introuvable', code: 'not-found' })
-      return respond(403, { error: 'cette note sort de vos droits', code: 'not-allowed' })
+      return respond(403, { error: 'cette note sort de tes droits', code: 'not-allowed' })
     }
     options.warn?.(`mndt memory: ${route} failed (${(error as { code?: string } | null)?.code ?? (error instanceof Error ? error.name : 'error')})`)
     return respond(503, { error: MEMORY_UNAVAILABLE, code: 'memory-unavailable' })
@@ -680,6 +684,17 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
   /** What may be served of a failure (public-failure.ts): the host's refusal, or the caller's fixed sentence. */
   const failure = (error: unknown, fallback: string, where: string): string => publicFailure(error, fallback, warnInternal, where)
 
+  /** The role table, read once per request (the team check, then a route that needs it). */
+  const rightsRead = new WeakMap<MndtApiRequest, ReturnType<typeof grants.grants>>()
+  /** @param request - a request. @returns the role table as this request reads it, read once. */
+  const rightsOf = (request: MndtApiRequest): ReturnType<typeof grants.grants> => {
+    const known = rightsRead.get(request)
+    if (known !== undefined) return known
+    const read = grants.grants()
+    rightsRead.set(request, read)
+    return read
+  }
+
   const conversation = async (request: MndtApiRequest, path: string, identity: string): Promise<MndtApiResponse | undefined> => {
     const parts = path.split('/').slice(1)
     const input = request.method === 'POST' ? parseBody(request.body) : {}
@@ -810,6 +825,19 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
     if (request.method === 'GET' && parts.length === 2) return respond(200, { channel: { ...channel, can: writesOn(channel, await channelWrites(identity)) } })
 
+    if (request.method === 'GET' && parts.length === 3 && parts[2] === 'messages' && request.query?.before !== undefined) {
+      // The history past the last 200: the messages strictly before one, read as the page reads them.
+      if (request.query.since !== undefined || request.query.after !== undefined) {
+        return respond(400, { error: 'before ne se combine ni avec since ni avec after', code: 'bad-cursor' })
+      }
+      const asked = request.query.limit ?? '50'
+      const limit = /^[0-9]{1,3}$/.test(asked) ? Number(asked) : NaN
+      if (!(limit >= 1 && limit <= 200)) return respond(400, { error: 'limit va de 1 à 200', code: 'bad-limit' })
+      const page = await service.messagesBefore(channel.id, request.query.before, limit)
+      if (page === undefined) return respond(404, { error: 'ce message n’est pas dans ce canal', code: 'message-not-found' })
+      return respond(200, { messages: page.messages.map(served), more: page.more })
+    }
+
     if (request.method === 'GET' && parts.length === 3 && parts[2] === 'messages') {
       const limit = Number(request.query?.limit ?? 200)
       const since = request.query?.since
@@ -819,10 +847,18 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         return respond(200, { ...changed, messages: changed.messages.map(served) })
       }
       const after = request.query?.after
+      const page = await service.messages(channel.id, after, Number.isFinite(limit) && limit > 0 ? limit : 200)
+      // The first load says whether older messages remain (every message of the channel is
+      // served to its members, a deleted one as such): the screen never guesses it from a count.
+      const first = page[0]
+      const more = after !== undefined
+        ? undefined
+        : first !== undefined && ((await service.messagesBefore(channel.id, first.id, 1))?.messages.length ?? 0) > 0
       // The cursor of the first poll: the channel's last change, whatever this page holds.
       return respond(200, {
-        messages: (await service.messages(channel.id, after, Number.isFinite(limit) && limit > 0 ? limit : 200)).map(served),
+        messages: page.map(served),
         cursor: await service.lastChange(channel.id),
+        ...(more === undefined ? {} : { more }),
       })
     }
 
@@ -830,7 +866,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
       const written = typeof input.text === 'string' ? input.text : ''
       // The masking reads a bounded text: a longer one is refused whole, never kept in part nor echoed.
-      if (written.length > MAX_MASKED_LENGTH) return respond(413, { error: 'message trop long', code: 'message-too-long' })
+      if (written.length > MAX_MASKED_LENGTH) return respond(413, MESSAGE_TOO_LONG)
       // Fails closed: a writer whose keys cannot be opened now is refused, never kept in clear (its text is not echoed).
       let known: readonly string[] = []
       if (options.connections !== undefined) {
@@ -881,10 +917,64 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       return data === undefined ? absent : { status: 200, body: undefined, file: { contentType: 'image/png', data, private: true } }
     }
 
+    // A turn's trace, as this reader may read it now (traces.ts): the message readable, the
+    // turn one of its own; every step shown only when each of its origins is readable now.
+    // The owner has no way round here.
+    if (request.method === 'GET' && parts.length === 7 && parts[2] === 'messages' && parts[4] === 'turns' && parts[6] === 'trace') {
+      const absent = respond(404, { error: 'aucune trace', code: 'trace-not-found' })
+      // The whole channel, not the last 200: an older message keeps its trace, and its history.
+      const all = await service.messages(channel.id, undefined, Number.POSITIVE_INFINITY)
+      const message = all.find(candidate => candidate.id === parts[3])
+      const turn = message?.deletedAt === undefined ? message?.turns?.find(candidate => candidate.id === parts[5]) : undefined
+      if (message === undefined || turn === undefined) return absent
+      const tracesDir = options.tracesDir
+      const stored = liveTrace(turn.id) ?? (tracesDir === undefined
+        ? undefined
+        : await readTrace(tracesDir, channel.id, turn.id).catch((error: unknown) => {
+          warnInternal(`mndt: a trace could not be read (${error instanceof Error ? error.name : 'unknown'})`)
+          return undefined
+        }))
+      const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
+      const table = await rightsOf(request)
+      // Built once for the whole read: the channel's members, its messages still there.
+      const memberHere = channel.members.some(person => same(person, identity))
+      const keptHere = new Set(all.filter(candidate => candidate.deletedAt === undefined).map(candidate => candidate.id))
+      // The notes this reader reads now, through the base's own rule: valid, not moved, not erased.
+      const notes = new Map<string, { kind: string; scope: string; text: string }>()
+      const noteIds = [...new Set((stored?.steps ?? []).flatMap(step => step.origins).flatMap(origin => (origin.kind === 'memory' ? [origin.noteId] : [])))]
+      if (noteIds.length > 0 && options.memory !== undefined) {
+        const base = options.memory.ready()
+        if (base !== undefined) {
+          try {
+            const reader = await memoryReaderOf(options.memory, identity)
+            for (const id of noteIds) {
+              const row = await base.note(reader, id)
+              if (row !== undefined) notes.set(id, { kind: row.kind, scope: row.scope.kind, text: row.text })
+            }
+          } catch (error) {
+            // The base unread: every step that carries a note stays masked.
+            notes.clear()
+            warnInternal(`mndt: the notes of a trace could not be read (${error instanceof Error ? error.name : 'unknown'})`)
+          }
+        }
+      }
+      const access: TraceAccess = {
+        reader: identity,
+        role: table.ok ? roleOf(table.grants, identity) : undefined,
+        // A trace's origins name its own channel only: any other channel reads as not a member.
+        member: id => id === channel.id && memberHere,
+        messageKept: (channelId, messageId) => channelId === channel.id && keptHere.has(messageId),
+        notes,
+        label: server => connectionEntry(server)?.label,
+      }
+      return respond(200, servedTrace(stored, turn, access))
+    }
+
     if (request.method === 'POST' && parts.length === 5 && parts[2] === 'messages' && parts[4] === 'delete') {
       const message = await service.deleteMessage(channel.id, parts[3] ?? '', identity)
       options.turns?.stop({ messageId: message.id })
       if (options.capturesDir !== undefined) await dropCaptures(options.capturesDir, runsOf(message))
+      if (options.tracesDir !== undefined) await dropTraces(options.tracesDir, channel.id, (message.turns ?? []).map(turn => turn.id))
       // A deleted message may carry a help still running: served like any other.
       return respond(200, { message: served(message) })
     }
@@ -1021,7 +1111,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     // but who they are (/me, /org: the page says so): proven by the sign-on, not
     // part of the team. A role taken off grants.json applies on the next request.
     if (teamInstance && path !== '/me' && path !== '/org') {
-      const table = await grants.grants()
+      const table = await rightsOf(request)
       if (!table.ok) return unreadableGrants(table.reason)
       if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team: ask its owner' })
     }
@@ -1639,7 +1729,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const decided = channel !== undefined && table.ok && channel.members.some(member => can(table.grants, member, 'rights.write').allowed)
           if (!decided) {
             return respond(409, {
-              error: 'le contexte de ce canal se décide par un owner ou un admin membre du canal ; ajoutez-en un au canal',
+              error: 'le contexte de ce canal se décide par un owner ou un admin membre du canal ; ajoutes-en un au canal',
               code: 'no-context-decider',
             })
           }
@@ -3080,11 +3170,42 @@ export interface MndtListenOptions extends MndtApiOptions {
   readonly host?: string
 }
 
-/** @param request - incoming message. @returns its body as text. */
-async function readBody(request: IncomingMessage): Promise<string> {
-  const parts: string[] = []
-  for await (const chunk of request) parts.push(String(chunk))
-  return parts.join('')
+/** What a body too long is answered (413), here and by the message route. */
+const MESSAGE_TOO_LONG = { error: 'message trop long', code: 'message-too-long' } as const
+
+/**
+ * The largest request body read, in bytes: the gateway's own bound (deploy/gateway/server.mjs,
+ * MAX_BODY), so nothing it lets through is refused here. The largest body a page sends is a
+ * message of 64 Ki code units (MAX_MASKED_LENGTH), 384 KiB when each is escaped (\uXXXX).
+ * The gateway's 20 MiB are for a deposit route this API does not have.
+ */
+export const MAX_REQUEST_BYTES = 1024 * 1024
+
+/**
+ * Read a request's body: whole bytes first, decoded once, so a character split between two
+ * chunks stays itself.
+ * @param request - the incoming request.
+ * @returns the body; `too-large` as soon as it passes MAX_REQUEST_BYTES, declared or not (the
+ * rest is read and dropped, so the caller gets its answer); `gone` when the caller left before
+ * its end (never a rejection: nothing would catch it, and the process stops on one).
+ */
+function readBody(request: IncomingMessage): Promise<{ readonly text: string } | 'too-large' | 'gone'> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_REQUEST_BYTES) {
+        chunks.length = 0
+        resolve('too-large')
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => { resolve({ text: Buffer.concat(chunks).toString('utf8') }) })
+    request.on('error', () => { resolve('gone') })
+    request.on('close', () => { resolve('gone') })
+  })
 }
 
 /**
@@ -3098,6 +3219,13 @@ export function startMndtApi(options: MndtListenOptions): Server {
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://localhost')
       const body = request.method === 'POST' ? await readBody(request) : undefined
+      if (body === 'gone') return
+      if (body === 'too-large') {
+        // The message route's own answer: a page already says it in its language.
+        response.writeHead(413, { 'content-type': 'application/json; charset=utf-8' })
+        response.end(JSON.stringify(MESSAGE_TOO_LONG))
+        return
+      }
       const result = await handle({
         method: request.method ?? 'GET',
         path: url.pathname,
@@ -3106,7 +3234,7 @@ export function startMndtApi(options: MndtListenOptions): Server {
         headers: Object.fromEntries(
           Object.entries(request.headers).map(([name, value]) => [name, Array.isArray(value) ? value[0] : value]),
         ),
-        ...(body === undefined ? {} : { body }),
+        ...(body === undefined ? {} : { body: body.text }),
       })
       if (result.file !== undefined) {
         response.writeHead(result.status, {
