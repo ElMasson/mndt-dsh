@@ -885,6 +885,11 @@ export interface WorkbenchState {
    * secret, never served nor logged. Absent: drawn at first use.
    */
   readonly promptMeasureKey?: string
+  /**
+   * The generation of the registry of the members' PCs (pc/registry.ts), kept
+   * here too: a registry behind it was restored from an older copy. Absent: none linked yet.
+   */
+  readonly pcGeneration?: number
 }
 
 /** A state with nothing in it. */

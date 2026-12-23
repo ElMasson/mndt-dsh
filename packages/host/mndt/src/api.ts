@@ -24,6 +24,8 @@ import { isClock, nextRunAt, normalise, readAutomations, runAutomation, updateAu
 import type { Automation } from './automations.ts'
 import { isPlainAscii } from './core/address.ts'
 import { operatorLine } from './operator-log.ts'
+import { pcRefused, pcRoute } from './pc/routes.ts'
+import type { PcLink } from './pc/routes.ts'
 import { isRefusal, publicFailure } from './public-failure.ts'
 import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
 import { dropTraces, liveTrace, readTrace, servedTrace } from './traces.ts'
@@ -122,6 +124,8 @@ export interface MndtApiOptions {
   /** Where the team authority lives, for the member screen. */
   /** Where an unexpected error's detail is told to the operator (the web log); stderr by default. */
   readonly warn?: (message: string) => void
+  /** The members' own PCs (pc/); absent, they are off (the default). */
+  readonly pc?: PcLink
   /** The instance's IANA zone (DSH_MNDT_TIME_ZONE): a task's runs fall in it. The process's by default. */
   readonly timeZone?: string
   readonly authority?: {
@@ -863,6 +867,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     }
 
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'messages') {
+      // A message that asks for its writer's PC is refused whole while no turn may read one:
+      // never kept and answered as if the PC had been read.
+      if (input.pc !== undefined) return pcRefused(options.pc === undefined ? 'pc-disabled' : 'pc-files-disabled')
       // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
       const written = typeof input.text === 'string' ? input.text : ''
       // The masking reads a bounded text: a longer one is refused whole, never kept in part nor echoed.
@@ -2285,6 +2292,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const members = table.grants.map(grant => grant.subject)
         return respond(200, { connections: await teamConnections(options.connections.vault, members, warnInternal) })
       }
+
+      // « Mes PC »: the caller's own linked PCs (pc/routes.ts).
+      const pcs = await pcRoute(request, path, {
+        link: options.pc, identity, body: () => parseBody(request.body), administer: () => authorise(identity, 'rights.write'),
+      })
+      if (pcs !== undefined) return pcs
 
       // « Mon ordinateur », for the agents: one action on the computer of the person
       // the running turn acts for. The machine connector calls it as that person;

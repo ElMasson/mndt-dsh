@@ -1,0 +1,57 @@
+# The members' own PCs (contract « relier le PC d'un membre »): OFF by default.
+# No script reads this file: it is loaded only by a person who names it,
+#   docker compose -f docker-compose.yml -f docker-compose.pc-link.yml up -d
+# It opens one public path, /pc-link, to the relay alone, and tells the
+# workbench where the relay is. The rest of the space is untouched.
+#
+# Beforehand, outside the state's folder:
+#   __PC_DIR__            the registry and the journals (0700, the workbench's user)
+#   __CONF__/pc_relay_token   48 random characters (0400, owned by 1000:1000, the relay's user), shared by the relay and the workbench
+#   __CONF__/pc_signing_key   an Ed25519 key, PKCS 8 PEM (0400), for the workbench only
+services:
+  pc-relay:
+    image: __PC_RELAY_IMAGE__
+    environment:
+      RELAY_TOKEN_FILE: /run/secrets/mndt-pc-relay
+    volumes:
+      - __CONF__/pc_relay_token:/run/secrets/mndt-pc-relay:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    networks:
+      - edge
+      - pc-link
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "__TRAEFIK_NETWORK__"
+      # The exact path, before the sign-on's router of the same host: a PC has no
+      # sign-on cookie, it proves itself by its own key.
+      traefik.http.routers.mndt-__SLUG__-pc.rule: "Host(`__DOMAIN__`) && Path(`/pc-link`)"
+      traefik.http.routers.mndt-__SLUG__-pc.priority: "1000"
+      traefik.http.routers.mndt-__SLUG__-pc.entrypoints: "websecure"
+      traefik.http.routers.mndt-__SLUG__-pc.tls.certresolver: "letsencrypt"
+      traefik.http.routers.mndt-__SLUG__-pc.service: "mndt-__SLUG__-pc"
+      # 8080 is the PCs' door. 8081, the host's, is asked for a token and has no router.
+      traefik.http.services.mndt-__SLUG__-pc.loadbalancer.server.port: "8080"
+    restart: unless-stopped
+
+  workbench:
+    environment:
+      MNDT_PC_LINK: "1"
+      MNDT_PC_DIR: /pc-link
+      MNDT_PC_RELAY_URL: ws://pc-relay:8081/host
+      MNDT_PC_RELAY_TOKEN_FILE: /run/secrets/mndt-pc-relay
+      MNDT_PC_SIGNING_KEY_FILE: /run/secrets/mndt-pc-signing
+    volumes:
+      # Outside /state: a copy of the state never carries it, an old state never brings it back.
+      - __PC_DIR__:/pc-link
+      - __CONF__/pc_relay_token:/run/secrets/mndt-pc-relay:ro
+      - __CONF__/pc_signing_key:/run/secrets/mndt-pc-signing:ro
+    networks:
+      - pc-link
+
+networks:
+  pc-link:
+    internal: true

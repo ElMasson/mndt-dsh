@@ -1,0 +1,24 @@
+{
+  "name": "mndt-link",
+  "productName": "mndt",
+  "description": "Relie ce PC à ton espace mndt",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "author": "mndt",
+  "type": "module",
+  "main": "lib/main.mjs",
+  "scripts": {
+    "bundle": "tsdown --config-loader native",
+    "package:win:dir": "pnpm run bundle && electron-builder --config electron-builder.config.mjs --win dir --x64",
+    "package:win": "pnpm run bundle && electron-builder --config electron-builder.config.mjs --win nsis --x64"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-host-mndt": "workspace:*",
+    "@types/node": "^22.20.1",
+    "@types/ws": "^8.18.1",
+    "electron": "^44.7.0",
+    "electron-builder": "^26.17.0",
+    "ws": "^8.21.3"
+  }
+}

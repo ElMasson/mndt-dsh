@@ -831,6 +831,27 @@ importers:
         specifier: workspace:*
         version: link:../../packages/skill/skill
 
+  apps/mndt-link:
+    devDependencies:
+      '@deepseek-ai/dsh-host-mndt':
+        specifier: workspace:*
+        version: link:../../packages/host/mndt
+      '@types/node':
+        specifier: ^22.20.1
+        version: 22.20.1
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      electron:
+        specifier: ^44.7.0
+        version: 44.7.0(supports-color@9.4.0)
+      electron-builder:
+        specifier: ^26.17.0
+        version: 26.17.0(electron-builder-squirrel-windows@26.17.0)(supports-color@9.4.0)
+      ws:
+        specifier: ^8.21.3
+        version: 8.21.3
+
   apps/plugin-market-generator:
     dependencies:
       '@deepseek-ai/dsh-plugin-market-index':
@@ -10730,6 +10751,9 @@ importers:
       pg:
         specifier: 8.23.1
         version: 8.23.1
+      ws:
+        specifier: ^8.21.3
+        version: 8.21.3
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:~
@@ -10770,6 +10794,9 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
 
   packages/host/open-in-app:
     dependencies:

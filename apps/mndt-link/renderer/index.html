@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<title>mndt</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>mndt</h1>
+  <p id="notice" role="status" hidden></p>
+
+  <section id="unlinked" hidden>
+    <h2>Relier ce PC</h2>
+    <p>Écris l’adresse de ton espace mndt. Un code s’affichera ici, à saisir dans « Mes PC ».</p>
+    <form id="pair-form">
+      <label for="address">Adresse de l’espace</label>
+      <input id="address" autocomplete="off" spellcheck="false" maxlength="300" placeholder="equipe.exemple.fr" required>
+      <button type="submit">Obtenir un code</button>
+    </form>
+  </section>
+
+  <section id="waiting" hidden>
+    <h2>Connexion à l’espace…</h2>
+    <button type="button" data-cancel>Annuler</button>
+  </section>
+
+  <section id="code" hidden>
+    <h2>Ton code</h2>
+    <p class="big" id="code-text"></p>
+    <p>Dans ton espace, ouvre « Mes PC » et saisis ce code avant <span id="code-until"></span>.</p>
+    <p>Vérifie ensuite que ces six chiffres sont les mêmes des deux côtés :</p>
+    <p class="big" id="digits"></p>
+    <button type="button" data-cancel>Annuler</button>
+  </section>
+
+  <section id="ask" hidden>
+    <h2>Ce PC sera relié à</h2>
+    <p class="person" id="ask-member"></p>
+    <p>sous le nom « <span id="ask-name"></span> », sur <span id="ask-origin"></span>.</p>
+    <p>Les mêmes chiffres doivent s’afficher dans « Mes PC » :</p>
+    <p class="big" id="ask-digits"></p>
+    <p>Si ce n’est pas ton compte, ou si les chiffres sont différents, refuse.</p>
+    <div class="row">
+      <button type="button" id="refuse" data-cancel class="main">Refuser</button>
+      <button type="button" id="accept">Relier ce PC</button>
+    </div>
+  </section>
+
+  <section id="linked" hidden>
+    <h2 id="state"></h2>
+    <dl>
+      <dt>Compte</dt><dd id="member"></dd>
+      <dt>Nom de ce PC</dt><dd id="name"></dd>
+      <dt>Espace</dt><dd id="origin"></dd>
+    </dl>
+    <p>mndt sait seulement si ce PC est connecté. Il ne lit aucun fichier.</p>
+    <div class="row">
+      <button type="button" id="pause"></button>
+      <button type="button" id="cut">Couper ce PC</button>
+    </div>
+    <div id="cut-sure" hidden>
+      <p>Ce PC ne sera plus relié. Pour le relier de nouveau, il faudra un nouveau code.</p>
+      <div class="row">
+        <button type="button" id="cut-no" class="main">Garder</button>
+        <button type="button" id="cut-yes">Couper</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <label class="check"><input type="checkbox" id="startup"> Démarrer avec Windows</label>
+  </section>
+
+  <details id="history">
+    <summary>Activité sur ce PC</summary>
+    <ul id="activity"></ul>
+    <button type="button" id="clear">Effacer</button>
+  </details>
+  <footer>Version <span id="version"></span></footer>
+</main>
+<script src="window.js"></script>
+</body>
+</html>
