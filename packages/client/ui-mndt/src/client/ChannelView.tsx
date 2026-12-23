@@ -538,6 +538,8 @@ export function ChannelThread(props: {
     return asked !== undefined && asked.channelId === channel.id && asked.messageId === messageId && card.channelId !== channel.id
       && (card.state === undefined || card.state === 'pending')
   })
+  // The older trace link, told whether the new trace is served: then it stays for older turns only.
+  const traceFace = props.trace === undefined ? undefined : { ...props.trace, served: chat.turnTrace !== undefined }
   const cardsOf = (messageId: string): ThreadCard[] =>
     props.cards.filter(card => card.channelId === channel.id && card.messageId === messageId)
   const drawnIds = new Set((thread ?? []).map(m => m.id))
@@ -652,7 +654,7 @@ export function ChannelThread(props: {
                   askedIds={asked}
                   canAnswer={props.canAnswer}
                   you={props.you}
-                  trace={props.trace}
+                  trace={traceFace}
                   answerTrace={(() => {
                     const of = answerTraces.get(m.id)
                     if (of === undefined) return undefined
@@ -663,7 +665,7 @@ export function ChannelThread(props: {
                         <WebTurn
                           turn={of.turn} agent={byAgent.get(of.turn.agentId)} agents={byAgent}
                           noticed={asker === undefined ? undefined : noticedBy(asker, thread, t)}
-                          trace={props.trace} withSteps={false} t={t}
+                          trace={traceFace} withSteps={false} t={t}
                         />
                         {traceOf(of.messageId, of.turn)}
                       </>

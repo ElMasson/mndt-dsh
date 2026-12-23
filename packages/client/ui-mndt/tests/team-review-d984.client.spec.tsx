@@ -63,6 +63,20 @@ describe('« Tu es seul dans cet espace »: only on a list read', () => {
     expect(screen.queryByTestId('direct-members-unread')).toBeNull()
   })
 
+  it('the members fail, then come back on « Réessayer »: the field, or « seul », as the list now says', async () => {
+    let calls = 0
+    await page(async () => {
+      calls += 1
+      if (calls === 1) throw new Error('down')
+      return [{ subject: you, role: 'owner' }, { subject: 'Sophie@Datanalysis.re', role: 'operator' }]
+    })
+    const unread = await screen.findByTestId('direct-members-unread')
+    fireEvent.click(within(unread.parentElement as HTMLElement).getByRole('button', { name: 'Réessayer' }))
+    expect(await screen.findByPlaceholderText('Nom ou adresse d\'un collègue')).toBeTruthy()
+    expect(screen.queryByTestId('direct-members-unread')).toBeNull()
+    expect(screen.queryByTestId('direct-space-alone')).toBeNull()
+  })
+
   it('the space itself cannot be read: never « seul »', async () => {
     await page(async () => [{ subject: you, role: 'owner' }], async () => { throw new Error('down') }).catch(() => undefined)
     expect(screen.queryByTestId('direct-space-alone')).toBeNull()
@@ -103,7 +117,7 @@ describe('Tâches planifiées: the zone the page says is the zone of every time'
 })
 
 describe('the advanced page: one way into a turn\'s trace', () => {
-  it('the new trace line under the answer, and no older « Trace » button beside it', async () => {
+  it('by turn: the new block for a turn with steps, the older link for one without; never both, never none', async () => {
     const asking: ChatMessage = {
       id: 'msg_1', channelId: 'lane_1', author: { kind: 'human', email: you }, text: '@assistant le point ?', mentions: ['agt_1'],
       turns: [{ id: 'trn_1', agentId: 'agt_1', status: 'done', sessionId: 'ses_1', startedAt: at, finishedAt: '2026-12-23T08:00:20.000Z', traceSteps: 2, traceReasoning: true }],
@@ -126,18 +140,82 @@ describe('the advanced page: one way into a turn\'s trace', () => {
         return async () => { throw new Error('non utilise') }
       },
     }) as MndtFace
-    const chat = createMockChat({ you, agents: [], channels: [lane], messages: [asking, answer], traces: { trn_1: trace } }, () => Date.parse('2026-12-23T08:01:00.000Z'))
-    render(<CollabPage api={api} chat={chat} tc={chatFrench} openTrace={vi.fn()} />)
+    // An older turn, kept before the steps were recorded: no traceSteps, its session only.
+    const older: ChatMessage = {
+      id: 'msg_0', channelId: 'lane_1', author: { kind: 'human', email: you }, text: '@assistant hier ?', mentions: ['agt_1'],
+      turns: [{ id: 'trn_0', agentId: 'agt_1', status: 'done', sessionId: 'ses_0', startedAt: '2026-12-22T08:00:00.000Z', finishedAt: '2026-12-22T08:00:10.000Z' }],
+      createdAt: '2026-12-22T08:00:00.000Z', updatedAt: '2026-12-22T08:00:00.000Z',
+    }
+    const olderAnswer: ChatMessage = {
+      id: 'msg_00', channelId: 'lane_1', author: { kind: 'agent', agentId: 'agt_1' }, replyTo: 'msg_0', text: 'Hier, rien.',
+      mentions: [], createdAt: '2026-12-22T08:00:10.000Z', updatedAt: '2026-12-22T08:00:10.000Z',
+    }
+    const chat = createMockChat(
+      { you, agents: [], channels: [lane], messages: [older, olderAnswer, asking, answer], traces: { trn_1: trace } },
+      () => Date.parse('2026-12-23T08:01:00.000Z'),
+    )
+    const openTrace = vi.fn()
+    render(<CollabPage api={api} chat={chat} tc={chatFrench} openTrace={openTrace} />)
     const thread = await screen.findByTestId('advanced-thread', {}, { timeout: 5000 })
     await within(thread).findByText('Voici le point.', {}, { timeout: 5000 })
+    // The new turn: the new block alone.
     expect(within(thread).getAllByRole('button', { name: /Réflexion/u })).toHaveLength(1)
-    expect(within(thread).queryByTestId('turn-trace')).toBeNull()
+    // The older turn: the older link alone, never nothing.
+    const links = within(thread).getAllByTestId('turn-trace')
+    expect(links).toHaveLength(1)
+    fireEvent.click(links[0] as HTMLElement)
+    expect(openTrace).toHaveBeenCalledWith('ses_0')
   })
 })
 
 describe('nested steps: their indent is capped', () => {
   it('16 px a level up to 4 levels, then no deeper (a phone never overflows)', () => {
     expect([0, 1, 2, 4, 5, 12].map(indentOf)).toEqual([0, 16, 32, 64, 64, 64])
+  })
+})
+
+describe('Tâches planifiées: no hour before the space\'s zone is known', () => {
+  it('the tasks not read yet: a wait in place of the hours, never the browser\'s; then the right hours', async () => {
+    const ran = '2026-12-23T05:00:00.000Z'
+    const api = { automations: async () => ({ items: [{ id: 'auto_r', name: 'Relance', at: '14:00', enabled: true, lastRunAt: ran }] }) }
+    let release: () => void = () => undefined
+    const face: ScheduleFace = {
+      schedules: () => new Promise((resolve) => {
+        release = () => {
+          resolve([{
+            id: 'sch_1', title: 'Point', agentId: 'agt_1', state: 'active', nextRuns: [], timeZone: 'Asia/Tokyo',
+            destination: { kind: 'lane', member: you }, can: { pause: false, resume: false, delete: false, run: false },
+          }])
+        }
+      }),
+    }
+    render(
+      <ScheduledScreen
+        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations
+        tasks={{ face, agents: [], where: () => 'ma lane' }}
+      />,
+    )
+    await screen.findByTestId('scheduled-row')
+    expect(screen.getByTestId('scheduled-zone-wait').textContent).toBe('Lecture des heures de l\'espace…')
+    expect(screen.queryByTestId('scheduled-last')).toBeNull()
+    expect(screen.queryByTestId('scheduled-zone')).toBeNull()
+    release()
+    await screen.findByTestId('schedule-row')
+    expect(screen.getByTestId('scheduled-last').textContent).toMatch(/14:00/u)
+    expect(screen.queryByTestId('scheduled-zone-wait')).toBeNull()
+  })
+
+  it('the tasks cannot be read: no endless wait, the page goes on', async () => {
+    const api = { automations: async () => ({ items: [{ id: 'auto_r', name: 'Relance', at: '14:00', enabled: true, lastRunAt: '2026-12-23T05:00:00.000Z' }] }) }
+    const face: ScheduleFace = { schedules: async () => { throw new Error('down') } }
+    render(
+      <ScheduledScreen
+        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations
+        tasks={{ face, agents: [], where: () => 'ma lane' }}
+      />,
+    )
+    await screen.findByTestId('scheduled-last')
+    expect(screen.queryByTestId('scheduled-zone-wait')).toBeNull()
   })
 })
 

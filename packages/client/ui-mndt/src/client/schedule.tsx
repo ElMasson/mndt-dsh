@@ -283,9 +283,11 @@ export function ScheduleList(props: {
    * of their own; and every time in the space's zone, the screen saying it once.
    */
   readonly inline?: { readonly zone: string | undefined } | undefined
+  /** Called once each read ends, read or not: a screen waiting on the tasks never waits forever. */
+  readonly onSettled?: (() => void) | undefined
   readonly t: ChatTranslate
 }): ReactNode {
-  const { face, t, onRows } = props
+  const { face, t, onRows, onSettled } = props
   const [started, setStarted] = useState<string | undefined>(undefined)
   // One gesture at a time: a run costs, a second click before the first answer starts nothing.
   const inFlight = useRef(false)
@@ -295,7 +297,10 @@ export function ScheduleList(props: {
   const [confirming, setConfirming] = useState<string | undefined>(undefined)
   const key = 'channelId' in props.query ? `c:${props.query.channelId}` : 'agentId' in props.query ? `a:${props.query.agentId}` : 'all'
   const load = useCallback(async (): Promise<void> => {
-    if (face.schedules === undefined) return
+    if (face.schedules === undefined) {
+      onSettled?.()
+      return
+    }
     try {
       const served = await face.schedules(props.query)
       const read = served.map(scheduleRowOf).filter((r): r is ScheduleRow => r !== undefined)
@@ -309,8 +314,10 @@ export function ScheduleList(props: {
         return
       }
       setError(scheduleRefusal(failure, t))
+    } finally {
+      onSettled?.()
     }
-  }, [face, key, t, onRows])
+  }, [face, key, t, onRows, onSettled])
   useEffect(() => { void load() }, [load])
   // « en cours » goes away by itself; nothing is read again while nothing runs.
   useEffect(() => {
