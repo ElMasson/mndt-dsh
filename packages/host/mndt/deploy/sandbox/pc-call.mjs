@@ -9,11 +9,20 @@ const kind = process.argv[2]
 const port = kind === 'browser' ? Number(process.env.AGENT_PORT ?? 9223) : kind === 'desktop' ? Number(process.env.DESKTOP_PORT ?? 9224) : 0
 const token = kind === 'browser' ? process.env.AGENT_TOKEN ?? '' : process.env.DESKTOP_TOKEN ?? ''
 
-/** @returns stdin, whole. */
+/** The largest operation read, in bytes: the agents' own bound (MAX_REQUEST_BYTES). */
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024
+
+/** @returns stdin, its bytes whole and passed on as they are; undefined when it is too large. */
 async function input() {
-  let raw = ''
-  for await (const chunk of process.stdin) raw += chunk
-  return raw === '' ? '{}' : raw
+  const chunks = []
+  let size = 0
+  for await (const chunk of process.stdin) {
+    size += chunk.length
+    // Read to its end all the same: the sidecar writes it whole before it reads the answer.
+    if (size <= MAX_REQUEST_BYTES) chunks.push(chunk)
+  }
+  if (size > MAX_REQUEST_BYTES) return undefined
+  return size === 0 ? '{}' : Buffer.concat(chunks)
 }
 
 /** @param body - what to print. @param code - the exit code. */
@@ -26,6 +35,12 @@ if (port === 0) {
   done({ ok: false, error: 'unknown kind' }, 2)
 } else {
   const body = await input()
+  if (body === undefined) done({ ok: false, error: 'the action is too large', status: 413 }, 1)
+  else await call(body)
+}
+
+/** Send the operation to its agent, and print what it answers. @param body - the operation, as read. */
+async function call(body) {
   // The agent may still be starting: a few tries, then the answer as it is.
   let last = { ok: false, error: 'the agent did not answer' }
   for (let attempt = 0; attempt < 20; attempt += 1) {
