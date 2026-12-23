@@ -697,10 +697,10 @@ describe('the count of a turn\'s steps, as a message serves it (C, 23/12)', () =
       id: 'msg_1', channelId: CHANNEL, author: { kind: 'person', email: actor }, text: 't', createdAt: at,
       turns: [{ id: 'trn_1', agentId: 'agt_a', status: 'done', traceSteps: 8, traceHidden: { help: 3, council: 0, both: 0 }, help: turnHelp }],
     }) as never
-    const hidden = servedMessage(message(help), member, undefined).turns?.[0] as Record<string, unknown>
+    const hidden = servedMessage(message(help), member, undefined).turns?.[0] as unknown as Record<string, unknown>
     expect(hidden.traceSteps).toBe(5)
     expect(hidden).not.toHaveProperty('traceHidden')
-    const shown = servedMessage(message({ ...help, reading: { at } }), member, undefined).turns?.[0] as Record<string, unknown>
+    const shown = servedMessage(message({ ...help, reading: { at } }), member, undefined).turns?.[0] as unknown as Record<string, unknown>
     expect(shown.traceSteps).toBe(8)
     expect(shown).not.toHaveProperty('traceHidden')
   })
