@@ -257,7 +257,9 @@ export function createMockChat(
       return settle(() => {
         channelOf(channelId)
         const page = inChannel(channelId)
-        return { messages: seed.firstPage === undefined ? page : page.slice(-seed.firstPage), cursor: now() }
+        return seed.firstPage === undefined
+          ? { messages: page, cursor: now() }
+          : { messages: page.slice(-seed.firstPage), cursor: now(), more: page.length > seed.firstPage }
       })
     },
     pauseChannel(channelId: string) {

@@ -830,6 +830,7 @@ export const chatEn = {
   traceUnchecked: 'Step hidden (could not be checked)',
   traceCut: 'Content cut, too long.',
   traceCaptureLost: 'Some of the steps could not be kept.',
+  traceGone: 'The steps are no longer kept.',
   traceArguments: 'What was asked',
   traceResult: 'What came back',
   traceToolError: 'The tool answered with an error.',
@@ -847,6 +848,8 @@ export const chatEn = {
   tracePart_revision: 'Correction',
   // Older messages, above the thread (history, 23/12).
   olderMessages: 'Older messages',
+  olderLoadedOne: '1 older message loaded.',
+  olderLoadedMany: '{n} older messages loaded.',
   olderUnreadable: 'Older messages cannot be read right now: try again in a moment.',
 } as const
 
@@ -1677,6 +1680,7 @@ export const chatFr: Record<ChatKey, string> = {
   traceUnchecked: 'Étape masquée (vérification impossible)',
   traceCut: 'Contenu coupé, trop long.',
   traceCaptureLost: 'Une partie des étapes n\'a pas pu être gardée.',
+  traceGone: 'Les étapes ne sont plus gardées.',
   traceArguments: 'Ce qui a été demandé',
   traceResult: 'Ce qui est revenu',
   traceToolError: 'L\'outil a répondu par une erreur.',
@@ -1693,6 +1697,8 @@ export const chatFr: Record<ChatKey, string> = {
   tracePart_verifier: 'Vérification',
   tracePart_revision: 'Correction',
   olderMessages: 'Messages plus anciens',
+  olderLoadedOne: '1 message plus ancien chargé.',
+  olderLoadedMany: '{n} messages plus anciens chargés.',
   olderUnreadable: 'Les messages plus anciens ne se lisent pas pour l\'instant : réessaie dans un moment.',
 }
 

@@ -206,12 +206,13 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
     expect(screen.getByText('Ce qui a été demandé')).toBeTruthy()
   })
 
-  it('kept:false (none, or expired) and a 404: the line goes, no error', async () => {
+  it('kept:false (none, or expired) and a 404: the line stays and says the steps are no longer kept, no error', async () => {
     const channel = channelOf('team')
     for (const traces of [{ trn_1: { turnId: 'trn_1', status: 'done', kept: false, code: 'trace-expired', steps: [] } }, {}]) {
       await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 4 }), answer(channel)], traces)
       fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion/u }))
-      await waitFor(() => { expect(screen.queryByTestId('turn-trace-line')).toBeNull() })
+      expect((await screen.findByTestId('trace-gone')).textContent).toBe('Les étapes ne sont plus gardées.')
+      expect(screen.getByTestId('turn-trace-line')).toBeTruthy()
       expect(screen.queryByRole('alert')).toBeNull()
       expect(screen.queryByRole('note')).toBeNull()
       cleanup()

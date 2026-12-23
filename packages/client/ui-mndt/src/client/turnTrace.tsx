@@ -8,7 +8,7 @@
  * a model or a tool: plain text, never HTML nor a live link. The screen puts the codes in words; a
  * label is only its fallback.
  */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChatRefusal } from './chat.ts'
 import type { ChatFace, ChatTurn } from './chat.ts'
@@ -281,6 +281,8 @@ function durations(steps: readonly TraceStep[]): ReadonlyMap<string, number> {
 /** A long text of a step: plain, folded in a box that scrolls on its own, reachable from the keyboard. */
 function StepText(props: {
   readonly label?: string | undefined
+  /** What the region is called when it has no label of its own: the step's name. */
+  readonly name: string
   readonly text: string
   readonly cut: boolean
   readonly t: ChatTranslate
@@ -291,7 +293,7 @@ function StepText(props: {
         <p className="mw-ctx-small mw-ctx-muted">{props.label}</p>
       )}
       {/* Plain text: React escapes it; never parsed as Markdown nor HTML, no link made live. */}
-      <pre className="mw-trace-text" tabIndex={0} aria-label={props.label}>
+      <pre className="mw-trace-text" tabIndex={0} role="region" aria-label={props.label ?? props.name}>
         {props.text}
       </pre>
       {props.cut ? (
@@ -346,7 +348,7 @@ function Step(props: {
           type="button"
           className="mw-trace-toggle"
           aria-expanded={open}
-          aria-controls={body}
+          aria-controls={open ? body : undefined}
           onClick={() => {
             setOpen(!open)
           }}
@@ -357,13 +359,14 @@ function Step(props: {
       {!hasBody || !open ? undefined : (
         <div id={body} className="mw-trace-body" data-testid="trace-step-body">
           {step.note === undefined ? undefined : (
-            <StepText text={step.note} cut={false} t={t} />
+            <StepText name={stepName(step, t)} text={step.note} cut={false} t={t} />
           )}
           {step.text === undefined ? undefined : (
-            <StepText text={step.text} cut={step.textCut} t={t} />
+            <StepText name={stepName(step, t)} text={step.text} cut={step.textCut} t={t} />
           )}
           {step.arguments === undefined ? undefined : (
             <StepText
+              name={stepName(step, t)}
               label={t('traceArguments')}
               text={step.arguments}
               cut={step.argumentsCut}
@@ -372,6 +375,7 @@ function Step(props: {
           )}
           {step.result === undefined ? undefined : (
             <StepText
+              name={stepName(step, t)}
               label={t('traceResult')}
               text={step.result}
               cut={step.resultCut}
@@ -391,10 +395,9 @@ function Step(props: {
 
 /** Where the trace stands, read. */
 type Read =
-  | { readonly state: 'idle' | 'reading' }
-  | { readonly state: 'shown'; readonly trace: TraceView }
-  | { readonly state: 'gone' }
-  | { readonly state: 'unreadable' }
+  | { readonly state: 'idle' }
+  | { readonly state: 'reading' | 'gone' | 'unreadable'; readonly of: string }
+  | { readonly state: 'shown'; readonly of: string; readonly trace: TraceView }
 
 /**
  * A turn's trace, folded under its answer: « Réflexion · 12 s · 5 étapes ».
@@ -405,7 +408,9 @@ type Read =
  * @param props.turn - the turn.
  * @param props.t - the copy.
  * @param props.pollMs - for tests: how often an unfolded running turn is read again.
- * @returns the line, or nothing when there is no trace to show.
+ * @param props.open - unfolded or not, when the thread holds it (the line moves when the answer comes).
+ * @param props.onOpen - told when the reader unfolds or folds it.
+ * @returns the line, or nothing when the turn has no trace.
  */
 export function TurnTraceLine(props: {
   readonly chat: ChatFace
@@ -414,45 +419,51 @@ export function TurnTraceLine(props: {
   readonly turn: ChatTurn
   readonly t: ChatTranslate
   readonly pollMs?: number | undefined
+  readonly open?: boolean
+  readonly onOpen?: (open: boolean) => void
 }): ReactNode {
   const { chat, channelId, messageId, turn, t } = props
   const steps = traceStepsOf(turn)
-  const [open, setOpen] = useState(false)
-  const [read, setRead] = useState<Read>({ state: 'idle' })
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = props.open ?? ownOpen
+  const [held, setRead] = useState<Read>({ state: 'idle' })
   const panel = useId()
   const running = isOpen(turn)
-  const reading = useRef(false)
+  // What was read is this line's only while it reads the same turn of the same message, in the same channel.
+  const of = `${channelId}\u0000${messageId}\u0000${turn.id}`
+  const read: Read = held.state !== 'idle' && held.of !== of ? { state: 'idle' } : held
 
   useEffect(() => {
-    if (!open || chat.turnTrace === undefined) return undefined
+    // Folded: what was read goes, so the next unfolding never shows it again.
+    if (!open || chat.turnTrace === undefined) {
+      setRead({ state: 'idle' })
+      return undefined
+    }
     let live = true
+    // One read at a time, for this effect alone: a read left by an earlier one never holds this one up.
+    let busy = false
     const fetchTrace = async (): Promise<void> => {
-      // One read at a time: a slow answer is never overtaken by a second request.
-      if (reading.current || chat.turnTrace === undefined) return
-      reading.current = true
+      if (busy) return
+      busy = true
       try {
-        const trace = traceOf(
-          await chat.turnTrace(channelId, messageId, turn.id),
-        )
+        const reading = chat.turnTrace
+        if (reading === undefined) return
+        const trace = traceOf(await reading.call(chat, channelId, messageId, turn.id))
         if (!live) return
-        if (trace === undefined) setRead({ state: 'unreadable' })
-        else
-          setRead(trace.kept ? { state: 'shown', trace } : { state: 'gone' })
+        if (trace === undefined) setRead({ state: 'unreadable', of })
+        else setRead(trace.kept ? { state: 'shown', of, trace } : { state: 'gone', of })
       } catch (failure) {
         if (!live) return
-        // No trace for this turn (none kept, gone, or not the reader's to see): no line, no error.
-        setRead(
-          failure instanceof ChatRefusal && failure.status === 404
-            ? { state: 'gone' }
-            : { state: 'unreadable' },
-        )
+        // None kept, gone, or not the reader's to see: said as no longer kept, never as an error.
+        setRead(failure instanceof ChatRefusal && failure.status === 404 ? { state: 'gone', of } : { state: 'unreadable', of })
       } finally {
-        reading.current = false
+        busy = false
       }
     }
-    setRead(held => (held.state === 'shown' ? held : { state: 'reading' }))
+    // While it runs, what is shown stays shown between two reads; a new unfolding starts from loading.
+    setRead(now => (now.state === 'shown' && now.of === of ? now : { state: 'reading', of }))
     void fetchTrace()
-    // Read again while unfolded and the turn runs; folded, or the turn done, nothing more is asked.
+    // Read again while unfolded and the turn runs; its end is read once more by the effect it triggers.
     const timer = running
       ? setInterval(() => {
         void fetchTrace()
@@ -462,10 +473,13 @@ export function TurnTraceLine(props: {
       live = false
       if (timer !== undefined) clearInterval(timer)
     }
-  }, [open, chat, channelId, messageId, turn.id, running, steps, props.pollMs])
+  }, [open, chat, channelId, messageId, turn.id, of, running, steps, props.pollMs])
 
-  if (chat.turnTrace === undefined || steps === 0 || read.state === 'gone')
-    return undefined
+  if (chat.turnTrace === undefined || steps === 0) return undefined
+  const toggle = (): void => {
+    if (props.onOpen === undefined) setOwnOpen(!open)
+    else props.onOpen(!open)
+  }
   // Once read, the steps received: a peer's or the council's come only when their view is revealed.
   const shownSteps = read.state === 'shown' ? read.trace.steps.length : steps
   const stepsWords =
@@ -484,21 +498,16 @@ export function TurnTraceLine(props: {
         steps: stepsWords,
       })
   const trace = read.state === 'shown' ? read.trace : undefined
-  const times =
-    trace === undefined
-      ? new Map<string, number>()
-      : durations(trace.steps)
+  const times = trace === undefined ? new Map<string, number>() : durations(trace.steps)
   return (
     <div className="mw-trace" data-testid="turn-trace-line">
       <button
         type="button"
         className="mw-trace-toggle mw-trace-head"
         aria-expanded={open}
-        aria-controls={panel}
+        aria-controls={open ? panel : undefined}
         title={open ? t('traceHide') : t('traceShow')}
-        onClick={() => {
-          setOpen(!open)
-        }}
+        onClick={toggle}
       >
         <span aria-hidden="true">{open ? '▾' : '▸'}</span> {line}
       </button>
@@ -506,6 +515,9 @@ export function TurnTraceLine(props: {
         <div id={panel} className="mw-trace-panel" data-testid="turn-trace">
           {read.state === 'reading' || read.state === 'idle' ? (
             <p className="mw-ctx-small mw-ctx-muted">{t('loading')}</p>
+          ) : undefined}
+          {read.state === 'gone' ? (
+            <p className="mw-ctx-small mw-ctx-muted" data-testid="trace-gone">{t('traceGone')}</p>
           ) : undefined}
           {read.state === 'unreadable' ? (
             <p className="mw-ctx-small mw-turn-unchecked" role="note">
@@ -527,12 +539,9 @@ export function TurnTraceLine(props: {
               {t(trace.truncated === 'capture' ? 'traceCaptureLost' : 'traceCut')}
             </p>
           )}
+          {/* Not a live region: read every 2 s, it would be said every 2 s. */}
           {trace?.current === undefined || !running ? undefined : (
-            <p
-              className="mw-ctx-small mw-trace-now"
-              role="status"
-              data-testid="trace-current"
-            >
+            <p className="mw-ctx-small mw-trace-now" data-testid="trace-current">
               {trace.current.masked
                 ? stepName({ code: trace.current.code === 'step-unchecked' ? 'step-unchecked' : 'step-restricted' }, t)
                 : t('traceNow', {

@@ -230,6 +230,8 @@ export interface OlderMessages {
 export interface ChatChanges {
   readonly messages: readonly ChatMessage[]
   readonly cursor: string
+  /** On the first page only, when the core says it: whether older messages remain before it. */
+  readonly more?: boolean
 }
 
 /**
