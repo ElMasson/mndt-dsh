@@ -1751,9 +1751,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   focusCard={focusCard}
                   isOwner={state.role === 'owner'}
                   canAnswer={state.canWrite}
-                  // One way into a turn's trace: the new block when the core serves it; the older
-                  // workstation link only where it does not.
-                  trace={chat.turnTrace === undefined ? { open: openTrace } : undefined}
+                  // One way into each turn's trace, decided by turn (ChannelView): the new block for a turn
+                  // with recorded steps, this older link for one kept before them.
+                  trace={{ open: openTrace }}
                   t={tc}
                 />
               </div>
@@ -2409,6 +2409,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               // Alone only on a list read that holds the reader and nobody else; a failed read is said as such.
               alone={membersRead === 'read' && aloneIn(state.members, state.you)}
               membersUnread={membersRead === 'failed'}
+              onRetryMembers={() => { void load() }}
               names={team.names}
               max={directMax}
               preset={directDraft.preset}

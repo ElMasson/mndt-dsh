@@ -106,6 +106,8 @@ export function NewDirectScreen(props: {
   readonly alone?: boolean | undefined
   /** The space's members could not be read: said in place of the field, never « seul » nor « aucun ». */
   readonly membersUnread?: boolean | undefined
+  /** Read the members again, from the « pas lisible » sentence. */
+  readonly onRetryMembers?: (() => void) | undefined
   /** Open the direct; resolves to the refusal's sentence, or undefined once open. */
   readonly onOpen: (members: readonly string[]) => Promise<string | undefined>
   readonly t: ChatTranslate
@@ -158,6 +160,9 @@ export function NewDirectScreen(props: {
       {props.membersUnread === true && chosen.length === 0 ? (
         <div className="mw-card">
           <p className="mw-ctx-small" role="status" data-testid="direct-members-unread">{t('directMembersUnread')}</p>
+          {props.onRetryMembers === undefined ? undefined : (
+            <button type="button" className="mw-text-button" onClick={props.onRetryMembers}>{t('directMembersRetry')}</button>
+          )}
         </div>
       ) : props.alone === true && chosen.length === 0 ? (
         <div className="mw-card">

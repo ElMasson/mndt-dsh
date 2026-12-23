@@ -80,6 +80,9 @@ export function ScheduledScreen(props: {
   const { api, t } = props
   const owner = props.automations !== false
   const [tasks, setTasks] = useState<readonly ScheduleRow[]>([])
+  // Whether the tasks were read (or could not be): until then the space's zone may be theirs.
+  const [tasksSettled, setTasksSettled] = useState(props.tasks === undefined)
+  const settled = useCallback(() => { setTasksSettled(true) }, [])
   const [rows, setRows] = useState<readonly AutomationRow[] | undefined>(undefined)
   const [zone, setZone] = useState<string | undefined>(undefined)
   // How long the scheduler has been silent, on the server's clock alone; undefined when unknown.
@@ -169,15 +172,20 @@ export function ScheduledScreen(props: {
   // The space's zone, said once for the whole page (23/12): the registry's, else the tasks'.
   const space = zone ?? tasks.find(task => task.timeZone !== undefined)?.timeZone
   const known = zone !== undefined || space !== undefined || (shown?.length ?? 0) > 0
+  // No hour in the browser's zone while the space's is not known yet (23/12): a wait, then the right hours.
+  const zoneReady = zone !== undefined || tasksSettled
   return (
     <section className="mw-screen" data-testid="team-scheduled">
       <h1 className="mw-title">{props.title}</h1>
-      {!known || ((shown?.length ?? 0) === 0 && tasks.length === 0) ? undefined : (
+      {zoneReady || (shown?.length ?? 0) === 0 ? undefined : (
+        <p className="mw-intro" role="status" data-testid="scheduled-zone-wait">{t('scheduledZoneWait')}</p>
+      )}
+      {!zoneReady || !known || ((shown?.length ?? 0) === 0 && tasks.length === 0) ? undefined : (
         <p className="mw-intro" data-testid="scheduled-zone">{t('scheduledZoneOnce', { zone: zoneWords(space, t) })}</p>
       )}
       {failed ? <p className="mw-empty" role="alert">{t('scheduledUnreadable')}</p> : undefined}
       {/* A scheduler silent for over 2 minutes is said, with its last sign of life; no field, no alarm. */}
-      {schedulerAt === undefined || silentFor === undefined || silentFor <= 120_000 ? undefined : (
+      {!zoneReady || schedulerAt === undefined || silentFor === undefined || silentFor <= 120_000 ? undefined : (
         <p className="mw-decide-error" role="alert" data-testid="scheduler-stopped">
           {t('scheduledSchedulerStopped', { at: runTime(schedulerAt, space) })}
         </p>
@@ -218,10 +226,10 @@ export function ScheduledScreen(props: {
               )}
               <span className="mw-chip" data-testid="scheduled-state">{t(row.enabled ? 'scheduleActive' : 'schedulePaused')}</span>
             </p>
-            {!row.enabled || row.nextRunAt === undefined || Number.isNaN(Date.parse(row.nextRunAt)) ? undefined : (
+            {!zoneReady || !row.enabled || row.nextRunAt === undefined || Number.isNaN(Date.parse(row.nextRunAt)) ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-next">{t('scheduleNextOne', { at: runTime(row.nextRunAt, space) })}</p>
             )}
-            {lastRunOf(row, space) === undefined ? undefined : (
+            {!zoneReady || lastRunOf(row, space) === undefined ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-last">
                 {t('scheduledLastRun', { date: lastRunOf(row, space) ?? '' })}
                 {row.lastOutcome === undefined ? '' : ` · ${row.lastOutcome.startsWith('failed') ? t('scheduledLastFailed') : t('scheduledLastDone')}`}
@@ -248,12 +256,13 @@ export function ScheduledScreen(props: {
             where={props.tasks.where}
             agents={props.tasks.agents}
             onRows={setTasks}
+            onSettled={settled}
             inline={{ zone: space }}
             t={t}
           />
         )}
       </div>
-      {!owner || props.missions === undefined || props.missions.length === 0 ? undefined : (
+      {!zoneReady || !owner || props.missions === undefined || props.missions.length === 0 ? undefined : (
         <RecentRuns missions={props.missions} api={api} onChanged={props.onMissionsChanged} zone={space} t={t} />
       )}
     </section>

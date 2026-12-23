@@ -89,6 +89,17 @@ export function DaySeparator(props: { readonly at: string }): ReactNode {
  */
 export interface TurnTrace {
   readonly open?: ((sessionId: string) => void) | undefined
+  /**
+   * The core serves the new trace (`turnTrace`): a turn with recorded steps shows it alone, and the
+   * older link is kept for a turn kept before the steps were recorded. Never both, never none.
+   */
+  readonly served?: boolean | undefined
+}
+
+/** @param turn - a turn. @returns whether its trace steps were recorded (`traceSteps` > 0). */
+function stepsRecorded(turn: ChatTurn): boolean {
+  const n = turn.traceSteps
+  return typeof n === 'number' && Number.isFinite(n) && n > 0
 }
 
 /** A turn's trace, when the page follows its turns and the turn has a session. */
@@ -96,6 +107,8 @@ function TraceOf(props: { readonly turn: ChatTurn; readonly trace?: TurnTrace | 
   const { turn, trace, t } = props
   const id = typeof turn.sessionId === 'string' && turn.sessionId !== '' ? turn.sessionId : undefined
   if (trace === undefined || id === undefined) return undefined
+  // Its steps recorded and the new trace served: the new block is its one way in.
+  if (trace.served === true && stepsRecorded(turn)) return undefined
   return trace.open === undefined ? (
     <code className="mw-turn-trace" data-testid="turn-trace">{t('traceId', { id })}</code>
   ) : (
