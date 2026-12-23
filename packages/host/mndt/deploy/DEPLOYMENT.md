@@ -856,4 +856,4 @@ docker run --rm -u $U -v $L:/state --entrypoint node mndt-workbench:<14e> /app/p
 docker run --rm -u $U -v $L:/state --entrypoint node mndt-workbench:<14e> /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state --apply
 ```
 
-La première ligne compte seulement. La seconde sauvegarde `state.json` en `state.json.before-rollback-<date>` (même mode), puis retire ces deux champs et rien d'autre. Ensuite seulement : `create-tenant.sh` de la 13e et `up -d` sur son image. La répétition de mise à jour le vérifie (`update-rollback-fourteenth-fields`).
+La première ligne compte seulement. La seconde sauvegarde `state.json` en `state.json.before-rollback-<date>` (même mode), puis retire ces deux champs et rien d'autre. Ensuite seulement, dans cet ordre : `create-tenant.sh` de la 13e avec les mêmes arguments, `docker compose up -d` sur son image, puis le `seed-team.sh` de la 13e. La répétition de mise à jour joue ces commandes dans cet ordre et vérifie que la 13e sert à nouveau les canaux, les messages, les notes et les cartes d'avant, et accepte un nouveau message (`update-rollback-fourteenth-fields`).
