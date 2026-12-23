@@ -395,6 +395,23 @@ function memoryScopeLine(channel: Channel): string {
 }
 
 /**
+ * @param channel - the turn's channel. @param history - its messages. @param asked - the message.
+ * @returns the messages of the history a turn's prompt carries, in order: the trace
+ * labels its steps with them (traces.ts), so one selection serves both.
+ */
+export function promptHistory(channel: Channel, history: readonly Message[], asked: Message): Message[] {
+  return history
+    .filter(
+      m =>
+        m.channelId === channel.id &&
+        m.id !== asked.id &&
+        m.deletedAt === undefined &&
+        m.createdAt <= asked.createdAt,
+    )
+    .slice(-HISTORY)
+}
+
+/**
  * The prompt of one turn: the agent's framing, this channel's last messages,
  * and the message that mentions it. Nothing from any other channel.
  * @param agent - the agent.
@@ -415,15 +432,7 @@ export function turnPrompt(
   unreachable: readonly string[] = [],
   memory?: TurnMemory,
 ): string {
-  const earlier = history
-    .filter(
-      m =>
-        m.channelId === channel.id &&
-        m.id !== asked.id &&
-        m.deletedAt === undefined &&
-        m.createdAt <= asked.createdAt,
-    )
-    .slice(-HISTORY)
+  const earlier = promptHistory(channel, history, asked)
     // A question put to the team is the escalation's, not in the text: given
     // back here, the agents of the next turns still read it.
     .map(m => `[${speaker(m, agents)}] ${m.text}${escalationQuestion(m, history)}`)
@@ -933,7 +942,8 @@ export function servedMessage(
     ...(served.turns === undefined
       ? {}
       : {
-        turns: served.turns.map((turn) => {
+        turns: served.turns.map((given) => {
+          const turn = withVisibleSteps(given)
           const did = of(turn.id)
           return did === undefined ? turn : { ...turn, machineActivity: servedMachineEntries(message, turn.id, did, reader) }
         }),
@@ -942,6 +952,21 @@ export function servedMessage(
       ? {}
       : { mission: { ...mission, actor: ran.actor, machineActivity: servedMachineEntries(message, mission.id, ran, reader) } }),
   } as ServedMessage
+}
+
+/**
+ * @param turn - a turn as stored. @returns it with the count of its trace's steps a reader may
+ * learn: without those of a help or a council not revealed yet (the same rule as the trace's
+ * route), and without the breakdown itself.
+ */
+function withVisibleSteps(turn: Turn): Turn {
+  const { traceHidden, ...rest } = turn
+  if (traceHidden === undefined || rest.traceSteps === undefined) return rest
+  const helpShown = rest.help !== undefined && helpRevealed(rest.help)
+  const councilShown = rest.council !== undefined && councilRevealed(rest.council)
+  const hidden = (helpShown ? 0 : traceHidden.help) + (councilShown ? 0 : traceHidden.council)
+    + (helpShown && councilShown ? 0 : traceHidden.both)
+  return { ...rest, traceSteps: Math.max(0, rest.traceSteps - hidden) }
 }
 
 /** @param message - a stored message. @returns it without the peers and members not revealed yet. */

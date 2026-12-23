@@ -559,8 +559,20 @@ export class DshTurnRunner implements TurnEngine {
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS
+    // Set once the trace's capture threw: the rest of the turn runs without it.
+    let traceFailed = false
     const stopEvents = this.#ctx.on('session/event', (session, event) => {
       if (session.header.id !== sessionId && session.header.parentSession !== sessionId) return
+      // The turn's trace (traces.ts): a capture that fails never fails the turn, and is said without content.
+      if (input.trace !== undefined && !traceFailed) {
+        try {
+          const data = (event as unknown as { data?: unknown }).data
+          input.trace({ type: event.type, data }, { id: session.header.id, child: session.header.id !== sessionId })
+        } catch (error) {
+          traceFailed = true
+          warnOperator(this.#ctx, `mndt: trace of turn ${input.turnId} not kept past this point (${error instanceof Error ? error.name : 'unknown'})`)
+        }
+      }
       if (event.type === 'assistant/message') {
         type StepUsage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
         type StepData = { usage?: StepUsage; message?: { content?: readonly { type?: string }[] } }
