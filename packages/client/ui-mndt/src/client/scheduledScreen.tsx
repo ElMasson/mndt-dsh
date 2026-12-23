@@ -179,7 +179,7 @@ export function ScheduledScreen(props: {
       {/* A scheduler silent for over 2 minutes is said, with its last sign of life; no field, no alarm. */}
       {schedulerAt === undefined || silentFor === undefined || silentFor <= 120_000 ? undefined : (
         <p className="mw-decide-error" role="alert" data-testid="scheduler-stopped">
-          {t('scheduledSchedulerStopped', { at: runTime(schedulerAt, zone) })}
+          {t('scheduledSchedulerStopped', { at: runTime(schedulerAt, space) })}
         </p>
       )}
       {owner && rows === undefined && !failed ? <p className="mw-empty">{t('scheduledLoading')}</p> : undefined}
@@ -219,11 +219,11 @@ export function ScheduledScreen(props: {
               <span className="mw-chip" data-testid="scheduled-state">{t(row.enabled ? 'scheduleActive' : 'schedulePaused')}</span>
             </p>
             {!row.enabled || row.nextRunAt === undefined || Number.isNaN(Date.parse(row.nextRunAt)) ? undefined : (
-              <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-next">{t('scheduleNextOne', { at: runTime(row.nextRunAt, zone) })}</p>
+              <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-next">{t('scheduleNextOne', { at: runTime(row.nextRunAt, space) })}</p>
             )}
-            {lastRunOf(row, zone) === undefined ? undefined : (
+            {lastRunOf(row, space) === undefined ? undefined : (
               <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-last">
-                {t('scheduledLastRun', { date: lastRunOf(row, zone) ?? '' })}
+                {t('scheduledLastRun', { date: lastRunOf(row, space) ?? '' })}
                 {row.lastOutcome === undefined ? '' : ` · ${row.lastOutcome.startsWith('failed') ? t('scheduledLastFailed') : t('scheduledLastDone')}`}
               </p>
             )}

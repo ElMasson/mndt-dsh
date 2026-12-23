@@ -62,6 +62,18 @@ function pageRefusal(failure: unknown, t: MndtTranslate): string {
 /** How often the cards are read again while a channel is open, in milliseconds. */
 export const CARDS_MS = 10000
 
+/**
+ * @param members - the space's members as read. @param you - the reader.
+ * @returns true when the list holds the reader and nobody else (an empty list, or one without the
+ * reader, is never « alone »: `every` on nothing is true).
+ */
+export function aloneIn(members: readonly MemberRow[] | undefined, you: string): boolean {
+  const me = you.trim().toLowerCase()
+  if (members === undefined || members.length === 0 || me === '') return false
+  const subjects = members.map(m => m.subject.trim().toLowerCase())
+  return subjects.includes(me) && subjects.every(s => s === me)
+}
+
 /** What the page shows while the workspace could not be read: nothing, and no right to act. */
 const UNREAD_STATE: CollabState = {
   you: '', canWrite: false, canAdmin: false, missions: [], briefs: [], approvals: [], memories: [], mandates: [], events: [], members: [],
@@ -212,6 +224,8 @@ export { awaitsReader } from './TeamFeed.tsx'
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
+  // Whether the space's members were read: « seul » is said on a list read, never on one that failed.
+  const [membersRead, setMembersRead] = useState<'read' | 'failed' | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   // Why the page could not be read, apart from a refused gesture: the activity says it too (R-17),
   // a refusal stays in the one banner where the gesture was made.
@@ -308,8 +322,13 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   const load = useCallback(async () => {
     try {
-      const [next, members] = await Promise.all([api.state(), api.members().catch(() => [] as readonly MemberRow[])])
+      let membersFailed = false
+      const [next, members] = await Promise.all([
+        api.state(),
+        api.members().catch(() => { membersFailed = true; return [] as readonly MemberRow[] }),
+      ])
       setState({ ...next, members })
+      setMembersRead(membersFailed ? 'failed' : 'read')
       setError(undefined)
       setUnread(undefined)
     } catch (failure) {
@@ -318,6 +337,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       // The page stays usable (rail, lane, activity): it opens on a state that holds nothing read,
       // and the banner says why. A later read replaces it.
       setState(held => held ?? UNREAD_STATE)
+      setMembersRead(held => held ?? 'failed')
     }
   }, [api, t])
 
@@ -1731,7 +1751,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   focusCard={focusCard}
                   isOwner={state.role === 'owner'}
                   canAnswer={state.canWrite}
-                  trace={{ open: openTrace }}
+                  // One way into a turn's trace: the new block when the core serves it; the older
+                  // workstation link only where it does not.
+                  trace={chat.turnTrace === undefined ? { open: openTrace } : undefined}
                   t={tc}
                 />
               </div>
@@ -2384,8 +2406,9 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               // A fresh sheet for each opening: « Ajouter » on another direct starts from its own people.
               key={directDraft.preset.join(',')}
               members={(state.members ?? []).map(m => m.subject).filter(m => m.toLowerCase() !== state.you.toLowerCase())}
-              // Read and holding the reader alone: said as such, never while the list is not served.
-              alone={state.members !== undefined && state.members.every(m => m.subject.toLowerCase() === state.you.toLowerCase())}
+              // Alone only on a list read that holds the reader and nobody else; a failed read is said as such.
+              alone={membersRead === 'read' && aloneIn(state.members, state.you)}
+              membersUnread={membersRead === 'failed'}
               names={team.names}
               max={directMax}
               preset={directDraft.preset}

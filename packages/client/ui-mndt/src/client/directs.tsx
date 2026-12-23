@@ -104,6 +104,8 @@ export function NewDirectScreen(props: {
    * the field, with nothing to open; never assumed while the list is not read.
    */
   readonly alone?: boolean | undefined
+  /** The space's members could not be read: said in place of the field, never « seul » nor « aucun ». */
+  readonly membersUnread?: boolean | undefined
   /** Open the direct; resolves to the refusal's sentence, or undefined once open. */
   readonly onOpen: (members: readonly string[]) => Promise<string | undefined>
   readonly t: ChatTranslate
@@ -153,7 +155,11 @@ export function NewDirectScreen(props: {
           {t('directAddHint')}
         </p>
       ) : undefined}
-      {props.alone === true && chosen.length === 0 ? (
+      {props.membersUnread === true && chosen.length === 0 ? (
+        <div className="mw-card">
+          <p className="mw-ctx-small" role="status" data-testid="direct-members-unread">{t('directMembersUnread')}</p>
+        </div>
+      ) : props.alone === true && chosen.length === 0 ? (
         <div className="mw-card">
           <p className="mw-ctx-small" data-testid="direct-space-alone">{t('directSpaceAlone')}</p>
         </div>
