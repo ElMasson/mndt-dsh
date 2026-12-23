@@ -114,6 +114,20 @@ describe('Nouveau message: what goes in « À »', () => {
     expect(field.getAttribute('aria-describedby')).toBe('direct-later')
   })
 
+  it('alone in the space: said in place of the field, nothing to open', () => {
+    render(<NewDirectScreen members={[]} alone names={{}} onOpen={vi.fn()} t={chatFrench} />)
+    expect(screen.getByTestId('direct-space-alone').textContent).toBe('Tu es seul dans cet espace pour l\'instant.')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Ouvrir' })).toBeNull()
+    expect(screen.queryByText(/Aucun membre ne correspond/u)).toBeNull()
+  })
+
+  it('a list not read yet is never taken for « alone »: the field stays', () => {
+    render(<NewDirectScreen members={[]} names={{}} onOpen={vi.fn()} t={chatFrench} />)
+    expect(screen.queryByTestId('direct-space-alone')).toBeNull()
+    expect(screen.getByPlaceholderText('Nom ou adresse d\'un collègue')).toBeTruthy()
+  })
+
   it('a message pasted in « À »: no member, and what to type instead', async () => {
     render(<NewDirectScreen members={[sophie]} names={{ [sophie]: 'Sophie' }} onOpen={vi.fn()} t={chatFrench} />)
     fireEvent.change(screen.getByPlaceholderText('Nom ou adresse d\'un collègue'), { target: { value: 'Bonjour, peux-tu relire le devis ?' } })

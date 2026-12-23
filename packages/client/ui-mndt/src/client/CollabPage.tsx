@@ -2372,6 +2372,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               // A fresh sheet for each opening: « Ajouter » on another direct starts from its own people.
               key={directDraft.preset.join(',')}
               members={(state.members ?? []).map(m => m.subject).filter(m => m.toLowerCase() !== state.you.toLowerCase())}
+              // Read and holding the reader alone: said as such, never while the list is not served.
+              alone={state.members !== undefined && state.members.every(m => m.subject.toLowerCase() === state.you.toLowerCase())}
               names={team.names}
               max={directMax}
               preset={directDraft.preset}
