@@ -125,10 +125,12 @@ describe('the space\'s words, their two exceptions (14th D, asked by the coordin
 
 describe('the computer, when it is not opened to the turn (14th C)', () => {
   it('every turn is told where it is opened, as information the model judges, the same line for all (cached prefix)', () => {
-    const line = 'tu dis où l’ouvrir : un owner ou un admin ajoute son connecteur (« machine » dans la liste des connecteurs) à l’agent (sa fiche, « Modifier ») et à ce canal (panneau du canal, section « Connecteurs »)'
+    const line = 'tu dis où l’ouvrir : un owner ou un admin ajoute le connecteur « Ordinateur des agents » à l’agent (sa fiche, « Modifier ») et à ce canal (panneau du canal, section « Connecteurs »)'
     expect(prompt(team)).toContain(line)
     expect(prompt(lane, { notes: [] })).toContain(line)
     expect(prompt(team)).toContain('l’Ordinateur des agents ne t’est pas ouvert ici')
+    // The name the person sees on every screen, never the server's id.
+    expect(prompt(team)).not.toContain('« machine »')
     expect(prompt(team)).toContain('sans accès au PC de la personne : tu y agis pour la personne qui te le demande, jamais pour un autre')
   })
 })

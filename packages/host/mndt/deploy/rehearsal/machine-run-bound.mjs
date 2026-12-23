@@ -108,11 +108,14 @@ await sleep(Math.max(0, 50_000 - (Date.now() - openedAt)))
 const ownerAfter = await machineOf(owner)
 const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
 const activity = messages.find(message => message.id === next?.id)?.turns?.[0]?.machineActivity ?? []
-const workbench = execFileSync('sh', ['-c', `docker logs --since 3m ${project}-workbench 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }) + operatorLog()
+const operatorRead = operatorLog()
+const workbench = execFileSync('sh', ['-c', `docker logs --since 3m ${project}-workbench 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }) + operatorRead
 const tokenSeen = /x-mndt-run-token|"token":"[0-9a-f]{48}"/.test(workbench + fakeLog())
 check('pc-run-bound', ownerAfter === 'stopped' && activity.length === 0,
   `after the wait: the owner's computer ${ownerAfter} (stopped expected: the stopped turn's capture was not taken on it), the owner's turn carries ${activity.length} computer action(s)`)
-check('pc-run-token-unseen', !tokenSeen, `the run's token in the workbench's or the fake model's logs: ${tokenSeen ? 'FOUND' : 'absent'}`)
+// An operator log that cannot be read, or is empty, proves nothing: a KO, never an « absent ».
+check('pc-run-token-unseen', operatorRead.trim() !== '' && !tokenSeen,
+  `the run's token in the workbench's or the fake model's logs: ${operatorRead.trim() === '' ? 'operator log empty or unreadable' : tokenSeen ? 'FOUND' : 'absent'}`)
 
 // After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
 const copies = (operatorLog()
