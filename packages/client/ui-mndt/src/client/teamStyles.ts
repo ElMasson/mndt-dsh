@@ -447,7 +447,7 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-trace-toggle:focus-visible { outline: 2px solid var(--mw-accent-text); outline-offset: 2px; border-radius: 4px; }
 :where(.mw-app) .mw-trace-panel { margin: 4px 0 0; padding: 8px 12px; border-left: 2px solid var(--mw-line); }
 :where(.mw-app) .mw-trace-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
-:where(.mw-app) .mw-trace-step[data-sub="true"] { margin-left: 16px; }
+/* A step's depth under its call and sub-agents: set on the step (16 px a level). */
 :where(.mw-app) .mw-trace-step[data-masked="true"] { color: var(--mw-slate); font-style: italic; }
 :where(.mw-app) .mw-trace-body { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
 /* A long text stays folded in its own box: it scrolls inside, the thread does not grow with it. */
