@@ -180,6 +180,8 @@ export interface ApprovalRequest {
   readonly contextProposal?: ContextProposal
   /** The agent whose turn asked it: set by the server from the running turn, never from a request. */
   readonly requestedByAgent?: { readonly id: string; readonly handle: string }
+  /** A personal card filed in a lane: the channel turn that asked it, from the running turn, never from a request. */
+  readonly askedFrom?: { readonly channelId: string; readonly messageId: string }
   /** A propose_schedule card's task, checked by checkedScheduleProposal (its agent and destination the host's). */
   readonly scheduleProposal?: ScheduleProposal
   /** A memory card's proposal (memory PR 3): checked by the API, which resolves its scope from the turn. */
@@ -1044,6 +1046,9 @@ export class WorkbenchService {
       ...(request.missionId === undefined ? {} : { missionId: request.missionId }),
       ...(request.channelId === undefined ? {} : { channelId: request.channelId }),
       ...(request.messageId === undefined ? {} : { messageId: request.messageId }),
+      ...(request.askedFrom === undefined
+        ? {}
+        : { askedFrom: { channelId: request.askedFrom.channelId, messageId: request.askedFrom.messageId } }),
       ...(request.proposal === undefined || request.kind !== 'propose_agent' ? {} : { proposal: proposalOf(request.proposal) }),
       ...(request.contextProposal === undefined || request.kind !== 'propose_context'
         ? {}

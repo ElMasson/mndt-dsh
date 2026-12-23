@@ -46,6 +46,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
   let channel: Channel
   let agentId: string
   let run: (messageId: string, channelId?: string) => void
+  let askedId: string
   beforeAll(async () => {
     db = await startMemoryBase()
     expect(db.migrate().status).toBe(0)
@@ -73,6 +74,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     channel = (await call('POST', '/channels', 'owner', { name: 'finances', members: [operator, viewer, admin] })).body.channel as Channel
     run = (messageId, channelId = channel.id) => { running = { turnId: 'run_1', channelId, messageId, agent: { id: agentId, handle: 'compta' } } }
     const asked = await service.postMessage(channel.id, operator, '@compta retiens ça')
+    askedId = asked.id
     run(asked.id)
   }, 120_000)
   afterAll(async () => {
@@ -100,6 +102,11 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     const card = (await propose({ kind: 'preference', text: 'Je préfère les relances le lundi.', scope: 'person' })).body.approval as Card & { channelId?: string; messageId?: string }
     const lane = await service.laneOf(operator)
     expect([card.channelId, card.messageId]).toEqual([lane.id, undefined])
+    // Where it was asked: from the running turn, to its person alone; never the kept field itself.
+    expect(card).not.toHaveProperty('askedFrom')
+    expect(card).not.toHaveProperty('askedIn')
+    expect(await cardOf('operator', card.id)).toMatchObject({ askedIn: { channelId: channel.id, messageId: askedId } })
+    expect(await cardOf('operator', card.id)).not.toHaveProperty('askedFrom')
     // The channel's other member and the owner do not read it: its text is personal.
     expect(await cardOf('viewer', card.id)).toBeUndefined()
     expect(await cardOf('owner', card.id)).toBeUndefined()

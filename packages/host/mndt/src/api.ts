@@ -43,7 +43,7 @@ import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, me
 import type { MemoryScopeKind } from './memory/base.ts'
 import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
-import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent } from './visibility.ts'
+import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent, withoutKept } from './visibility.ts'
 import type { Reader } from './visibility.ts'
 import type { GrantSource } from './policy.ts'
 import { mandateState, missionRefusal } from './mandates.ts'
@@ -1842,6 +1842,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         // A personal note's card: in its person's lane, never in a team channel where others would read its text.
         const personalLane = memoryProposal?.scope.kind === 'person' ? (await service.laneOf(memoryProposal.scope.id)).id : undefined
+        // Filed in a lane from a channel's turn: where it was asked, from the running turn, for its person alone.
+        const lane = connectionLane ?? personalLane
+        const askedFrom = thread !== undefined && lane !== undefined && thread.channelId !== lane
+          ? { channelId: thread.channelId, messageId: thread.messageId }
+          : undefined
         const asked = service.requestApproval({
           kind,
           title: typeof input.title === 'string' && input.title.trim() !== ''
@@ -1866,10 +1871,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           ...(memoryProposal === undefined ? {} : { memoryProposal }),
           ...(memoryScopeProposal === undefined ? {} : { memoryScopeProposal }),
           ...(connectionProposal === undefined ? {} : { connectionProposal }),
+          ...(askedFrom === undefined ? {} : { askedFrom }),
         })
         // A card refused as asked (an invalid proposal, no title) is the caller's mistake.
         try {
-          return respond(201, { approval: await asked })
+          return respond(201, { approval: withoutKept(await asked) })
         } catch (error) {
           return respond(400, { error: failure(error, 'the card could not be asked', 'a card failed'), ...(error instanceof ContextRefusal ? { code: error.code } : {}) })
         }
@@ -1898,7 +1904,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
           try {
             const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason : undefined
-            return respond(200, { approval: await service.decideApproval(id, identity, 'rejected', reason) })
+            return respond(200, { approval: withoutKept(await service.decideApproval(id, identity, 'rejected', reason)) })
           } catch (error) {
             const decided = isRefusal(error) && /already/.test(error.message)
             if (decided) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
@@ -1951,9 +1957,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             // A decider rejecting someone's abandoned note-moving card learns its outcome alone, never
             // who asked it nor which note (C on the integration).
             if (input.decision === 'rejected' && abandoned) return respond(200, { approval: { id: decided.id, kind: decided.kind, state: decided.state } })
-            if (input.decision === 'rejected') return respond(200, { approval: decided })
+            if (input.decision === 'rejected') return respond(200, { approval: withoutKept(decided) })
             const ended = await finishMemoryCard(decided)
-            return ended.refused ?? respond(200, { approval: ended.approval })
+            return ended.refused ?? respond(200, { approval: ended.approval === undefined ? undefined : withoutKept(ended.approval) })
           })()
           if (memoryAnswer.status === 403 || memoryAnswer.status === 409 || memoryAnswer.status === 503) {
             const code = (memoryAnswer.body as { code?: unknown } | undefined)?.code
@@ -2011,7 +2017,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           try {
             const created = await service.approveScheduleProposal(id, identity, readable)
             const served = servedSchedule(created.schedule, await readerOf(identity), await service.snapshot())
-            return respond(200, { approval: created.approval, schedule: served })
+            return respond(200, { approval: withoutKept(created.approval), schedule: served })
           } catch (error) {
             if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
             return respond(400, { error: failure(error, 'the task could not be created', 'a task proposal failed') })
@@ -2043,7 +2049,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const readable = (state: WorkbenchState, approval: Approval): boolean => canReadApproval(readerIn(state, table, identity), approval)
         try {
           const approval = await service.decideApproval(id, identity, decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
-          return respond(200, { approval })
+          return respond(200, { approval: withoutKept(approval) })
         } catch (error) {
           if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
           throw error
