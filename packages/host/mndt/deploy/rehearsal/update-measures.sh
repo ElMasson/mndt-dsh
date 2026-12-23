@@ -190,7 +190,11 @@ measure_after() {
 
 # B8: the way back to the eleventh's image, on the data the twelfth left (a direct among them).
 measure_rollback() {
-  local direct back listed posted restarts errors general
+  local direct back listed posted restarts errors general traced kept traceErrors
+  # The turns' traces the new version wrote (drive.mjs ran on it): the way back leaves
+  # the folder on the disk, untouched, and the old image, which knows nothing of it,
+  # starts and serves beside it.
+  traced=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
   direct=$(measure_api POST /directs "{\"members\":[\"$viewer\"]}" | cut -d' ' -f2- | jq -r '.channel.id // empty')
   general=$(measure_api GET /channels | cut -d' ' -f2- | jq -r '[.channels[]? | select(.kind == "team")][0].id // empty')
   compose_for "$old_image"
@@ -201,7 +205,15 @@ measure_rollback() {
   posted=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière"}' | cut -d' ' -f1)
   restarts=$(docker inspect -f '{{.RestartCount}}' $project-workbench 2>/dev/null)
   errors=$(docker logs --since 2m $project-workbench 2>&1 | grep -ciE 'internal error|unhandled|TypeError|cannot read' || true)
+  kept=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
+  traceErrors=$(docker logs --since 2m $project-workbench 2>&1 | grep -ci 'traces' || true)
   echo "    the way back: direct ${direct:-not created} on the twelfth; the eleventh's image $back, GET /channels $listed, a message $posted, restarts $restarts, $errors error line(s) in its log"
+  # A verdict: the traces' folder stays, and does not trouble the old image.
+  if [ "${traced:-0}" -ge 1 ] && [ "$kept" = "$traced" ] && [ "$back" = answers ] && [ "$listed" = 200 ] && [ "$traceErrors" = 0 ]; then
+    echo "OK  update-rollback-traces  $traced trace(s) written by the new version, $kept on the disk after the way back; the old image answers, GET /channels $listed, no log line names the traces"
+  else
+    echo "KO  update-rollback-traces  traces before the way back ${traced:-none}, after ${kept:-none}; the old image $back, GET /channels $listed, $traceErrors log line(s) naming the traces"
+  fi
   # A measure, not a verdict: the guide says which way back to take.
   if [ -n "$direct" ] && [ "$back" = answers ] && [ "$listed" = 200 ] && [ "$posted" = 201 ] && [ "$errors" = 0 ]; then
     echo "OK  update-rollback-measured  the way back works: the eleventh's image runs on the twelfth's data (a direct in it), starts, reads and writes"

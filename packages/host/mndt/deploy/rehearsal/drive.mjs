@@ -490,6 +490,16 @@ if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
     && typeof help.escalation?.messageId === 'string' && waiting?.kind === 'help'
     && !NAMING.test(`${waiting.question} ${waiting.summary}`) && same(helpBefore, helpWaiting, ['assistant', 'analyste', 'space']),
   `turn ${helped?.status}, help ${help?.state}, verdict ${help?.reading?.verdict}, ${help?.advices.length ?? 0} advice(s), peers served ${help?.peerIds.length ?? '-'}, named ${names(helped)}, listed ${waiting?.kind ?? 'no'} « ${waiting?.summary ?? ''} », peers' counters ${same(helpBefore, helpWaiting, ['assistant', 'analyste'])  ? 'unchanged' : 'MOVED'}, space ${helpBefore.space}→${helpWaiting.space}`)
+  // The trace of that turn (traces.ts), until the help is revealed: no step of the peers
+  // nor of the reading, none masked in their place, and a count served that counts none.
+  const helpMessage = ((await api('GET', `/channels/${helpRoom.id}/messages`)).body.messages ?? []).find(m => m.turns?.[0]?.id === helped?.id)
+  const helpTrace = async () => {
+    const read = await api('GET', `/channels/${helpRoom.id}/messages/${helpMessage?.id}/turns/${helped?.id}/trace`)
+    const count = ((await api('GET', `/channels/${helpRoom.id}/messages`)).body.messages ?? []).find(m => m.id === helpMessage?.id)?.turns?.[0]?.traceSteps
+    const steps = read.body.steps ?? []
+    return { status: read.status, steps, count, peers: steps.filter(step => step.part === 'peer' || step.part === 'reading').length }
+  }
+  const traceWaiting = await helpTrace()
   const answer = help?.escalation?.messageId === undefined ? undefined
     : (await api('POST', `/channels/${helpRoom.id}/messages`, { text: 'Oui, elle est HT.', replyTo: help.escalation.messageId })).body.message
   const relaunched = answer === undefined ? undefined
@@ -498,6 +508,15 @@ if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
   check('help-revealed', revealed?.escalation?.answeredAt !== undefined && revealed.advices.every(a => [assistant.id, analyste.id].includes(a.agentId))
     && relaunched?.agentId === qwen.id && !(await escalations()).some(e => e.turnId === helped?.id),
   `answered ${revealed?.escalation?.answeredAt !== undefined}, advices by ${revealed?.advices.map(a => agents.find(x => x.id === a.agentId)?.handle ?? '?').join(' ')}, @qwen relaunched ${relaunched?.status ?? 'no'}`)
+  // Once revealed, the peers' steps are served, and counted: the check above proved nothing
+  // if the peers had left no step at all.
+  const traceRevealed = await helpTrace()
+  check('trace-peers-hidden', traceWaiting.status === 200 && traceWaiting.peers === 0 && traceWaiting.steps.every(step => step.masked !== true)
+    && traceWaiting.count === traceWaiting.steps.length && traceRevealed.status === 200 && traceRevealed.peers >= 1
+    && traceRevealed.count === traceRevealed.steps.length && traceRevealed.steps.length > traceWaiting.steps.length,
+  `waiting: trace ${traceWaiting.status}, ${traceWaiting.steps.length} step(s) served, of the peers ${traceWaiting.peers}, `
+    + `masked ${traceWaiting.steps.filter(step => step.masked === true).length}, count served ${traceWaiting.count ?? '-'}; `
+    + `revealed: trace ${traceRevealed.status}, ${traceRevealed.steps.length} step(s), of the peers ${traceRevealed.peers}, count served ${traceRevealed.count ?? '-'}`)
 
   // « Conseil » (#119): a vote that decides, then a tie that escalates and a person who answers.
   const councilRoom = (await api('POST', '/channels', { name: 'conseil', agents: [qwen.id, assistant.id, analyste.id], members: [] })).body.channel
@@ -559,11 +578,12 @@ if (assistant !== undefined && analyste !== undefined && qwen !== undefined) {
 // keeps, and by the markers the fake model finds in each prompt.
 if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
   const room = (await api('POST', '/channels', { name: 'memoire', agents: [assistant.id], members: [OWNER] })).body.channel
-  const wrote = [
+  const notesWritten = [
     await api('POST', '/memory', { scope: 'user', kind: 'fact', text: 'MEMPROBE_PERSONAL le propriétaire facture à part' }),
     await api('POST', '/memory', { scope: 'group', channelId: room?.id, kind: 'fact', text: 'MEMPROBE_CHANNEL la facture du canal' }),
     await api('POST', '/memory', { scope: 'team', kind: 'fact', text: 'MEMPROBE_COMPANY la facture au mois' }),
-  ].map(answer => answer.status)
+  ]
+  const wrote = notesWritten.map(answer => answer.status)
   const inRoom = await turnIn(room?.id, '@assistant memprobe la facture')
   const lane = ((await api('GET', '/channels')).body.channels ?? []).find(candidate => candidate.kind === 'solo' && candidate.members?.includes(OWNER))
   // A lane is born without agents (laneOf): @assistant is added before it is mentioned, as
@@ -580,6 +600,30 @@ if ((await api('GET', '/memory')).status === 200 && assistant !== undefined) {
   `notes written ${wrote.join(' ')}; team channel #${room?.name}: turn ${inRoom?.status ?? 'none'} « ${inRoom?.reason ?? '-'} », read ${JSON.stringify(inRoom?.memoryRead)}, `
     + `prompt carries « ${roomSeen} »; the owner's lane #${lane?.name ?? 'none'} (@assistant added ${laneAdded ?? '-'}): turn ${inLane?.status ?? 'none'} `
     + `« ${inLane?.reason ?? '-'} », read ${JSON.stringify(inLane?.memoryRead)}, prompt carries « ${laneSeen} »`)
+
+  // A real turn's trace (traces.ts), read by a member of its channel: every step served
+  // whole, the notes it read among them. Once the channel's note is erased, each step that
+  // came of it (its memory step, and every step after, which saw it) is served masked:
+  // {id, masked, code} and nothing else, the same ids, as many steps, its text nowhere.
+  const roomMessage = ((await api('GET', `/channels/${room?.id}/messages`)).body.messages ?? []).find(m => m.turns?.[0]?.id === inRoom?.id)
+  const tracePath = `/channels/${room?.id}/messages/${roomMessage?.id}/turns/${inRoom?.id}/trace`
+  const traceBefore = await api('GET', tracePath)
+  const stepsBefore = traceBefore.body.steps ?? []
+  const channelNoteId = notesWritten[1]?.body?.note?.id
+  const erased = channelNoteId === undefined ? 0 : (await api('DELETE', `/memory/${channelNoteId}`)).status
+  const traceAfter = await api('GET', tracePath)
+  const stepsAfter = traceAfter.body.steps ?? []
+  const maskedAfter = stepsAfter.filter(step => step.masked === true)
+  const servedCount = ((await api('GET', `/channels/${room?.id}/messages`)).body.messages ?? []).find(m => m.id === roomMessage?.id)?.turns?.[0]?.traceSteps
+  check('trace-member-masked', traceBefore.status === 200 && stepsBefore.length > 0 && stepsBefore.every(step => step.masked !== true)
+    && stepsBefore.filter(step => step.type === 'memory').length >= 2 && [200, 204].includes(erased) && traceAfter.status === 200
+    && stepsAfter.length === stepsBefore.length && stepsAfter.every((step, index) => step.id === stepsBefore[index].id)
+    && maskedAfter.length >= 1 && maskedAfter.every(step => JSON.stringify(Object.keys(step).sort()) === '["code","id","masked"]')
+    && !JSON.stringify(traceAfter.body).includes('MEMPROBE_CHANNEL') && servedCount === stepsBefore.length,
+  `trace ${traceBefore.status}: ${stepsBefore.length} step(s) (${stepsBefore.map(step => step.masked === true ? 'masked' : step.type).join(' ')}), `
+    + `the channel's note named ${JSON.stringify(traceBefore.body).includes('MEMPROBE_CHANNEL')}; note erased ${erased}; then ${traceAfter.status}: `
+    + `${stepsAfter.map(step => step.masked === true ? `masked(${Object.keys(step).sort().join(',')})` : step.type).join(' ')}, `
+    + `its text served ${JSON.stringify(traceAfter.body).includes('MEMPROBE_CHANNEL')}, count served ${servedCount ?? '-'}`)
 
   // Asked to remember, the agent proposes the note by a memory card, never by
   // saying it did (recette 11/12: « carte soumise », no card). The fake model calls

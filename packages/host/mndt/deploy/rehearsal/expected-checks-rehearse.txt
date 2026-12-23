@@ -37,6 +37,7 @@ grants-typo
 guard-refusals
 help-escalated-anonymous
 help-revealed
+trace-peers-hidden
 image-clean
 landing-text
 lane-card-rises
@@ -70,6 +71,7 @@ route-fallback
 route-direct
 route-lifted
 memory-agent-rule
+trace-member-masked
 memory-card
 restart-closes
 restart-closes-council
