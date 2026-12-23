@@ -133,6 +133,24 @@ describe.skipIf(launcher === undefined)('a document’s text', { timeout: 60_000
     expect(result).toMatchObject({ kind: 'xlsx', notes: ['hidden-sheets'] })
   })
 
+  it('reads the words of a file with macros, and runs none: neither Word’s, Excel’s, nor a PDF’s script', async () => {
+    const witness = join(mkdtempSync(join(tmpdir(), 'mndt-macro-')), 'ran')
+    // The older container Office keeps its macros in, and one that starts by itself.
+    const macro = Buffer.concat([
+      Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504),
+      Buffer.from(`Attribute VB_Name = "ThisDocument"\r\nSub AutoOpen()\r\nShell "touch ${witness}"\r\nEnd Sub\r\nSub Workbook_Open()\r\nAutoOpen\r\nEnd Sub\r\n`),
+    ])
+    const docm = await read(word(paragraph('Mot'), [{ name: 'word/vbaProject.bin', data: macro }, { name: 'word/vbaData.xml', data: '<wne:vbaSuppData/>' }]))
+    expect(said(docm)).toBe('|Mot')
+    expect(docm).toMatchObject({ ok: true, kind: 'docx', notes: ['macros-ignored'] })
+    const xlsm = await read(excel('<row r="1"><c r="A1"><f>CALL("Shell32","ShellExecuteA")</f><v>7</v></c></row>', [{ name: 'xl/vbaProject.bin', data: macro }]))
+    expect(said(xlsm)).toBe('Feuille « Ventes »|1\t7')
+    expect(xlsm).toMatchObject({ ok: true, kind: 'xlsx', notes: ['hidden-sheets', 'macros-ignored'] })
+    const script = pdf(['Mot']).toString('latin1').replace('/Type/Catalog', `/Type/Catalog/OpenAction<</S/JavaScript/JS(app.launchURL\\("file://${witness}"\\))>>`)
+    expect(said(await read(Buffer.from(script, 'latin1')))).toBe('Page 1|Mot')
+    expect(existsSync(witness)).toBe(false)
+  })
+
   it.each([
     ['nothing', Buffer.alloc(0), 'unsupported'],
     ['another file', Buffer.from('bonjour'), 'unsupported'],
