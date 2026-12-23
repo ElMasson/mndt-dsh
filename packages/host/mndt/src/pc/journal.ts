@@ -17,7 +17,7 @@ export const JOURNAL_BYTES = 1024 * 1024
 const JOURNAL_CUT_BYTES = 768 * 1024
 
 /** What a line tells. */
-export type PcEvent = 'linked' | 'unlinked' | 'revoked' | 'connected' | 'disconnected' | 'paused' | 'resumed' | 'ping' | 'refused'
+export type PcEvent = 'linked' | 'unlinked' | 'revoked' | 'suspended' | 'restored' | 'connected' | 'disconnected' | 'paused' | 'resumed' | 'ping' | 'refused'
 
 /** One line, as the member reads it. */
 export interface PcJournalEntry {

@@ -8,7 +8,7 @@
  * message of the host can never be played back as one of a PC. The bytes are
  * verified before they are read as JSON: nothing has to be normalised.
  */
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
+import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 
 /** The WebSocket subprotocol of the public side. */
@@ -25,9 +25,41 @@ export const HANDSHAKE_MS = 10_000
 /** How long a pairing code lives. */
 export const PAIRING_MS = 5 * 60_000
 
+/** The longest wait between two tries to connect, whoever tries. */
+export const MAX_RETRY_MS = 5 * 60_000
+
+/**
+ * How long to wait before trying again: doubled each time up to five minutes,
+ * and drawn in its upper half, so that all the PCs of a relay that comes back
+ * do not come back at once.
+ * @param attempt - how many tries failed before. @param first - the first wait.
+ * @returns the wait, in milliseconds.
+ */
+export function retryDelay(attempt: number, first = 1000): number {
+  return Math.min(MAX_RETRY_MS, first * 2 ** Math.min(attempt, 20)) * (0.5 + Math.random() / 2)
+}
+
+/** The header a linked PC names itself with to the relay (deploy/pc-relay/server.mjs). */
+export const PC_PASS_HEADER = 'x-mndt-pass'
+
+/**
+ * What lets a linked PC past the relay's limits on strangers. It proves nothing
+ * to the host, and only the relay that knows the same token reads it.
+ * @param relayToken - the token the host and the relay share. @param deviceId - the PC.
+ * @returns the pass.
+ */
+export function relayPass(relayToken: string, deviceId: string): string {
+  return `${deviceId}.${createHmac('sha256', relayToken).update(`mndt-pc-pass/1\n${deviceId}`).digest('base64url')}`
+}
+
+/** @param value - a pass as received. @returns whether it has the form of one. */
+export function isRelayPass(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/.test(value)
+}
+
 /** Why a connection is closed (contract §10). */
 export const PC_CLOSE = {
-  PROTOCOL: 4400, UNKNOWN: 4404, REPLACED: 4409, REVOKED: 4410, VERSION: 4426, TOO_MANY: 4429, NO_HOST: 4503,
+  PROTOCOL: 4400, SUSPENDED: 4403, UNKNOWN: 4404, REPLACED: 4409, REVOKED: 4410, VERSION: 4426, TOO_MANY: 4429, NO_HOST: 4503,
 } as const
 
 /** Who signs: the space's host, or the PC. */

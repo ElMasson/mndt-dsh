@@ -13,11 +13,14 @@ import { PcRegistry } from './registry.ts'
 import type { GenerationWitness } from './registry.ts'
 import type { PcLink } from './routes.ts'
 
+/** A role missing this many days without a break cuts the member's PCs for good. */
+const DEFAULT_REVOKE_DAYS = 7
+
 /** What the space brings. */
 export interface PcSetup {
   readonly env: Readonly<Record<string, string | undefined>>
   readonly witness: GenerationWitness
-  readonly holdsRole: PcHubOptions['holdsRole']
+  readonly roleOf: PcHubOptions['roleOf']
   readonly warn: (line: string) => void
 }
 
@@ -44,6 +47,8 @@ export async function startPcLink(setup: PcSetup): Promise<{ readonly link: PcLi
   const pem = await secretOf(env.MNDT_PC_SIGNING_KEY_FILE)
   const keys = pem === undefined ? undefined : keyPairFromPem(pem)
   if (keys === undefined) return closed('MNDT_PC_SIGNING_KEY_FILE gives no Ed25519 key')
+  const days = env.MNDT_PC_REVOKE_AFTER_DAYS === undefined || env.MNDT_PC_REVOKE_AFTER_DAYS === '' ? DEFAULT_REVOKE_DAYS : Number(env.MNDT_PC_REVOKE_AFTER_DAYS)
+  if (!Number.isInteger(days) || days < 2 || days > 365) return closed('MNDT_PC_REVOKE_AFTER_DAYS is no number of days from 2 to 365')
   const registry = new PcRegistry(join(dir, 'pcs.json'), setup.witness)
   let reason: Awaited<ReturnType<PcRegistry['load']>>
   try {
@@ -53,11 +58,11 @@ export async function startPcLink(setup: PcSetup): Promise<{ readonly link: PcLi
   }
   if (reason !== undefined) warn(`mndt: pc: the PC registry is ${reason}: closed until an administrator resets it (POST /pcs/reset)`)
   const journal = new PcJournal(join(dir, 'journal'))
-  const hub = new PcHub({ relayUrl, relayToken, keys, registry, journal, holdsRole: setup.holdsRole, warn })
+  const hub = new PcHub({ relayUrl, relayToken, keys, registry, journal, roleOf: setup.roleOf, warn, revokeAfterMs: days * 86_400_000 })
   const sweep = (): void => { void journal.sweep().catch(() => undefined) }
   sweep()
   const daily = setInterval(sweep, 86_400_000)
   daily.unref()
   hub.start()
-  return { link: { hub }, stop: () => { clearInterval(daily); hub.stop() } }
+  return { link: { hub }, stop: () => { clearInterval(daily); hub.stop(); void registry.flush().catch(() => undefined) } }
 }

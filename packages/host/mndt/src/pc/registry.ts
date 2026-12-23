@@ -13,6 +13,10 @@ import { keyId, pcName, publicKeyFrom } from './protocol.ts'
 
 /** The most PCs one member links. */
 export const MAX_PCS = 5
+/** What decides nothing (when a PC was last there) is written this often at most. */
+const LAZY_WRITE_MS = 5 * 60_000
+/** Two readings of a missing role further apart than this are not one absence: it starts again. */
+const ABSENCE_GAP_MS = 24 * 3_600_000
 /** How many cut PCs are remembered, to tell each one that it was cut. */
 const MAX_REVOKED = 1000
 
@@ -36,11 +40,20 @@ export interface RevokedPc {
   readonly at: string
 }
 
+/** A member whose role is missing: their PCs are suspended. */
+export interface Absence {
+  readonly member: string
+  /** Since when it was read as missing without a break, and the last time it was. Undefined: only from doubtful tables. */
+  readonly since?: string
+  readonly last?: string
+}
+
 interface RegistryFile {
   readonly v: 1
   readonly generation: number
   readonly pcs: readonly LinkedPc[]
   readonly revoked: readonly RevokedPc[]
+  readonly absences?: readonly Absence[]
 }
 
 /** Where the registry's generation is also kept (state.json). */
@@ -87,7 +100,15 @@ function parsed(text: string): RegistryFile | undefined {
   if (typeof file !== 'object' || file === null || file.v !== 1 || !Number.isSafeInteger(file.generation) || (file.generation as number) < 0) return undefined
   if (!Array.isArray(file.pcs) || !file.pcs.every(isLinked) || new Set(file.pcs.map(pc => pc.id)).size !== file.pcs.length) return undefined
   if (!Array.isArray(file.revoked) || !file.revoked.every((row: unknown) => typeof (row as RevokedPc | null)?.id === 'string')) return undefined
+  if (file.absences !== undefined && !(Array.isArray(file.absences) && file.absences.every(isAbsence))) return undefined
   return file as RegistryFile
+}
+
+/** @param value - a row of the file. @returns whether it is an absence. */
+function isAbsence(value: unknown): value is Absence {
+  const row = value as Partial<Absence> | null
+  const isDate = (text: unknown): boolean => text === undefined || (typeof text === 'string' && !Number.isNaN(Date.parse(text)))
+  return typeof row === 'object' && row !== null && typeof row.member === 'string' && isDate(row.since) && isDate(row.last)
 }
 
 const EMPTY: RegistryFile = { v: 1, generation: 0, pcs: [], revoked: [] }
@@ -99,11 +120,19 @@ export class PcRegistry {
   #file: RegistryFile | undefined
   #closed: RegistryClosed | undefined
   #chain: Promise<unknown> = Promise.resolve()
+  readonly #lazyMs: number
+  /** Whether something kept in memory waits to be written, and what will write it. */
+  #waiting = false
+  #timer: ReturnType<typeof setTimeout> | undefined
 
-  /** @param path - its file. @param witness - the generation kept in the state. */
-  constructor(path: string, witness: GenerationWitness) {
+  /**
+   * @param path - its file. @param witness - the generation kept in the state.
+   * @param lazyMs - for the tests: how long what decides nothing waits.
+   */
+  constructor(path: string, witness: GenerationWitness, lazyMs = LAZY_WRITE_MS) {
     this.#path = path
     this.#witness = witness
+    this.#lazyMs = lazyMs
   }
 
   /** Read the file and hold it against the state. @returns why it stays closed, or undefined when it serves. */
@@ -177,6 +206,8 @@ export class PcRegistry {
           ...file,
           generation: file.generation + 1,
           pcs: file.pcs.filter(pc => !ids.includes(pc.id)),
+          // An absence is told of members who have a PC.
+          absences: (file.absences ?? []).filter(row => file.pcs.some(pc => pc.member === row.member && !ids.includes(pc.id))),
           revoked: [...file.revoked, ...cut.map(pc => ({ id: pc.id, at }))].slice(-MAX_REVOKED),
         },
         value: cut,
@@ -195,14 +226,58 @@ export class PcRegistry {
     })
   }
 
-  /** @param id - a PC. @param seen - when it was last there, and its program's version. */
+  /**
+   * Kept in memory at once, on disk later, with the next change or after a few
+   * minutes: a sudden stop may lose it.
+   * @param id - a PC. @param seen - when it was last there, and its program's version.
+   */
   seen(id: string, seen: { readonly at: string; readonly appVersion?: string }): Promise<void> {
     return this.#change((file) => {
       if (!file.pcs.some(pc => pc.id === id)) return { value: undefined }
       const pcs = file.pcs.map(pc => (pc.id !== id
         ? pc
         : { ...pc, lastSeenAt: seen.at, ...(seen.appVersion === undefined ? {} : { appVersion: seen.appVersion }) }))
-      return { file: { ...file, pcs }, value: undefined }
+      return { file: { ...file, pcs }, value: undefined, lazy: true }
+    })
+  }
+
+  /** @param member - a person. @returns whether their PCs are suspended. */
+  suspended(member: string): boolean {
+    return this.#open().absences?.some(row => row.member === memberOf(member)) === true
+  }
+
+  /**
+   * A member's role was read as missing.
+   * @param member - who. @param at - when.
+   * @param sure - whether the table read is whole: a doubtful one suspends, and counts for nothing more.
+   * @returns whether it is new, and since when it was read as missing without a break.
+   */
+  absent(member: string, at: string, sure: boolean): Promise<{ readonly added: boolean; readonly since?: string }> {
+    return this.#change<{ added: boolean; since?: string }>((file) => {
+      const known = file.absences?.find(row => row.member === memberOf(member))
+      const unbroken = known?.last !== undefined && Date.parse(at) - Date.parse(known.last) <= ABSENCE_GAP_MS
+      const since = unbroken ? known.since : sure ? at : undefined
+      const last = sure ? at : unbroken ? known.last : undefined
+      const row: Absence = { member: memberOf(member), ...(since === undefined ? {} : { since }), ...(last === undefined ? {} : { last }) }
+      return {
+        file: { ...file, absences: [...(file.absences ?? []).filter(other => other.member !== row.member), row] },
+        value: { added: known === undefined, ...(since === undefined ? {} : { since }) }, lazy: known !== undefined,
+      }
+    })
+  }
+
+  /** @param member - whose role is back. @returns whether their PCs were suspended. */
+  present(member: string): Promise<boolean> {
+    return this.#change((file) => {
+      const absences = (file.absences ?? []).filter(row => row.member !== memberOf(member))
+      return absences.length === (file.absences?.length ?? 0) ? { value: false } : { file: { ...file, absences }, value: true }
+    })
+  }
+
+  /** Write now what waits to be. */
+  async flush(): Promise<void> {
+    await this.#serial(async () => {
+      if (this.#waiting) await this.#save(this.#open())
     })
   }
 
@@ -234,11 +309,17 @@ export class PcRegistry {
   }
 
   /** One change at a time: the file first, then the state's witness, so that a stop between them never looks stale. */
-  #change<T>(work: (file: RegistryFile) => { readonly file?: RegistryFile; readonly value: T }): Promise<T> {
+  #change<T>(work: (file: RegistryFile) => { readonly file?: RegistryFile; readonly value: T; readonly lazy?: boolean }): Promise<T> {
     return this.#serial(async () => {
       const before = this.#open()
-      const { file, value } = work(before)
+      const { file, value, lazy } = work(before)
       if (file === undefined) return value
+      if (lazy === true) {
+        this.#file = file
+        this.#waiting = true
+        this.#timer ??= setTimeout(() => { this.#timer = undefined; void this.flush().catch(() => undefined) }, this.#lazyMs).unref()
+        return value
+      }
       await this.#save(file)
       this.#file = file
       if (file.generation !== before.generation) await this.#witness.write(file.generation)
@@ -259,6 +340,10 @@ export class PcRegistry {
       await handle.close()
     }
     await rename(temporary, this.#path)
+    // What waited in memory was written with the rest.
+    this.#waiting = false
+    clearTimeout(this.#timer)
+    this.#timer = undefined
   }
 }
 

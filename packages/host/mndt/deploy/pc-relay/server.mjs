@@ -14,9 +14,10 @@
  *
  *   RELAY_TOKEN_FILE=/run/secrets/token PUBLIC_PORT=8080 HOST_PORT=8081 node server.mjs
  */
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { isIPv6 } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
 
 const SUBPROTOCOL = 'mndt-pc.v1'
@@ -25,8 +26,13 @@ const MAX_FIRST_FRAME = 4 * 1024
 const MAX_FRAME = 256 * 1024
 /** The host's frame wraps a PC's, as a JSON string. */
 const MAX_HOST_FRAME = 2 * MAX_FRAME + 1024
-const MAX_PCS = 200
+/** PCs proven to the host, and connections that proved nothing yet: a stranger never takes a PC's place. */
+const MAX_PCS = Number(process.env.RELAY_MAX_PCS ?? 200)
+const MAX_UNPROVEN = Number(process.env.RELAY_MAX_UNPROVEN ?? 64)
+/** Openings a minute that ended without a proof, from one network or for one pass. */
 const MAX_OPENINGS_PER_MINUTE = 10
+/** How long a connection may stay without a word. */
+const HELLO_MS = Number(process.env.RELAY_HELLO_MS ?? 5000)
 const BEAT_MS = Number(process.env.RELAY_BEAT_MS ?? 25_000)
 /** What may wait to be written to one end before it is taken for stuck. */
 const MAX_BUFFERED = 4 * 1024 * 1024
@@ -47,15 +53,21 @@ function readToken() {
 }
 
 const digest = text => createHash('sha256').update(text).digest()
-const EXPECTED = digest(`Bearer ${readToken()}`)
+const TOKEN = readToken()
+const EXPECTED = digest(`Bearer ${TOKEN}`)
 const say = line => { process.stdout.write(`pc-relay: ${line}\n`) }
 
 /** The host's connection, one at a time. */
 let host
 let numbered = 0
-/** @type {Map<number, { socket: WebSocket, limit: number, alive: boolean }>} */
+/**
+ * A connection is « new » until the host says more: « pairing » (it asked for a
+ * code, the host counts those), then « proven ». `from` is what its openings are
+ * counted by, `pass` the PC it comes back as.
+ * @type {Map<number, { socket: WebSocket, stage: 'new' | 'pairing' | 'proven', from: string, pass: string | undefined, at: number, alive: boolean, silent: NodeJS.Timeout | undefined }>}
+ */
 const pcs = new Map()
-/** @type {Map<string, number[]>} openings of the last minute, by network address. */
+/** @type {Map<string, number[]>} openings of the last minute not proven, by network or pass. */
 const openings = new Map()
 
 /** Refuse an upgrade with a plain answer. */
@@ -70,16 +82,75 @@ function refuse(socket, status, reason) {
 function addressOf(request) {
   const forwarded = request.headers['x-forwarded-for']
   const last = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded ?? '').split(',').at(-1)?.trim()
-  return last || (request.socket.remoteAddress ?? '')
+  return networkOf(last || (request.socket.remoteAddress ?? ''))
 }
 
-/** @returns whether this address opened too many connections in the last minute. */
-function tooMany(address) {
-  const now = Date.now()
-  const recent = (openings.get(address) ?? []).filter(at => at > now - 60_000)
+/** @returns an address as one network: whole in IPv4, its /64 in IPv6, which one line holds entire. */
+function networkOf(address) {
+  const plain = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '').toLowerCase()
+  if (!isIPv6(plain)) return plain
+  // Written one way only: « :: » filled, an IPv4 end as two groups.
+  const written = new URL(`http://[${plain}]`).hostname.slice(1, -1)
+  const [head, tail] = written.split('::').map(side => (side === '' ? [] : side.split(':')))
+  const groups = tail === undefined ? head : [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail]
+  if (groups.slice(0, 5).every(group => group === '0') && groups[5] === 'ffff') {
+    return groups.slice(6).flatMap(group => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join('.')
+  }
+  return `${groups.slice(0, 4).join(':')}::/64`
+}
+
+/**
+ * A linked PC comes back with the pass the host gave it: strangers who fill the
+ * waiting places, or share its network, do not keep it out. It opens nothing
+ * else: the host still asks for the proof.
+ * @returns the PC named by a pass this relay's host made, or undefined.
+ */
+function passOf(request) {
+  const [id, proof] = String(request.headers['x-mndt-pass'] ?? '').split('.')
+  if (!/^[A-Za-z0-9_-]{22}$/.test(id) || proof === undefined) return undefined
+  const expected = createHmac('sha256', TOKEN).update(`mndt-pc-pass/1\n${id}`).digest('base64url')
+  return timingSafeEqual(digest(proof), digest(expected)) ? id : undefined
+}
+
+/** @returns whether too many connections were opened so in the last minute, without a proof. */
+function tooMany(from, at) {
+  const recent = (openings.get(from) ?? []).filter(when => when > at - 60_000)
   if (recent.length >= MAX_OPENINGS_PER_MINUTE) return true
-  openings.set(address, [...recent, now])
+  openings.set(from, [...recent, at])
   return false
+}
+
+/** An opening that led to a proof is not counted: a whole office comes back from one address. */
+function giveBack(entry) {
+  const kept = [...openings.get(entry.from) ?? []]
+  const index = kept.indexOf(entry.at)
+  if (index !== -1) kept.splice(index, 1)
+  if (kept.length === 0) openings.delete(entry.from)
+  else openings.set(entry.from, kept)
+}
+
+const proven = () => [...pcs.values()].filter(entry => entry.stage === 'proven').length
+
+/** End a connection from here, and tell the host. */
+function end(id, code) {
+  drop(id, code)
+  toHost({ k: 'close', c: id })
+}
+
+/** One more connection to wait for: the oldest of the network that holds the most places gives its own up. */
+function makeRoom(pass) {
+  const waiting = [...pcs].filter(([, entry]) => entry.stage === 'new')
+  if (pass !== undefined) {
+    // A PC waits once: its last connection is the good one.
+    for (const [id, entry] of waiting) if (entry.pass === pass) end(id, TOO_MANY)
+    return
+  }
+  const strangers = waiting.filter(([, entry]) => entry.pass === undefined)
+  if (strangers.length < MAX_UNPROVEN) return
+  const held = new Map()
+  for (const [, { from }] of strangers) held.set(from, (held.get(from) ?? 0) + 1)
+  const most = Math.max(...held.values())
+  end(strangers.find(([, { from }]) => held.get(from) === most)[0], TOO_MANY)
 }
 
 function toHost(frame) {
@@ -109,24 +180,31 @@ publicDoor.on('upgrade', (request, socket, head) => {
   if (request.headers.origin !== undefined) { refuse(socket, 403, 'Forbidden'); return }
   const asked = (request.headers['sec-websocket-protocol'] ?? '').split(',').map(name => name.trim())
   if (!asked.includes(SUBPROTOCOL)) { refuse(socket, 400, 'Bad Request'); return }
+  // Nothing is held open while there is no one to prove anything to.
+  if (host?.readyState !== WebSocket.OPEN) { refuse(socket, 503, 'Service Unavailable'); return }
   const address = addressOf(request)
-  if (tooMany(address) || pcs.size >= MAX_PCS) { refuse(socket, 429, 'Too Many Requests'); return }
+  const pass = passOf(request)
+  const from = pass ?? address
+  const at = performance.now()
+  if (tooMany(from, at) || (pass === undefined && proven() >= MAX_PCS)) { refuse(socket, 429, 'Too Many Requests'); return }
   publicSockets.handleUpgrade(request, socket, head, (pc) => {
     pc.on('error', () => { pc.terminate() })
     if (host?.readyState !== WebSocket.OPEN) { pc.close(NO_HOST); return }
+    makeRoom(pass)
     numbered += 1
     const id = numbered
-    const entry = { socket: pc, limit: MAX_FIRST_FRAME, alive: true }
+    const entry = { socket: pc, stage: 'new', from, pass, at, alive: true, silent: setTimeout(() => { end(id, PROTOCOL) }, HELLO_MS) }
     pcs.set(id, entry)
     toHost({ k: 'open', c: id, a: address })
     pc.on('pong', () => { entry.alive = true })
     pc.on('message', (data, binary) => {
       if (!pcs.has(id)) return
       entry.alive = true
-      if (binary || data.length > entry.limit) { drop(id, PROTOCOL); toHost({ k: 'close', c: id }); return }
+      clearTimeout(entry.silent)
+      if (binary || data.length > (entry.stage === 'proven' ? MAX_FRAME : MAX_FIRST_FRAME)) { end(id, PROTOCOL); return }
       toHost({ k: 'data', c: id, d: data.toString('utf8') })
     })
-    pc.on('close', () => { if (pcs.delete(id)) toHost({ k: 'close', c: id }) })
+    pc.on('close', () => { clearTimeout(entry.silent); if (pcs.delete(id)) toHost({ k: 'close', c: id }) })
   })
 })
 
@@ -135,6 +213,7 @@ function drop(id, code) {
   const entry = pcs.get(id)
   if (entry === undefined) return
   pcs.delete(id)
+  clearTimeout(entry.silent)
   entry.socket.close(code)
   setTimeout(() => { entry.socket.terminate() }, 5000).unref()
 }
@@ -168,10 +247,14 @@ hostDoor.on('upgrade', (request, socket, head) => {
       try { frame = JSON.parse(data.toString('utf8')) } catch { return }
       const entry = pcs.get(frame?.c)
       if (entry === undefined) return
-      if (frame.k === 'authed') entry.limit = MAX_FRAME
+      if (frame.k === 'authed') {
+        if (proven() >= MAX_PCS) { end(frame.c, TOO_MANY); return }
+        entry.stage = 'proven'
+        giveBack(entry)
+      } else if (frame.k === 'pairing') entry.stage = 'pairing'
       else if (frame.k === 'close') drop(frame.c, Number.isInteger(frame.code) && (frame.code === 1000 || (frame.code >= 4000 && frame.code <= 4999)) ? frame.code : PROTOCOL)
       else if (frame.k === 'data' && typeof frame.d === 'string') {
-        if (entry.socket.bufferedAmount > MAX_BUFFERED) { drop(frame.c, TOO_MANY); toHost({ k: 'close', c: frame.c }); return }
+        if (entry.socket.bufferedAmount > MAX_BUFFERED) { end(frame.c, TOO_MANY); return }
         entry.socket.send(frame.d)
       }
     })
@@ -191,7 +274,7 @@ setInterval(() => {
     entry.alive = false
     entry.socket.ping()
   }
-  const since = Date.now() - 60_000
+  const since = performance.now() - 60_000
   for (const [address, at] of openings) if (at.every(when => when <= since)) openings.delete(address)
 }, BEAT_MS).unref()
 

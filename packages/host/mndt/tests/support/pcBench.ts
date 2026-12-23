@@ -74,7 +74,8 @@ export interface Space {
   readonly journal: PcJournal
   readonly dir: string
   readonly keys: { readonly privateKey: KeyObject; readonly publicKey: KeyObject }
-  readonly roles: { members: Set<string>; readable: boolean }
+  /** Who holds a role, and whether the table reads, or may be whole. */
+  readonly roles: { members: Set<string>; readable: boolean; whole: boolean }
   readonly warnings: string[]
   readonly state: { generation: number }
   stop(): void
@@ -93,12 +94,13 @@ export async function startSpace(
   })
   await registry.load()
   const journal = new PcJournal(join(dir, 'journal'))
-  const roles = { members: new Set(members), readable: true }
+  const roles = { members: new Set(members), readable: true, whole: true }
   const warnings: string[] = []
   const keys = options.keys ?? newKeyPair()
   const hub = new PcHub({
     relayUrl: relay.hostUrl, relayToken: relay.token, keys, registry, journal,
-    holdsRole: member => Promise.resolve(roles.readable ? roles.members.has(member) : undefined),
+    roleOf: member => Promise.resolve(!roles.readable ? 'unreadable' : roles.members.has(member) ? 'held' : roles.whole ? 'absent' : 'doubtful'),
+    revokeAfterMs: 7 * 86_400_000,
     warn: (line) => { warnings.push(line) }, ...options,
   })
   hub.start()
@@ -204,9 +206,9 @@ export interface RawSession {
 
 /** @returns the hello of a PC, and what it proves itself with. */
 export async function greet(
-  relay: Relay, space: Space, identity: RawIdentity, generation = 0,
+  relay: Relay, space: Space, identity: RawIdentity, generation = 0, options: RawPcOptions = {},
 ): Promise<{ pc: RawPc; challenge: PcPayload; auth: string }> {
-  const pc = await new RawPc(relay.publicUrl).open()
+  const pc = await new RawPc(relay.publicUrl, options).open()
   const deviceNonce = nonce()
   pc.send(JSON.stringify({ v: 1, type: 'hello', deviceId: identity.deviceId, deviceNonce, appVersion: '0.1.0' }))
   const challenge = await pc.next(space.keys.publicKey)
@@ -218,8 +220,10 @@ export async function greet(
 }
 
 /** @returns a PC connected by hand. */
-export async function connectRaw(relay: Relay, space: Space, identity: RawIdentity, generation = 0): Promise<RawSession> {
-  const { pc, challenge, auth } = await greet(relay, space, identity, generation)
+export async function connectRaw(
+  relay: Relay, space: Space, identity: RawIdentity, generation = 0, options: RawPcOptions = {},
+): Promise<RawSession> {
+  const { pc, challenge, auth } = await greet(relay, space, identity, generation, options)
   pc.send(auth)
   const ready = await pc.next(space.keys.publicKey)
   return {

@@ -6,7 +6,8 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
-  PC_CLOSE, PC_PATH, PC_SUBPROTOCOL, keyId, newKeyPair, nonce, openEnvelope, privateKeyPem, publicKeyText, readEnvelope, sealPayload,
+  PC_CLOSE, PC_PATH, PC_SUBPROTOCOL, keyId, newKeyPair, nonce, openEnvelope, privateKeyPem, publicKeyText, readEnvelope,
+  relayPass, sealPayload,
 } from '@deepseek-ai/dsh-host-mndt/src/pc/protocol.ts'
 import type { PcPayload } from '@deepseek-ai/dsh-host-mndt/src/pc/protocol.ts'
 import { startRelay, startSpace, until } from '../../../packages/host/mndt/tests/support/pcBench.ts'
@@ -42,7 +43,7 @@ function program(url: string, options: { dir?: string; available?: boolean; mono
   const activity = new ActivityLog(join(dir, 'activite.jsonl'))
   const link = new PcLink({
     vault, activity, version: options.version ?? '0.1.0', onChange: () => undefined, retryMs: 20,
-    connect: () => new WebSocket(`${url}${PC_PATH}`, PC_SUBPROTOCOL), ...(options.monotonic === undefined ? {} : { monotonic: options.monotonic }),
+    connect: (_origin, headers) => new WebSocket(`${url}${PC_PATH}`, PC_SUBPROTOCOL, { headers }), ...(options.monotonic === undefined ? {} : { monotonic: options.monotonic }),
   })
   return { link, dir, vault, activity }
 }
@@ -186,6 +187,21 @@ describe('the program and its space', () => {
     await again.link.start()
     await until(() => again.link.view().notice === 'revoked')
     await until(() => !existsSync(join(other.dir, 'link.json')), 'the key gone')
+  })
+
+  it('its member’s role gone, the link is suspended and kept; the role back, it works again', async () => {
+    const made = run()
+    const id = await pair(made)
+    expect((await made.vault.read())?.pass).toBe(relayPass(relay.token, id))
+    space.roles.members.delete(lea)
+    await space.hub.sweepRoles()
+    await until(() => made.link.view().state === 'suspended', 'a suspended PC')
+    expect(made.link.view()).toMatchObject({ member: lea, name: 'Bureau' })
+    expect(existsSync(join(made.dir, 'link.json'))).toBe(true)
+    space.roles.members.add(lea)
+    made.link.reconnect()
+    await until(() => made.link.view().state === 'online', 'a PC back online')
+    await space.hub.ping(lea, id)
   })
 
   it('the relay gone and back, the PC comes back by itself', async () => {

@@ -17,6 +17,7 @@ import type { Relay, Space } from './support/pcBench.ts'
 const adm = 'adm@exemple.fr'
 const lea = 'lea@exemple.fr'
 const max = 'max@exemple.fr'
+const ops = 'ops@exemple.fr'
 
 type Call = (who: string, method: string, path: string, body?: unknown, query?: Record<string, string>) => Promise<MndtApiResponse>
 
@@ -25,9 +26,9 @@ function api(pc?: PcLink): { call: Call; service: WorkbenchService } {
   const handle = createMndtApi({
     service,
     runner: { cancel: () => false } as unknown as TurnScheduler,
-    identity: { tokens: { adm: { user: adm }, lea: { user: lea }, max: { user: max } } },
+    identity: { tokens: { adm: { user: adm }, lea: { user: lea }, max: { user: max }, ops: { user: ops } } },
     grants: { grants: () => Promise.resolve({ ok: true, grants: [
-      { subject: adm, role: 'owner' }, { subject: lea, role: 'editor' }, { subject: max, role: 'editor' },
+      { subject: adm, role: 'owner' }, { subject: lea, role: 'admin' }, { subject: max, role: 'viewer' }, { subject: ops, role: 'operator' },
     ] }) } as never,
     ...(pc === undefined ? {} : { pc }),
   } as never)
@@ -107,11 +108,12 @@ describe('« Mes PC »', () => {
     expect(await call(lea, 'POST', '/channels/x/messages', { text: 'x', pc: {} })).not.toMatchObject({ status: 200 })
   })
 
-  it('an administrator counts and cuts, a member does not', async () => {
+  it('the right to manage roles counts and cuts; an operator and a viewer do not', async () => {
     await linkRaw(relay, space, lea)
     for (const [method, path, body] of [['GET', '/pcs/summary'], ['POST', '/pcs/revoke', { member: lea }], ['POST', '/pcs/reset', { confirm: true }]] as const) {
-      expect((await call(max, method, path, body)).status).toBe(403)
+      for (const who of [ops, max]) expect((await call(who, method, path, body)).status).toBe(403)
     }
+    expect((await call(lea, 'GET', '/pcs/summary')).status).toBe(200)
     expect(await call(adm, 'GET', '/pcs/summary')).toMatchObject({ body: { members: [{ member: lea, pcs: 1 }] } })
     expect(JSON.stringify(await call(adm, 'GET', '/pcs/summary'))).not.toContain('PC de test')
     expect(await call(adm, 'POST', '/pcs/reset', { confirm: true })).toMatchObject({ status: 409 })
@@ -150,7 +152,7 @@ describe('the settings', () => {
   ): Promise<{ started: Awaited<ReturnType<typeof startPcLink>>; lines: string[] }> => {
     const lines: string[] = []
     const started = await startPcLink({
-      env, witness: { read, write: () => Promise.resolve() }, holdsRole: () => Promise.resolve(true), warn: (line) => { lines.push(line) },
+      env, witness: { read, write: () => Promise.resolve() }, roleOf: () => Promise.resolve('held'), warn: (line) => { lines.push(line) },
     })
     started?.stop()
     return { started, lines }
@@ -169,6 +171,21 @@ describe('the settings', () => {
       expect(await api(started?.link).call(lea, 'GET', '/me/pcs')).toMatchObject({ status: 503, body: { code: 'pc-unavailable' } })
     }
     expect((await start(whole, () => Promise.reject(new Error('x')))).started?.link).toEqual({})
+  })
+
+  it('the days before a cut are a number from 2 to 365', async () => {
+    for (const bad of ['0', '1', '366', '2.5', 'x']) {
+      const { started, lines } = await start({ ...whole, MNDT_PC_REVOKE_AFTER_DAYS: bad })
+      expect(started?.link).toEqual({})
+      expect(lines.join('\n')).toContain('MNDT_PC_REVOKE_AFTER_DAYS')
+    }
+    expect((await start({ ...whole, MNDT_PC_REVOKE_AFTER_DAYS: '30' })).started?.link.hub).toBeDefined()
+  })
+
+  it('the relay is built from a fixed image', () => {
+    const lines = readFileSync(new URL('../deploy/pc-relay/Dockerfile', import.meta.url), 'utf8').split('\n').filter(line => line.startsWith('FROM '))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/@sha256:[0-9a-f]{64}$/)
   })
 
   it('nothing deployed turns it on, and the state’s copy never carries the registry', () => {

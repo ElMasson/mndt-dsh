@@ -6,7 +6,8 @@
 
   const STATES = {
     connecting: 'Connexion en cours…', online: 'Ce PC est relié', paused: 'Ce PC est en pause', offline: 'Hors ligne, nouvel essai en cours',
-    outdated: 'Mets à jour mndt : demande la nouvelle version à ton administrateur', unknown: 'L’espace ne reconnaît plus ce PC : coupe-le, puis relie-le de nouveau',
+    outdated: 'Mets à jour mndt : demande la nouvelle version à ton administrateur',
+    suspended: 'Ton accès à cet espace est suspendu. Ce PC sera de nouveau relié dès qu’il sera rétabli', unknown: 'L’espace ne reconnaît plus ce PC : coupe-le, puis relie-le de nouveau',
   }
   const NOTICES = {
     refused: 'La demande a été refusée.', expired: 'Le code a expiré. Demande-en un nouveau.',

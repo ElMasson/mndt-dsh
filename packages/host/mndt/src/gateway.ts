@@ -21,6 +21,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workflow'
 import { GRANTS_UNREADABLE, startMndtApi } from './api.ts'
+import { roleReading } from './pc/roles.ts'
 import { startPcLink } from './pc/setup.ts'
 import type { ModelChoice } from './api.ts'
 import { loadTokens } from './identity.ts'
@@ -434,10 +435,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       const pcs = await startPcLink({
         env: process.env,
         witness: { read: () => this.service.pcGeneration(), write: generation => this.service.notePcGeneration(generation) },
-        holdsRole: async (member) => {
-          const table = await this.grants.grants()
-          return table.ok ? table.grants.some(grant => grant.subject.trim().toLowerCase() === member) : undefined
-        },
+        roleOf: async member => roleReading(await this.grants.grants(), member),
         warn: (message: string) => { warnOperator(ctx, message) },
       })
       stopPcs = pcs?.stop

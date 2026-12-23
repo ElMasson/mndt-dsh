@@ -24,6 +24,7 @@ const SHOWN: Record<LinkView['state'], readonly [string, readonly [number, numbe
   paused: ['En pause', [214, 137, 16]],
   offline: ['Hors ligne', [140, 140, 140]],
   outdated: ['Mise à jour nécessaire', [192, 57, 43]],
+  suspended: ['Accès suspendu', [192, 57, 43]],
   unknown: ['Ce PC n’est plus reconnu', [192, 57, 43]],
 }
 

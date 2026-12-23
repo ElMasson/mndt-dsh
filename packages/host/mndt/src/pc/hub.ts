@@ -14,12 +14,14 @@ import type { KeyObject } from 'node:crypto'
 import { WebSocket } from 'ws'
 import {
   HANDSHAKE_MS, MAX_FRAME_BYTES, PAIRING_MS, PC_CLOSE, REQUEST_START_MS, commitment, isNonce, isVersion, keyId, newPairingCode, nonce,
-  normalCode, olderThan, openEnvelope, pairingDigits, pcName, publicKeyFrom, publicKeyText, readEnvelope, sealPayload, unprovenPayload,
+  normalCode, olderThan, openEnvelope, pairingDigits, pcName, publicKeyFrom, publicKeyText, readEnvelope, relayPass, retryDelay,
+  sealPayload, unprovenPayload,
 } from './protocol.ts'
 import type { PcEnvelope, PcPayload, PcPresence } from './protocol.ts'
 import { MAX_PCS, memberOf, nameTaken } from './registry.ts'
 import type { LinkedPc, PcRegistry } from './registry.ts'
 import type { PcEvent, PcJournal } from './journal.ts'
+import type { RoleReading } from './roles.ts'
 import { Refusal } from '../core/index.ts'
 
 /** Why a PC, or a pairing, does not do what was asked: its code, status and sentence (contract §10). */
@@ -30,6 +32,7 @@ export const PC_REFUSALS = {
   'pc-unavailable': [503, 'la liaison avec les PC est indisponible pour le moment'],
   'pc-not-found': [404, 'ce PC n’est pas relié à ton compte'],
   'pc-offline': [409, 'ton PC « {nom} » n’est pas connecté'],
+  'pc-suspended': [403, 'ton accès à cet espace est suspendu : tes PC ne répondent plus aux agents'],
   'pc-paused': [409, 'ton PC « {nom} » est en pause'],
   'pc-busy': [409, 'ton PC « {nom} » répond déjà à une demande'],
   'pc-update-required': [409, 'mets à jour mndt sur ton PC « {nom} »'],
@@ -65,6 +68,8 @@ const MAX_WRONG_CODES = 5
 const WRONG_CODES_MS = 10 * 60_000
 /** Every member's role is read again this often. */
 const ROLES_EVERY_MS = 60_000
+/** A connection to the relay that lasted this long was a good one. */
+const STEADY_MS = 60_000
 /** Frames of one PC waiting to be read: beyond, it is closed. */
 const MAX_WAITING_FRAMES = 32
 /** How long a finished pairing's result is still told to its page. */
@@ -137,8 +142,10 @@ export interface PcHubOptions {
   readonly keys: { readonly privateKey: KeyObject; readonly publicKey: KeyObject }
   readonly registry: PcRegistry
   readonly journal: PcJournal
-  /** @returns whether a person still holds a role in the space; undefined when it cannot be read now. */
-  readonly holdsRole: (member: string) => Promise<boolean | undefined>
+  /** @returns what the space's role table says of a person now. */
+  readonly roleOf: (member: string) => Promise<RoleReading>
+  /** How long a role is missing, without a break, before the member's PCs are cut for good. */
+  readonly revokeAfterMs: number
   /** The operator's log: never an address, a PC's name nor a path. */
   readonly warn: (line: string) => void
   readonly now?: () => Date
@@ -153,7 +160,8 @@ export interface PcView {
   readonly id: string
   readonly name: string
   readonly platform: 'windows'
-  readonly state: 'online' | 'paused' | 'offline'
+  /** « suspended »: the member's role is missing; the link comes back with it. */
+  readonly state: 'online' | 'paused' | 'offline' | 'suspended'
   readonly linkedAt: string
   readonly lastSeenAt?: string
   readonly appVersion?: string
@@ -225,8 +233,9 @@ export class PcHub {
     }, 25_000)
     beat.unref()
     relay.on('pong', () => { alive = true })
+    let opened: number | undefined
     relay.on('open', () => {
-      this.#attempt = 0
+      opened = performance.now()
       this.#options.warn('mndt: pc: connected to the relay')
     })
     relay.on('message', (data, binary) => {
@@ -241,10 +250,11 @@ export class PcHub {
       this.#relay = undefined
       this.#dropAll()
       if (this.#stopped) return
-      if (this.#attempt === 0) this.#options.warn('mndt: pc: the relay is not connected; trying again')
-      const wait = Math.min(30_000, 1000 * 2 ** this.#attempt)
-      this.#attempt = Math.min(this.#attempt + 1, 5)
-      this.#retry = setTimeout(() => { this.#dial() }, wait)
+      // One that did not last is a failed try: two hosts that push each other out slow down.
+      if (opened !== undefined && performance.now() - opened > STEADY_MS) this.#attempt = 0
+      if (opened !== undefined || this.#attempt === 0) this.#options.warn('mndt: pc: the relay is not connected; trying again')
+      this.#retry = setTimeout(() => { this.#dial() }, retryDelay(this.#attempt))
+      this.#attempt += 1
       this.#retry.unref()
     })
   }
@@ -416,10 +426,11 @@ export class PcHub {
       this.#close(connection, PC_CLOSE.UNKNOWN)
       return
     }
-    const role = await this.#role(proving.pc.member)
-    if (role === false) { await this.#cut([proving.pc], 'revoked'); this.#close(connection, PC_CLOSE.REVOKED); return }
-    // The roles cannot be read: nothing is served, nothing is cut.
-    if (role === undefined) { this.#close(connection, PC_CLOSE.NO_HOST); return }
+    // The roles cannot be read: nothing is served, nothing is suspended.
+    const role = await this.#checkRole(proving.pc.member)
+    if (role === 'unreadable') { this.#close(connection, PC_CLOSE.NO_HOST); return }
+    // Tried again by the PC: it comes back with the role.
+    if (role !== 'held' && registry.get(proving.pc.id) !== undefined) { this.#close(connection, PC_CLOSE.SUSPENDED); return }
     // Cut while its role was read, or the connection ended.
     if (connection.phase !== 'proving' || registry.get(proving.pc.id) === undefined) { this.#close(connection, PC_CLOSE.REVOKED); return }
     clearTimeout(connection.timer)
@@ -434,7 +445,7 @@ export class PcHub {
     this.#toRelay({ k: 'authed', c: connection.id })
     this.#send(connection, {
       type: 'ready', instance: this.#instance, deviceId: proving.pc.id, sessionId: session.id,
-      member: proving.pc.member, minVersion: this.#minVersion, generation: registry.generation,
+      member: proving.pc.member, minVersion: this.#minVersion, generation: registry.generation, pass: this.#passOf(proving.pc.id),
     })
     void registry.seen(proving.pc.id, { at: this.#now().toISOString(), appVersion: proving.appVersion }).catch(() => undefined)
     this.#note(proving.pc, 'connected')
@@ -482,6 +493,7 @@ export class PcHub {
       return
     }
     clearTimeout(connection.timer)
+    this.#toRelay({ k: 'pairing', c: connection.id })
     let code = newPairingCode()
     while ([...this.#pairings.values()].some(pairing => pairing.code === code)) code = newPairingCode()
     const pairing: Pairing = {
@@ -526,7 +538,7 @@ export class PcHub {
 
   async #acceptPairing(connection: Connection, pairing: Pairing): Promise<void> {
     const member = pairing.member as string
-    if (await this.#role(member) !== true || connection.phase !== 'pairing' || pairing.state !== 'waiting-pc') {
+    if (await this.#checkRole(member) !== 'held' || connection.phase !== 'pairing' || pairing.state !== 'waiting-pc') {
       this.#endPairing(pairing, 'refused')
       return
     }
@@ -537,7 +549,7 @@ export class PcHub {
     const refused = await this.#options.registry.link(pc)
     if (refused !== undefined) { this.#endPairing(pairing, 'refused'); return }
     this.#note(pc, 'linked')
-    this.#send(connection, { type: 'pair.done', instance: this.#instance, pairingId: pairing.id, deviceId: pc.id, member, name: pc.name })
+    this.#send(connection, { type: 'pair.done', instance: this.#instance, pairingId: pairing.id, deviceId: pc.id, member, name: pc.name, pass: this.#passOf(pc.id) })
     this.#endPairing(pairing, 'linked')
   }
 
@@ -623,16 +635,49 @@ export class PcHub {
     if (closed !== undefined) throw new PcRefusal(closed === 'stale' ? 'pc-registry-stale' : 'pc-unavailable')
   }
 
-  /** @returns whether the member holds a role; undefined when it cannot be told. */
-  async #role(member: string): Promise<boolean | undefined> {
-    return this.#options.holdsRole(member).catch(() => undefined)
+  /** @returns what the role table says of a member. */
+  async #role(member: string): Promise<RoleReading> {
+    return this.#options.roleOf(member).catch(() => 'unreadable' as const)
+  }
+
+  /** Read a member's role, and suspend or restore their PCs by it. @returns what was read. */
+  async #checkRole(member: string): Promise<RoleReading> {
+    const { registry } = this.#options
+    const role = await this.#role(member)
+    if (role === 'unreadable' || !this.#registryServes()) return role
+    if (role === 'held') {
+      if (registry.suspended(member) && await registry.present(member)) for (const pc of registry.of(member)) this.#note(pc, 'restored')
+      return role
+    }
+    // Closed first: a suspension is decided again at each reading, its record only dates it.
+    for (const pairing of this.#pairings.values()) if (pairing.member === memberOf(member)) this.#endPairing(pairing, 'refused')
+    const pcs = registry.of(member)
+    for (const pc of pcs) {
+      const session = this.#sessions.get(pc.id)
+      if (session !== undefined) this.#close(session.connection, PC_CLOSE.SUSPENDED)
+    }
+    if (pcs.length === 0) return role
+    const now = this.#now()
+    const absence = await registry.absent(member, now.toISOString(), role === 'absent')
+    if (absence.added) for (const pc of pcs) this.#note(pc, 'suspended')
+    if (role === 'absent' && absence.since !== undefined && now.getTime() - Date.parse(absence.since) >= this.#options.revokeAfterMs) {
+      await this.#cut(registry.of(member), 'revoked')
+      this.#options.warn('mndt: pc: a member without a role for the days set had their PCs cut')
+    }
+    return role
+  }
+
+  /** @returns what this PC passes the relay's limits on strangers with. */
+  #passOf(id: string): string {
+    return relayPass(this.#options.relayToken, id)
   }
 
   #view(pc: LinkedPc): PcView {
     const session = this.#sessions.get(pc.id)
     const version = session?.appVersion ?? pc.appVersion
+    const state = this.#options.registry.suspended(pc.member) ? 'suspended' : session?.presence ?? 'offline'
     return {
-      id: pc.id, name: pc.name, platform: pc.platform, state: session?.presence ?? 'offline', linkedAt: pc.linkedAt,
+      id: pc.id, name: pc.name, platform: pc.platform, state, linkedAt: pc.linkedAt,
       ...(pc.lastSeenAt === undefined ? {} : { lastSeenAt: pc.lastSeenAt }),
       ...(version === undefined ? {} : { appVersion: version }),
       ...(version !== undefined && olderThan(version, this.#minVersion) ? { updateRequired: true as const } : {}),
@@ -692,24 +737,27 @@ export class PcHub {
     return cut
   }
 
-  /** Every linked PC's member still holds a role, or their PCs are cut. A role table that cannot be read cuts nothing. */
+  /** Every linked PC's member still holds a role, or their PCs are suspended. A role table that cannot be read changes nothing. */
   async sweepRoles(): Promise<void> {
     if (!this.#registryServes()) return
     try {
       for (const member of new Set(this.#options.registry.all().map(pc => pc.member))) {
-        if (await this.#role(member) === false) await this.revokeAll(member)
+        await this.#checkRole(member)
       }
     } catch (error) {
       this.#options.warn(`mndt: pc: the roles were not checked (${error instanceof Error ? error.name : 'unknown'})`)
     }
   }
 
-  /** @returns how many PCs each member linked. */
-  summary(): { member: string; pcs: number }[] {
+  /** @returns how many PCs each member linked, and whose are suspended. */
+  summary(): { member: string; pcs: number; suspended?: true }[] {
     this.#serving()
     const counts = new Map<string, number>()
     for (const pc of this.#options.registry.all()) counts.set(pc.member, (counts.get(pc.member) ?? 0) + 1)
-    return [...counts].map(([member, pcs]) => ({ member, pcs })).sort((a, b) => a.member.localeCompare(b.member))
+    const { registry } = this.#options
+    return [...counts]
+      .map(([member, pcs]) => ({ member, pcs, ...(registry.suspended(member) ? { suspended: true as const } : {}) }))
+      .sort((a, b) => a.member.localeCompare(b.member))
   }
 
   /** @returns whether the registry was closed, and is now empty and open. */
@@ -724,9 +772,9 @@ export class PcHub {
    */
   async ping(member: string, id: string): Promise<{ ms: number }> {
     const pc = this.#own(member, id)
-    const role = await this.#role(pc.member)
-    if (role === undefined) throw new PcRefusal('pc-unavailable')
-    if (!role) { await this.revokeAll(pc.member); throw new PcRefusal('pc-not-found') }
+    const role = await this.#checkRole(pc.member)
+    if (role === 'unreadable') throw new PcRefusal('pc-unavailable')
+    if (role !== 'held') throw new PcRefusal('pc-suspended')
     const session = this.#sessions.get(this.#own(member, id).id)
     if (session === undefined) throw new PcRefusal('pc-offline', pc.name)
     if (olderThan(session.appVersion, this.#minVersion)) throw new PcRefusal('pc-update-required', pc.name)

@@ -289,7 +289,7 @@ describe('the members’ PCs', () => {
       expect([space.hub.list(lea).length, space.hub.list(max).length]).toEqual([0, 1])
     })
 
-    it('follows a role taken away; roles that cannot be read cut nothing and serve nothing', async () => {
+    it('roles that cannot be read suspend nothing and serve nothing', async () => {
       const identity = await linkRaw(relay, space, lea)
       const session = await connectRaw(relay, space, identity)
       const { id } = space.hub.list(lea)[0] as { id: string }
@@ -300,11 +300,8 @@ describe('the members’ PCs', () => {
       const late = await greet(relay, space, identity)
       late.pc.send(late.auth)
       expect(await late.pc.close()).toBe(PC_CLOSE.NO_HOST)
-      space.roles.readable = true
-      space.roles.members.delete(lea)
-      await space.hub.sweepRoles()
-      expect(await session.pc.close()).toBe(PC_CLOSE.REVOKED)
-      expect(space.hub.list(lea)).toEqual([])
+      expect(session.pc.closed).toBeUndefined()
+      expect(space.hub.list(lea)[0]?.state).toBe('online')
     })
   })
 
@@ -358,8 +355,8 @@ describe('the members’ PCs', () => {
       expect(status).toBe(401)
       space.stop()
       await until(() => relay.output().includes('gone'))
-      const pc = await new RawPc(relay.publicUrl).open()
-      expect(await pc.close()).toBe(PC_CLOSE.NO_HOST)
+      // Nothing is held open meanwhile.
+      expect(await upgrade({})).toBe(503)
     })
 
     it('does not start without a token', async () => {

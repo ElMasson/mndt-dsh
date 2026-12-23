@@ -2,7 +2,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PcJournal } from '../src/pc/journal.ts'
 import {
   keyId, newKeyPair, newPairingCode, nonce, normalCode, olderThan, openEnvelope, pairingDigits, pcName, publicKeyFrom,
@@ -131,6 +131,35 @@ describe('the registry', () => {
     expect([closed.closed, closed.all().length, closed.generation, state.generation]).toEqual([undefined, 0, 3, 3])
     expect(readdirSync(dir).some(name => name.endsWith('.old'))).toBe(true)
     expect((await opened()).closed).toBeUndefined()
+  })
+
+  it('when a PC was last there waits in memory, and goes to disk with the next change', async () => {
+    const registry = await opened()
+    const one = pc(lea, 'Un')
+    await registry.link(one)
+    const { ino, mtimeMs } = statSync(path())
+    for (let index = 10; index < 40; index += 1) await registry.seen(one.id, { at: `2026-12-23T08:00:${index}.000Z`, appVersion: '0.2.0' })
+    expect(statSync(path())).toMatchObject({ ino, mtimeMs })
+    expect(registry.get(one.id)).toMatchObject({ lastSeenAt: '2026-12-23T08:00:39.000Z', appVersion: '0.2.0' })
+    await registry.rename(one.id, lea, 'Deux')
+    expect(readFileSync(path(), 'utf8')).toContain('2026-12-23T08:00:39.000Z')
+    await registry.seen(one.id, { at: '2026-12-23T09:00:00.000Z' })
+    // A cut never waits.
+    await registry.revoke([one.id], 'x')
+    expect(JSON.parse(readFileSync(path(), 'utf8'))).toMatchObject({ pcs: [], revoked: [{ id: one.id }] })
+  })
+
+  it('what waits is written after a while, or when asked', async () => {
+    const registry = new PcRegistry(path(), witness, 30)
+    await registry.load()
+    const one = pc(lea, 'Un')
+    await registry.link(one)
+    await registry.seen(one.id, { at: '2026-12-23T08:00:01.000Z' })
+    await vi.waitFor(() => { expect(readFileSync(path(), 'utf8')).toContain('08:00:01') }, 5000)
+    const slow = await opened()
+    await slow.seen(one.id, { at: '2026-12-23T08:00:02.000Z' })
+    await slow.flush()
+    expect(readFileSync(path(), 'utf8')).toContain('08:00:02')
   })
 
   it('a lost file reads as stale once something was linked', async () => {

@@ -27,6 +27,8 @@ export interface LinkRecord {
   readonly generation: number
   /** Paused by the member: kept across a restart. */
   readonly paused: boolean
+  /** What the space gave this PC to pass the relay's limits on strangers: it proves nothing else. */
+  readonly pass?: string
 }
 
 /** A cut made here that the space was not told of yet: signed beforehand, it can only cut. */

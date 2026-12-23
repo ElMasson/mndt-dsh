@@ -8,17 +8,26 @@ import { hostname } from 'node:os'
 import type { KeyObject } from 'node:crypto'
 import { WebSocket } from 'ws'
 import {
-  MAX_FRAME_BYTES, PC_CLOSE, PC_PATH, PC_SUBPROTOCOL, REQUEST_START_MS, commitment, isNonce, isVersion, keyId, keyPairFromPem,
+  MAX_FRAME_BYTES, PC_CLOSE, PC_PASS_HEADER, PC_PATH, PC_SUBPROTOCOL, REQUEST_START_MS, commitment, isNonce, isRelayPass,
+  isVersion, keyId, keyPairFromPem,
   newKeyPair, nonce, normalCode, olderThan, openEnvelope, pairingDigits, pcName, privateKeyPem, publicKeyFrom, publicKeyText,
-  readEnvelope, sealPayload, unprovenPayload,
+  readEnvelope, retryDelay, sealPayload, unprovenPayload,
 } from '@deepseek-ai/dsh-host-mndt/src/pc/protocol.ts'
 import type { PcPayload, PcPresence } from '@deepseek-ai/dsh-host-mndt/src/pc/protocol.ts'
 import type { ActivityLog } from './activity.ts'
 import type { LinkRecord, LinkVault } from './vault.ts'
 
+/** What a close code tells the member; any other is a line to open again. */
+const CLOSED_AS: Readonly<Record<number, 'outdated' | 'unknown' | 'suspended'>> = {
+  [PC_CLOSE.VERSION]: 'outdated', [PC_CLOSE.UNKNOWN]: 'unknown', [PC_CLOSE.SUSPENDED]: 'suspended',
+}
+
+/** Past this many tries, the wait no longer grows (five minutes). */
+const LAST_ATTEMPT = 9
+
 /** What the window and the tray show. */
 export interface LinkView {
-  readonly state: 'unlinked' | 'connecting' | 'online' | 'paused' | 'offline' | 'outdated' | 'unknown'
+  readonly state: 'unlinked' | 'connecting' | 'online' | 'paused' | 'offline' | 'outdated' | 'unknown' | 'suspended'
   readonly origin?: string
   readonly member?: string
   readonly name?: string
@@ -41,7 +50,7 @@ export interface PcLinkOptions {
   readonly version: string
   readonly onChange: (view: LinkView) => void
   /** For the tests: opens a socket to an origin. */
-  readonly connect?: (origin: string) => WebSocket
+  readonly connect?: (origin: string, headers: Record<string, string>) => WebSocket
   /** For the tests: a clock that never goes back, in milliseconds. */
   readonly monotonic?: () => number
   readonly retryMs?: number
@@ -81,9 +90,9 @@ export function spaceOrigin(typed: string): string | undefined {
   return url !== null && url.protocol === 'https:' && url.hostname !== '' && url.username === '' && url.password === '' ? url.origin : undefined
 }
 
-function openSocket(origin: string): WebSocket {
+function openSocket(origin: string, headers: Record<string, string>): WebSocket {
   return new WebSocket(`${origin.replace(/^https:/, 'wss:')}${PC_PATH}`, PC_SUBPROTOCOL, {
-    maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000,
+    headers, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000,
     // Said outright: no variable of the environment turns the check off.
     rejectUnauthorized: true,
   })
@@ -98,7 +107,7 @@ export class PcLink {
   #live: Live | undefined
   #pairing: PairingUnderWay | undefined
   #locked = false
-  #state: 'connecting' | 'offline' | 'outdated' | 'unknown' = 'offline'
+  #state: 'connecting' | 'offline' | 'outdated' | 'unknown' | 'suspended' = 'offline'
   #notice: LinkView['notice']
   #retry: ReturnType<typeof setTimeout> | undefined
   #noticeRetry: ReturnType<typeof setTimeout> | undefined
@@ -160,8 +169,8 @@ export class PcLink {
     void this.#options.activity.note(...entry).catch(() => undefined)
   }
 
-  #socket(origin: string): WebSocket {
-    return (this.#options.connect ?? openSocket)(origin)
+  #socket(origin: string, pass?: string): WebSocket {
+    return (this.#options.connect ?? openSocket)(origin, isRelayPass(pass) ? { [PC_PASS_HEADER]: pass } : {})
   }
 
   // --------------------------------------------------------------- pairing
@@ -241,7 +250,7 @@ export class PcLink {
       pairing.name = message.name as string
       this.#changed()
     } else if (message.type === 'pair.done' && pairing.accepted) {
-      this.#record = { ...(this.#record as LinkRecord), confirmed: true }
+      this.#record = { ...(this.#record as LinkRecord), confirmed: true, ...(isRelayPass(message.pass) ? { pass: message.pass } : {}) }
       await this.#options.vault.write(this.#record)
       this.#endPairing(pairing, undefined)
     } else if (message.type === 'pair.end') {
@@ -306,7 +315,7 @@ export class PcLink {
     if (record === undefined || this.#stopped) return
     clearTimeout(this.#retry)
     this.#state = 'connecting'
-    const socket = this.#socket(record.origin)
+    const socket = this.#socket(record.origin, record.pass)
     const live: Live = { socket, deviceNonce: nonce(), ready: false, sent: 0, received: 0, offset: 0 }
     this.#live = live
     const patience = setTimeout(() => { if (!live.ready) socket.terminate() }, 30_000)
@@ -335,12 +344,12 @@ export class PcLink {
         void this.#forget('not-finished')
         return
       }
-      this.#state = code === PC_CLOSE.VERSION ? 'outdated' : code === PC_CLOSE.UNKNOWN ? 'unknown' : 'offline'
-      const first = this.#options.retryMs ?? 1000
-      const wait = code === PC_CLOSE.UNKNOWN || code === PC_CLOSE.VERSION || code === PC_CLOSE.REPLACED
-        ? 300 * first : Math.min(300 * first, first * 2 ** this.#attempt)
-      this.#attempt = Math.min(this.#attempt + 1, 9)
-      this.#retry = setTimeout(() => { this.#dial() }, wait * (0.5 + Math.random() / 2))
+      this.#state = CLOSED_AS[code] ?? 'offline'
+      // Nothing changes soon for these: the longest wait at once.
+      const settled: readonly number[] = [PC_CLOSE.UNKNOWN, PC_CLOSE.VERSION, PC_CLOSE.REPLACED, PC_CLOSE.SUSPENDED]
+      if (settled.includes(code)) this.#attempt = LAST_ATTEMPT
+      this.#retry = setTimeout(() => { this.#dial() }, retryDelay(this.#attempt, this.#options.retryMs))
+      this.#attempt = Math.min(this.#attempt + 1, LAST_ATTEMPT)
       this.#retry.unref()
       this.#changed()
     })
@@ -401,8 +410,10 @@ export class PcLink {
     live.ready = true
     this.#attempt = 0
     this.#notice = undefined
-    if (!record.confirmed || (message.generation as number) > record.generation) {
-      void this.#keep({ confirmed: true, generation: Math.max(record.generation, message.generation as number) })
+    const pass = isRelayPass(message.pass) ? message.pass : record.pass
+    if (!record.confirmed || (message.generation as number) > record.generation || pass !== record.pass) {
+      const generation = Math.max(record.generation, message.generation as number)
+      void this.#keep({ confirmed: true, generation, ...(pass === undefined ? {} : { pass }) })
     }
     // Paused or locked while the line was being proved: said now.
     this.#tellState()
