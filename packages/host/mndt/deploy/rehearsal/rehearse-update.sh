@@ -175,17 +175,6 @@ for (const [label,url] of tries) {
 process.exit(breached)"
   docker exec -i $project-workbench node --input-type=module -e "$script"
 }
-# A document deposit of a few MiB goes through the proxy and the gateway to the
-# API (the gateway reads up to 20 MiB for this route only): neither 413 nor 401.
-deposit() {
-  local body code
-  body=$(mktemp "$root/deposit-XXXX")
-  printf '{"name":"rehearsal.bin","contentBase64":"%s"}' "$(head -c 3145728 /dev/zero | base64 -w0)" > "$body"
-  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'content-type: application/json' \
-    --data-binary @"$body" http://127.0.0.1:18080/mndt-api/channels/no-such-channel/files)
-  echo "deposit of 4 MiB (3 MiB of content): HTTP $code (the API answers: 404 for a channel that does not exist)"
-  [ "$code" != 413 ] && [ "$code" != 401 ] && [ "$code" != 000 ]
-}
 # The managed route answered by the fake model, in this rehearsal's copy of the
 # patch only: the coordinated turns need models of their own, priced as on the
 # instance. The tenant's own rendering keeps the real URL: checked below.
@@ -676,7 +665,7 @@ echo "check-connectors.sh exit $connectors"
 step "B4 bis. the attack of the security report, from the workbench"
 attack; attacked=$?
 echo "attack exit $attacked (0 = every path refused)"
-deposit; deposited=$?
+deposit_check http://127.0.0.1:18080 "$owner" "$root"; deposited=$?
 
 step "B5. the page, the turn, the resets"
 # The launch token and the shell's log left under /state by the old version are gone.
@@ -708,5 +697,11 @@ connector_secrets_check "$data" $project-workbench || machined=1
 step "B8. the way back: the eleventh's image on the twelfth's data"
 measure_rollback
 
+# Every step whose exit decides the verdict, said as one check: a step that failed without
+# printing a KO (the 13a deposit, 23/12) no longer turns the run red in silence.
+steps_failed=""
+for step_var in measured page machined attacked deposited seeded rendered checked connectors driven gone restarted; do [ "${!step_var:-1}" = 0 ] || steps_failed="$steps_failed $step_var"; done
+[ "${broke:-0}" = 1 ] || steps_failed="$steps_failed broke"
+steps_exit_verdict "$steps_failed" 13
 [ "${measured:-1}" = 0 ] && [ "$page" = 0 ] && [ "$machined" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$broke" = 1 ] && [ "$seeded" = 0 ] && [ "$rendered" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$gone" = 0 ] && [ "$restarted" = 0 ]
 verdict=$?

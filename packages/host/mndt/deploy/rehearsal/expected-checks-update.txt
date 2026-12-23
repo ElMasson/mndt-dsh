@@ -95,3 +95,5 @@ update-old-scope-card
 update-old-task-card
 update-old-task-runs
 update-rollback-measured
+deposit-gateway
+steps-exit
