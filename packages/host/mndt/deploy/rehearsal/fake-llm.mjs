@@ -279,7 +279,9 @@ createServer((req, res) => {
     // The reasoning effort each call sent, by kind of call (rehearse.sh
     // scaleway-reasoning-none): a Scaleway model reasons by default, billed,
     // unless the request says « none ».
-    const kind = councilKind !== undefined ? `council-${councilKind}`
+    const kind = prompted.includes('You are now acting as a compaction engine') ? 'compaction'
+      : prompted.includes('Donne ta réponse corrigée, complète, qui remplace la première') ? 'revision'
+      : councilKind !== undefined ? `council-${councilKind}`
       : prompted.includes("chargé de trancher pour un conseil") ? 'council-synthesis'
         : prompted.includes(', vérificateur dans le canal #') ? 'verifier'
           : prompted.includes('est bloqué et te demande ton avis') ? 'help-peer'
@@ -321,6 +323,11 @@ createServer((req, res) => {
       if (request.stream) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
         const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created, model: request.model }
+        // A call that asked « low » reasons, as a Scaleway model does (14th A): its thought
+        // comes first, apart (reasoning_content), never in the answer (rehearse.sh no-thought-served).
+        if (request.reasoning_effort === 'low') {
+          res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'je pèse la demande' }, finish_reason: null }] })}\n\n`)
+        }
         if (call === undefined) {
           res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: answer }, finish_reason: null }] })}\n\n`)
           res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
@@ -333,7 +340,8 @@ createServer((req, res) => {
         return
       }
       res.writeHead(200, { 'content-type': 'application/json' })
-      const message = call === undefined ? { role: 'assistant', content: answer } : { role: 'assistant', content: null, tool_calls: [call] }
+      const thought = request.reasoning_effort === 'low' ? { reasoning_content: 'je pèse la demande' } : {}
+      const message = call === undefined ? { role: 'assistant', content: answer, ...thought } : { role: 'assistant', content: null, tool_calls: [call], ...thought }
       res.end(JSON.stringify({
         id: `chatcmpl-${calls}`, object: 'chat.completion', created, model: request.model,
         choices: [{ index: 0, message, finish_reason: call === undefined ? 'stop' : 'tool_calls' }], usage: USAGE,

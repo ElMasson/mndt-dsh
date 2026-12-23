@@ -186,6 +186,17 @@ export function playedOn(
  * @returns its role.
  * @throws on a suffix no step uses: a new step must be given its role here.
  */
+/**
+ * The calls that write the text a person reads (14th A): the answer, the synthesis, a peer's
+ * advice, the reading of the advices, a council member's position or critique, the council's
+ * decision. They reason « low » where their model offers it; the checks, the correction, the
+ * workers, the council's framing (and every service call) stay at none.
+ * @param suffix - a call's suffix in the turn (turns.ts). @returns whether it drafts.
+ */
+export function draftingStep(suffix: string): boolean {
+  return suffix === '' || suffix === 's' || suffix === 'cs' || /^hr\d+$/.test(suffix) || /^h\d+[ab]$/.test(suffix) || /^c[pc][a-d]$/.test(suffix)
+}
+
 export function stepRole(suffix: string): StepRole {
   if (suffix === '' || suffix === 'r') return 'author'
   // v2: the verifier asked once more when its verdict could not be read (C on #214).

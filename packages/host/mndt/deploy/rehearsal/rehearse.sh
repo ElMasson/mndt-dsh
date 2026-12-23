@@ -388,29 +388,34 @@ MNDT_REHEARSAL_CATALOG="$app/gateway/catalog.json" node "$here/drive.mjs" "$play
 # A drive that dies prints no KO for the checks it never reached: say it, or
 # the TOTAL reads ko=0 over a run cut short.
 [ "$driven" = 0 ] || echo "KO  drive-exit  drive.mjs exited $driven: the checks after its last line were not run"
-# Every call on a Scaleway model sent reasoning_effort « none » (#83): those
-# models reason by default, billed, and spent a whole turn's output budget on
-# the instance (« the agent turn ended max-tokens »). Each kind of call a
-# Scaleway agent makes in this drive is seen at least once: a kind no call
-# reached proves nothing about it. The council's framing and synthesis and the
-# help's reading are @qwen's here (it chairs and asks), on vLLM, as on the
-# instance: they are listed, not required.
+# The effort of every call on a Scaleway model (#83, 14th A): those models reason
+# by default, billed. A call that writes what a person reads (the answer, a
+# synthesis, a peer's advice, the reading of the advices, a council's position,
+# critique and decision) sends « low »; every other (the check, the correction,
+# a worker, the council's framing, a briefing, a mission, a compaction) sends
+# « none ». Each kind of call a Scaleway agent makes in this drive is seen at
+# least once: a kind no call reached proves nothing about it. The council's
+# framing and synthesis and the help's reading are @qwen's here (it chairs and
+# asks), on vLLM, as on the instance: they are listed, not required.
 all_efforts=$(docker logs $project-fakellm 2>&1 | grep -a '^fake-llm effort ')
 efforts=$(printf '%s\n' "$all_efforts" | awk '$4 ~ /^(deepseek-v4\.1-flash|glm-5\.3)$/')
 vllm=$(printf '%s\n' "$all_efforts" | awk 'NF && $4 !~ /^(deepseek-v4\.1-flash|glm-5\.3)$/ { print $5 "/" $6 }' | sort | uniq -c | awk '{ printf "%s=%s ", $2, $1 }')
 scw=$(printf '%s\n' "$efforts" | grep -c . || true)
-other=$(printf '%s\n' "$efforts" | awk 'NF && $6 != "none"' | head -3 | tr '\n' ';')
-kinds=$(printf '%s\n' "$efforts" | awk 'NF { print $5 }' | sort | uniq -c | awk '{ printf "%s=%s ", $2, $1 }')
+drafting='^(turn|synthesis|help-peer|help-reading|council-position|council-critique|council-synthesis)$'
+other=$(printf '%s\n' "$efforts" | awk -v d="$drafting" 'NF && (($5 ~ d && $6 != "low") || ($5 !~ d && $6 != "none"))' | head -3 | tr '\n' ';')
+kinds=$(printf '%s\n' "$efforts" | awk 'NF { print $5 "/" $6 }' | sort | uniq -c | awk '{ printf "%s=%s ", $2, $1 }')
 absent=""
 # The help's advice and the missions play on the « volume » route (Qwen) by the
 # space's default roles.json: they are role-routes' to check, not this one's.
 for kind in turn verifier council-position council-critique synthesis briefing; do
   printf '%s\n' "$efforts" | awk -v k="$kind" '$5 == k { found = 1 } END { exit !found }' || absent="$absent $kind"
 done
-if [ "$scw" -gt 0 ] && [ -z "$other" ] && [ -z "$absent" ]; then
-  echo "OK  scaleway-reasoning-none  $scw call(s) on a Scaleway model, every one with reasoning_effort « none »: ${kinds% }; on vLLM (kind/effort): ${vllm% }"
+# vLLM's model offers no « low »: every call on it stays as it was (rehearse.sh qwen-template-off).
+vlow=$(printf '%s\n' "$all_efforts" | awk 'NF && $4 !~ /^(deepseek-v4\.1-flash|glm-5\.3)$/ && $6 == "low"' | head -2 | tr '\n' ';')
+if [ "$scw" -gt 0 ] && [ -z "$other" ] && [ -z "$absent" ] && [ -z "$vlow" ]; then
+  echo "OK  scaleway-reasoning-none  $scw call(s) on a Scaleway model: drafting « low », every other « none »: ${kinds% }; on vLLM (kind/effort): ${vllm% }"
 else
-  echo "KO  scaleway-reasoning-none  $scw Scaleway call(s); not « none »: ${other:-none}; kinds never seen:${absent:- none}; seen: ${kinds% }"
+  echo "KO  scaleway-reasoning-none  $scw Scaleway call(s); wrong effort: ${other:-none}; low on vLLM: ${vlow:-none}; kinds never seen:${absent:- none}; seen: ${kinds% }"
 fi
 
 # Qwen's chat template reasons by default: every call on the vLLM model asks it
