@@ -250,7 +250,8 @@ const ownerAfterLate = await machineOf(owner)
 const lateActions = (holdLateTurn?.machineActivity ?? []).length
 check('pc-run-timeout-bound', ownerBeforeLate === 'stopped' && lateOpened && ownerDuringLate && ownerPublishedAfter < 75
   && ownerAfterLate === 'stopped' && lateActions === 0,
-  `the member's call (75 s wait) opened (${lateOpened}), the engine's 60 s timeout let the member's turn end (${lateTurn?.status ?? 'absent'}); the owner's held run published ${ownerDuringLate ? `${ownerPublishedAfter} s after the open, before the capture` : 'never'}; the owner's computer ${ownerLeftLate === 'stopped' ? '' : `(left ${ownerLeftLate}, stopped first) `}${ownerBeforeLate} → ${ownerAfterLate}, the owner's turn ${holdLateTurn?.status ?? 'absent'} with ${lateActions} computer action(s)`)
+  `the member's call (75 s wait) opened (${lateOpened}), the engine's 60 s timeout let the member's turn end (${lateTurn?.status ?? 'absent'}); the owner's held run published ${ownerDuringLate ? `${ownerPublishedAfter} s after the open, before the capture` : 'never'}; the owner's computer ${ownerLeftLate === 'stopped' ? '' : `(left ${ownerLeftLate}, stopped first) `}${ownerBeforeLate} → ${ownerAfterLate}, the owner's turn ${holdLateTurn?.status ?? 'absent'} with ${lateActions} computer action(s); `
+    + 'the refusal itself is not read (the late call answers the engine no more, the API logs no refusal): an effect\'s absence, against the 13th\'s capture that starts it')
 
 // After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
 const copies = (operatorLog()
