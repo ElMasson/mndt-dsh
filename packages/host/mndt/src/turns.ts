@@ -126,13 +126,13 @@ function playedFields(answered: Answered): { readonly model: string; readonly fa
 const WORKER_FRAME = 'Dans ce tour, tu rassembles ce qui répond à la demande, pour une synthèse faite ensuite par un autre agent. '
   + 'Tu ne demandes aucune action et aucune carte : une action se demande ensuite en mentionnant un agent seul.'
 
-/** A step stopped by its cost bound, with what it had already used. */
 /** What a synthesis step not run says, by its kind: never the words of the refusal that stopped it. */
 export const SYNTHESIS_NOT_RUN = {
   budget: 'le coût du tour a atteint sa borne pendant l’appel',
   refused: 'l’appel de la synthèse a été refusé',
 } as const satisfies Partial<Record<TurnFailureKind, string>>
 
+/** A step stopped by its cost bound, with what it had already used. */
 export class TurnBudgetReached extends Refusal {
   readonly tokens: NonNullable<Mission['tokens']>
   constructor(tokens: NonNullable<Mission['tokens']>) {
