@@ -70,7 +70,7 @@ import {
 import type { MessageNotice, TurnFailureKind, TurnMemory } from './core/index.ts'
 import { MEMORY_NOTES, promptHistory } from './core/index.ts'
 import { ALWAYS_SERVERS } from './tool-policy.ts'
-import { dropTraces, hiddenCounts, liveTraceEnd, liveTraceStart, partOf, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
+import { dropTraces, hiddenCounts, liveTraceEnd, liveTraceStart, partOf, reasoningKinds, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
 import type { TraceListener, TraceOrigin, TracePart } from './traces.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
 
@@ -1072,7 +1072,7 @@ export class TurnScheduler {
      * content and never fails the turn.
      * @param finishedAt - its end. @returns how many steps the state learns.
      */
-    const keepTrace = async (finishedAt: string): Promise<Partial<Pick<Turn, 'traceSteps' | 'traceHidden'>>> => {
+    const keepTrace = async (finishedAt: string): Promise<Partial<Pick<Turn, 'traceSteps' | 'traceHidden' | 'traceReasoningKinds'>>> => {
       const held = trace
       trace = undefined
       if (held === undefined) return {}
@@ -1097,9 +1097,11 @@ export class TurnScheduler {
       // The steps of the help and of the council are counted apart: until revealed, the count
       // served leaves them out (servedMessage), as the trace's route does.
       const hidden = hiddenCounts(kept)
+      const reasoning = reasoningKinds(kept)
       return {
         traceSteps: kept.steps.length,
         ...(hidden.help + hidden.council + hidden.both === 0 ? {} : { traceHidden: hidden }),
+        ...(reasoning.length === 0 ? {} : { traceReasoningKinds: reasoning }),
       }
     }
     /** @returns the tools refused during the turn (taken once: the turn settles once). */
@@ -1120,7 +1122,7 @@ export class TurnScheduler {
     const cancel = async (reason: string, kind: TurnFailureKind = 'cancelled'): Promise<void> => {
       // Its message deleted, or its agent gone: nothing of it is kept.
       const finishedAt = new Date().toISOString()
-      let traced: Partial<Pick<Turn, 'traceSteps' | 'traceHidden'>> = {}
+      let traced: Partial<Pick<Turn, 'traceSteps' | 'traceHidden' | 'traceReasoningKinds'>> = {}
       if (kind === 'stale') {
         takeMachineActivity(turn.id)
         trace = undefined

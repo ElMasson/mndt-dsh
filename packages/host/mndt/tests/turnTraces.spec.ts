@@ -15,7 +15,7 @@ import { TurnScheduler } from '../src/turns.ts'
 import type { TurnInput, TurnOutput } from '../src/turns.ts'
 import { MASKED } from '../src/connections/mask.ts'
 import {
-  connectorOrigin, hiddenCounts, purgeTraces, readTrace, REFLECTION_CHARS, servedTrace,
+  connectorOrigin, hiddenCounts, purgeTraces, readTrace, reasoningKinds, REFLECTION_CHARS, servedTrace,
   TRACE_MAX_BYTES, TRACE_MAX_STEPS, tracesFolder, TurnTrace, writeTrace,
 } from '../src/traces.ts'
 import { knownSecrets } from '../src/gateway.ts'
@@ -163,11 +163,23 @@ describe('the reading rules, each with the rights of the moment', () => {
         { id: 's1', part: 'answer', type: 'reasoning', at, origins: [], text: 'x' },
         { id: 's2', part: 'answer', type: 'tool-call', at, origins: [], server: 'qonto', tool: 'list_transactions', arguments: '{}', result: 'r' },
         { id: 's3', part: 'answer', type: 'compaction', at, origins: [] },
-        { id: 's4', part: 'answer', type: 'subagent', at, origins: [] },
+        { id: 's4', part: 'answer', type: 'call', at, origins: [] },
+        { id: 's5', part: 'verifier', type: 'call', at, origins: [] },
+        { id: 's6', part: 'revision', type: 'call', at, origins: [] },
+        { id: 's7', part: 'answer', type: 'subagent', parent: 's4', at, origins: [] },
+        // Kept before the fourteenth: every call was a « subagent » without parent.
+        { id: 's8', part: 'verifier', type: 'subagent', at, origins: [] },
       ],
     }
-    const steps = servedTrace(trace, turn, accessOf(actor, { label: server => (server === 'qonto' ? 'Qonto' : undefined) })).steps as readonly Record<string, unknown>[]
-    expect(steps.map(step => step.label)).toEqual(['Réflexion', 'Qonto : list_transactions', 'Contexte résumé', 'Sous-agent'])
+    const label = (server: string): string | undefined => (server === 'qonto' ? 'Qonto' : undefined)
+    const steps = servedTrace(trace, turn, accessOf(actor, { label })).steps as readonly Record<string, unknown>[]
+    expect(steps.map(step => step.label)).toEqual([
+      'Réflexion', 'Qonto : list_transactions', 'Contexte résumé', 'Rédaction', 'Vérification', 'Correction', 'Sous-agent', 'Vérification',
+    ])
+    expect(steps.slice(3).map(step => [step.type, step.code, step.parent])).toEqual([
+      ['call', 'call-answer', undefined], ['call', 'call-verifier', undefined], ['call', 'call-revision', undefined],
+      ['subagent', 'subagent', 's4'], ['call', 'call-verifier', undefined],
+    ])
     expect(JSON.stringify(steps)).not.toMatch(/mcp__|dsh|deepseek|DeepSeek/)
   })
 
@@ -289,8 +301,21 @@ describe('the capture: origins inherited, secrets masked, bounds', () => {
     const listen = trace.listener('answer', [])
     listen(think('fils'), { id: 'child', child: true })
     const kept = trace.finish(at)
-    expect(kept.steps.map(step => [step.type, step.parent])).toEqual([['subagent', undefined], ['reasoning', kept.steps[0]?.id]])
+    expect(kept.steps.map(step => [step.type, step.parent])).toEqual([['call', undefined], ['reasoning', kept.steps[0]?.id]])
     expect(seen(kept, accessOf(member))).toEqual([false, false])
+  })
+
+  it('an agent a call delegated to is a sub-agent under that call, its steps under it', () => {
+    const trace = traceFor([])
+    const listen = trace.listener('answer', [])
+    listen(think('rédige'), { id: 'call', child: true })
+    listen(think('cherche'), { id: 'delegated', child: true, parent: 'call' })
+    listen(think('plus bas'), { id: 'deeper', child: true, parent: 'delegated' })
+    const kept = trace.finish(at)
+    const [call, , delegated, , deeper] = kept.steps
+    expect(kept.steps.map(step => step.type)).toEqual(['call', 'reasoning', 'subagent', 'reasoning', 'subagent', 'reasoning'])
+    expect([delegated?.parent, deeper?.parent]).toEqual([call?.id, delegated?.id])
+    expect(kept.steps[3]?.parent).toBe(delegated?.id)
   })
 
   it('a running tool call is the current step, with its tool; served masked when restricted, without tool nor label', () => {
@@ -645,7 +670,7 @@ describe('the review of 23/12 (C): each point, failing first', () => {
     listen(think('un'), { id: 'child', child: true })
     clock += 900
     listen(think('deux'), { id: 'child', child: true })
-    expect(trace.finish(at).steps[0]).toMatchObject({ type: 'subagent', durationMs: 900 })
+    expect(trace.finish(at).steps[0]).toMatchObject({ type: 'call', durationMs: 900 })
   })
 
   it('the retention goes by the turn\'s end, else the file\'s time', async () => {
@@ -703,6 +728,33 @@ describe('the count of a turn\'s steps, as a message serves it (C, 23/12)', () =
     const shown = servedMessage(message({ ...help, reading: { at } }), member, undefined).turns?.[0] as unknown as Record<string, unknown>
     expect(shown.traceSteps).toBe(8)
     expect(shown).not.toHaveProperty('traceHidden')
+  })
+
+  it('traceReasoning: true when a reasoning step a reader may learn of exists; absent otherwise and on older turns', () => {
+    const help = { peerIds: ['agt_p'], advices: [], skipped: [] }
+    const served = (kinds: unknown, turnHelp: unknown = help): Record<string, unknown> => servedMessage({
+      id: 'msg_1', channelId: CHANNEL, author: { kind: 'person', email: actor }, text: 't', createdAt: at,
+      turns: [{
+        id: 'trn_1', agentId: 'agt_a', status: 'done', traceSteps: 3, help: turnHelp,
+        ...(kinds === undefined ? {} : { traceReasoningKinds: kinds }),
+      }],
+    } as never, member, undefined).turns?.[0] as unknown as Record<string, unknown>
+    expect(served(['plain']).traceReasoning).toBe(true)
+    expect(served(undefined)).not.toHaveProperty('traceReasoning')
+    // Only the peers' reasoning: absent until the help is revealed.
+    expect(served(['help'])).not.toHaveProperty('traceReasoning')
+    expect(served(['help'], { ...help, reading: { at } }).traceReasoning).toBe(true)
+    expect(served(['plain'])).not.toHaveProperty('traceReasoningKinds')
+  })
+
+  it('reasoningKinds: where the reasoning steps came from, none without one', () => {
+    const trace = traceFor([])
+    trace.listener('answer', [])(event('tool/result', {}), { id: 'a', child: false })
+    expect(reasoningKinds(trace.finish(at))).toEqual([])
+    const other = traceFor([])
+    other.listener('peer', [])(think('avis'), { id: 'p', child: false })
+    other.listener('answer', [])(think('rédaction'), { id: 'a', child: false })
+    expect(reasoningKinds(other.finish(at))).toEqual(['help'])
   })
 })
 

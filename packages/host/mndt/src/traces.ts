@@ -69,8 +69,12 @@ export type TraceOrigin =
 /** Which call of a turn a step belongs to: a code, never an agent nor a model. */
 export type TracePart = 'answer' | 'worker' | 'synthesis' | 'peer' | 'reading' | 'council' | 'verifier' | 'revision'
 
-/** What a step is. */
-export type TraceStepType = 'memory' | 'reasoning' | 'tool-call' | 'compaction' | 'subagent'
+/**
+ * What a step is. `call`: one call of the engine for a part of the turn (its writing, its
+ * check, its correction…), which the workflow runs as a child session; `subagent`: an agent
+ * that call delegated to (a session under a call's session), under its call (`parent`).
+ */
+export type TraceStepType = 'memory' | 'reasoning' | 'tool-call' | 'compaction' | 'call' | 'subagent'
 
 /** One step as kept on the disk: never served as such. */
 export interface StoredStep {
@@ -116,7 +120,17 @@ export interface TraceEvent {
 }
 
 /** What the runner calls on each event of a call's sessions. */
-export type TraceListener = (event: TraceEvent, session: { readonly id: string; readonly child: boolean }) => void
+export type TraceListener = (event: TraceEvent, session: TraceSession) => void
+
+/**
+ * Which session an event is of: the turn's own, a call's (`child`, a session under the
+ * turn's), or an agent a call delegated to (`parent`: the session it runs under).
+ */
+export interface TraceSession {
+  readonly id: string
+  readonly child: boolean
+  readonly parent?: string
+}
 
 /** @param suffix - a call's suffix in the turn (turns.ts). @returns its part. */
 export function partOf(suffix: string): TracePart {
@@ -350,10 +364,8 @@ export class TurnTrace {
   }
 
   /** @param part - the call. @param servers - its servers. @param event - an event of its sessions. @param session - which. */
-  #capture(
-    part: TracePart, servers: readonly string[], event: TraceEvent, session: { readonly id: string; readonly child: boolean },
-  ): void {
-    const child = session.child ? this.#child(session.id, part) : undefined
+  #capture(part: TracePart, servers: readonly string[], event: TraceEvent, session: TraceSession): void {
+    const child = session.child ? this.#child(session.id, part, session.parent) : undefined
     if (session.child && child === undefined) return
     const under = child === undefined ? {} : { parent: child.id }
     if (event.type === 'assistant/message') {
@@ -437,11 +449,20 @@ export class TurnTrace {
     if (child !== undefined) this.#ended(child, Date.parse(child.at))
   }
 
-  /** @param session - a sub-session's id. @param part - its call. @returns the sub-agent step its steps run under. */
-  #child(session: string, part: TracePart): StoredStep | undefined {
+  /**
+   * @param session - a sub-session's id. @param part - its call.
+   * @param parent - the session it runs under, when it is not the turn's own: a delegated agent.
+   * @returns the step its steps run under: the engine's call, or the sub-agent under its call.
+   */
+  #child(session: string, part: TracePart, parent?: string): StoredStep | undefined {
     const known = this.#children.get(session)
     if (known !== undefined) return known
-    const step = this.#add({ part, type: 'subagent', origins: [...this.#seen] })
+    const under = parent === undefined ? undefined : this.#children.get(parent)
+    // A delegated agent whose call was not kept (the bound reached): nothing to hang it under.
+    if (parent !== undefined && under === undefined) return undefined
+    const step = this.#add(under === undefined
+      ? { part, type: 'call', origins: [...this.#seen] }
+      : { part, type: 'subagent', parent: under.id, origins: [...this.#seen] })
     if (step === undefined) return undefined
     this.#children.set(session, step)
     return step
@@ -593,6 +614,21 @@ export function hiddenCounts(trace: StoredTrace): { help: number; council: numbe
   return counts
 }
 
+/**
+ * @param trace - a kept trace.
+ * @returns where its reasoning steps came from, once each: « plain » (none of the help nor of
+ * the council), « help », « council », « both »; empty when it holds no reasoning step.
+ */
+export function reasoningKinds(trace: StoredTrace): ('plain' | 'help' | 'council' | 'both')[] {
+  const kinds = new Set<'plain' | 'help' | 'council' | 'both'>()
+  for (const step of trace.steps) {
+    if (step.type !== 'reasoning') continue
+    const by = hiddenBy(step)
+    kinds.add(by.help && by.council ? 'both' : by.help ? 'help' : by.council ? 'council' : 'plain')
+  }
+  return [...kinds].sort()
+}
+
 /** @param file - a trace's file. @returns its turn's end, in ms, when it holds one (never through a link). */
 async function endOf(file: string): Promise<number | undefined> {
   try {
@@ -630,7 +666,12 @@ export interface TraceAccess {
   readonly label?: (server: string) => string | undefined
 }
 
-/** A step as served. */
+/**
+ * A step as served. `type` tells an engine call (`call`, its `code` « call-<part> »:
+ * Rédaction, Vérification, Correction…) from a delegated agent (`subagent`, under its call by
+ * `parent`). A trace kept before the fourteenth stored every call as `subagent`: one without
+ * `parent` is served as the call it was.
+ */
 export type ServedStep =
   | ({
     readonly id: string
@@ -687,13 +728,33 @@ export function readable(origin: TraceOrigin, trace: Pick<StoredTrace, 'channelI
   }
 }
 
+/** What each part's call is called on the screen. */
+export const CALL_LABELS: Readonly<Record<TracePart, string>> = {
+  answer: 'Rédaction',
+  verifier: 'Vérification',
+  revision: 'Correction',
+  worker: 'Recherche',
+  synthesis: 'Synthèse',
+  peer: 'Avis d’un pair',
+  reading: 'Lecture de l’aide',
+  council: 'Conseil',
+}
+
+/** @param step - a kept step. @returns its type as served: a call kept as `subagent` before the fourteenth is a call. */
+function servedType(step: StoredStep): TraceStepType {
+  return step.type === 'subagent' && step.parent === undefined ? 'call' : step.type
+}
+
 /** @param step - a kept step. @param access - for the labels. @returns its code and label, in the core's words. */
 function labelOf(step: StoredStep, access: TraceAccess): { code: string; label: string } {
   switch (step.type) {
     case 'reasoning': return { code: 'reasoning', label: 'Réflexion' }
     case 'memory': return { code: 'memory-note', label: 'Note de mémoire lue' }
     case 'compaction': return { code: 'compaction', label: 'Contexte résumé' }
-    case 'subagent': return { code: 'subagent', label: 'Sous-agent' }
+    case 'call': return { code: `call-${step.part}`, label: CALL_LABELS[step.part] }
+    case 'subagent': return step.parent === undefined
+      ? { code: `call-${step.part}`, label: CALL_LABELS[step.part] }
+      : { code: 'subagent', label: 'Sous-agent' }
     default: {
       const connector = step.server === undefined ? 'Outil' : access.label?.(step.server) ?? step.server
       return { code: 'tool', label: `${connector} : ${step.tool ?? ''}` }
@@ -747,7 +808,7 @@ export function servedTrace(
   const shown = (step: StoredStep): boolean => step.origins.every(origin => readable(origin, trace, access))
   const steps = kept.map((step): ServedStep => {
     const base = {
-      id: step.id, part: step.part, type: step.type, at: step.at,
+      id: step.id, part: step.part, type: servedType(step), at: step.at,
       ...(step.durationMs === undefined ? {} : { durationMs: step.durationMs }),
     }
     // Masked: its id, and why; nothing else of it.
@@ -781,7 +842,7 @@ export function servedTrace(
     : 'masked' in served
       ? { masked: true, code: served.code }
       : {
-        type: open.type, sinceMs: Math.max(0, now.getTime() - Date.parse(open.at)), code: served.code, label: served.label,
+        type: servedType(open), sinceMs: Math.max(0, now.getTime() - Date.parse(open.at)), code: served.code, label: served.label,
         ...(served.tool === undefined ? {} : { tool: served.tool }),
       }
   return {

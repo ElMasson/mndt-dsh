@@ -960,13 +960,17 @@ export function servedMessage(
  * route), and without the breakdown itself.
  */
 function withVisibleSteps(turn: Turn): Turn {
-  const { traceHidden, ...rest } = turn
-  if (traceHidden === undefined || rest.traceSteps === undefined) return rest
+  const { traceHidden, traceReasoningKinds, traceReasoning: _stored, ...rest } = turn
   const helpShown = rest.help !== undefined && helpRevealed(rest.help)
   const councilShown = rest.council !== undefined && councilRevealed(rest.council)
+  // A reasoning step the reader may learn of: none of the help or the council, or theirs once revealed.
+  const reasoning = (traceReasoningKinds ?? []).some(kind => kind === 'plain'
+    || (kind === 'help' && helpShown) || (kind === 'council' && councilShown) || (kind === 'both' && helpShown && councilShown))
+  const withReasoning = reasoning ? { ...rest, traceReasoning: true as const } : rest
+  if (traceHidden === undefined || rest.traceSteps === undefined) return withReasoning
   const hidden = (helpShown ? 0 : traceHidden.help) + (councilShown ? 0 : traceHidden.council)
     + (helpShown && councilShown ? 0 : traceHidden.both)
-  return { ...rest, traceSteps: Math.max(0, rest.traceSteps - hidden) }
+  return { ...withReasoning, traceSteps: Math.max(0, rest.traceSteps - hidden) }
 }
 
 /** @param message - a stored message. @returns it without the peers and members not revealed yet. */

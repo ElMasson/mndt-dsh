@@ -561,13 +561,24 @@ export class DshTurnRunner implements TurnEngine {
     let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS
     // Set once the trace's capture threw: the rest of the turn runs without it.
     let traceFailed = false
+    // The turn's session, the engine's calls under it (the workflow's children), and any agent
+    // a call delegated to, at any depth: its trace tells the calls from real sub-agents.
+    const lineage = new Set<string>([sessionId])
     const stopEvents = this.#ctx.on('session/event', (session, event) => {
-      if (session.header.id !== sessionId && session.header.parentSession !== sessionId) return
+      const id = session.header.id
+      const parent = session.header.parentSession
+      if (!lineage.has(id)) {
+        if (parent === undefined || !lineage.has(parent)) return
+        lineage.add(id)
+      }
       // The turn's trace (traces.ts): a capture that fails never fails the turn, and is said without content.
       if (input.trace !== undefined && !traceFailed) {
         try {
           const data = (event as unknown as { data?: unknown }).data
-          input.trace({ type: event.type, data }, { id: session.header.id, child: session.header.id !== sessionId })
+          input.trace({ type: event.type, data }, {
+            id, child: id !== sessionId,
+            ...(id !== sessionId && parent !== undefined && parent !== sessionId ? { parent } : {}),
+          })
         } catch (error) {
           traceFailed = true
           warnOperator(this.#ctx, `mndt: trace of turn ${input.turnId} not kept past this point (${error instanceof Error ? error.name : 'unknown'})`)
