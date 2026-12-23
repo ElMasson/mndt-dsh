@@ -101,7 +101,7 @@ async function bench() {
     identity: {
       tokens: {
         owner: { user: owner }, operator: { user: operator }, viewer: { user: viewer },
-        outsider: { user: outsider }, admin: { user: admin },
+        outsider: { user: outsider }, admin: { user: admin }, stranger: { user: 'inconnu@datanalysis.re' },
       },
     },
     grants: {
@@ -127,6 +127,19 @@ async function bench() {
 }
 
 const WEEKLY = { title: 'Relance des impayés', instructions: 'Fais le point des factures impayées.', cadence: { every: 'week', days: [1], at: '08:00' }, eurPerRun: 0.4 }
+
+describe('GET /schedules serves the space\'s zone', () => {
+  it('beside the list, even empty: a member with no readable task gets the zone and nothing else; a person with no role reads no task', async () => {
+    const b = await bench()
+    const answer = await b.call('GET', '/schedules', 'viewer')
+    expect(answer.status).toBe(200)
+    expect(answer.body).toEqual({ schedules: [], timeZone: ZONE })
+    // A person with no role: the API never refused this route to them (the sign-in list, rendered from
+    // the roles, keeps them out before it); they still read no task, and now the zone, as before + zone.
+    const stranger = await b.call('GET', '/schedules', 'stranger')
+    expect([stranger.status, stranger.body]).toEqual([200, { schedules: [], timeZone: ZONE }])
+  })
+})
 
 describe('a propose_schedule card', () => {
   it('is asked from a channel turn only; the host names its agent, its destination and its title', async () => {

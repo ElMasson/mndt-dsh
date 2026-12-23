@@ -1526,7 +1526,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           .filter(schedule => channelId === undefined || scheduleChannel(schedule, snapshot) === channelId)
           .filter(schedule => agentId === undefined || schedule.agentId === agentId)
           .map(schedule => servedSchedule(schedule, reader, snapshot))
-        return respond(200, { schedules })
+        // The space's zone beside the list, even empty: the same for everyone, nothing of a task (B's screen).
+        return respond(200, { schedules, timeZone: zone })
       }
       const scheduleRoute = /^\/schedules\/([^/]+)(?:\/(pause|resume|run))?$/.exec(path)
       if (scheduleRoute !== null && ((request.method === 'POST' && scheduleRoute[2] !== undefined) || (request.method === 'DELETE' && scheduleRoute[2] === undefined))) {
