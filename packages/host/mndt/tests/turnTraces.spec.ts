@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { MemoryStore, servedMessage, WorkbenchService } from '../src/core/index.ts'
 import type { Message, PriceGrid, TurnMemory } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
-import { TurnScheduler } from '../src/turns.ts'
+import { TurnScheduler, TurnStopped } from '../src/turns.ts'
 import type { TurnInput, TurnOutput } from '../src/turns.ts'
 import { MASKED } from '../src/connections/mask.ts'
 import {
@@ -391,13 +391,19 @@ describe('through the API and the scheduler', () => {
     return { text: 'voilà' }
   }
 
-  async function bench(options: { dataDir?: string; memory?: TurnMemory; noteText?: () => string | undefined } = {}) {
+  async function bench(options: { stopped?: true; dataDir?: string; memory?: TurnMemory; noteText?: () => string | undefined } = {}) {
     const dataDir = options.dataDir ?? await scratch()
     const warned: string[] = []
     const rights = { reads: 0 }
     const service = new WorkbenchService({ store: new MemoryStore() })
-    const turns = new TurnScheduler({
-      service, engine: { run: tracing }, prices, dataDir, warn: (line) => { warned.push(line) },
+    // Stopped by a person once it has read: the runner says what it used.
+    const stopping = async (input: TurnInput): Promise<TurnOutput> => {
+      await tracing(input)
+      turns.stop({ channelId: input.channel.id, agentId: input.agent.id })
+      throw new TurnStopped({ input: 1_000_000, output: 0 })
+    }
+    const turns: TurnScheduler = new TurnScheduler({
+      service, engine: { run: options.stopped === true ? stopping : tracing }, prices, dataDir, warn: (line) => { warned.push(line) },
       spaceServer: server => server === 'dolibarr',
       ...(options.memory === undefined ? {} : { memory: async () => options.memory as TurnMemory }),
     })
@@ -442,6 +448,15 @@ describe('through the API and the scheduler', () => {
     // The space's Dolibarr and what came before it: theirs; the actor's Qonto and all after it: masked.
     expect(theirs.steps.map(step => 'masked' in step)).toEqual([false, false, true, true])
     expect(JSON.stringify(theirs)).not.toMatch(/solde personnel|raisonnement privé/)
+  })
+
+  it('a turn stopped midway keeps its trace and what it cost', async () => {
+    const { turns, call, channel, dataDir } = await bench({ stopped: true })
+    await call('actor', 'POST', `/channels/${channel}/messages`, { text: '@alpha la banque ?' })
+    await turns.settled()
+    const [message] = (await call('actor', 'GET', `/channels/${channel}/messages`)).body.messages as [Message]
+    expect(message.turns?.[0]).toMatchObject({ status: 'cancelled', reason: 'Tour arrêté.', traceSteps: 4, eur: 1, tokens: { input: 1_000_000 } })
+    expect(await readdir(join(dataDir, 'traces', channel))).toEqual([`${message.turns?.[0]?.id ?? ''}.json`])
   })
 
   it('no way round for the owner: not a member, 404; a member removed since, 404', async () => {

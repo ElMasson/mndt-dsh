@@ -148,6 +148,25 @@ export class TurnBudgetReached extends Refusal {
   }
 }
 
+/** A call stopped with its turn, with what it had already used: its last message, never finished, is not counted by its provider. */
+export class TurnStopped extends Error {
+  readonly tokens: NonNullable<Mission['tokens']>
+  constructor(tokens: NonNullable<Mission['tokens']>) {
+    super('turn stopped')
+    this.name = 'TurnStopped'
+    this.tokens = tokens
+  }
+}
+
+/**
+ * @param error - what a call threw. @param price - its route's price.
+ * @returns what it had used when it was cut, by its bound or by a stop.
+ */
+function usedWhenCut(error: unknown, price: ModelPrice | undefined): { tokens?: NonNullable<Mission['tokens']>; eur?: number } {
+  if (!(error instanceof TurnBudgetReached || error instanceof TurnStopped) || error.tokens.input + error.tokens.output === 0) return {}
+  return { tokens: error.tokens, ...(price === undefined ? {} : { eur: eurOf(error.tokens, price) }) }
+}
+
 /**
  * The engine's codes for a model route that could not be reached: the
  * connection (TRANSPORT), a time-out (TIMEOUT), the server's 5xx (SERVER), each
@@ -513,7 +532,10 @@ export class TurnScheduler {
       } catch (error) {
         // A stop is not the worker's failure: the step says the turn was stopped.
         if (stopped(error)) {
-          steps.push({ role: 'worker', agentId: worker.id, verdict: 'skipped', notes: ['tour arrêté'] })
+          steps.push({
+            role: 'worker', agentId: worker.id, verdict: 'skipped', notes: ['tour arrêté'],
+            ...usedWhenCut(error, priceOf(prices, call.played(worker, `w${index + 1}`))),
+          })
           throw error
         }
         // The bound's sentence is the host's; anything else is said by its kind, its words to the log.
@@ -554,7 +576,10 @@ export class TurnScheduler {
       return { output: synthesis.output }
     } catch (error) {
       if (stopped(error)) {
-        steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'] })
+        steps.push({
+          role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'],
+          ...usedWhenCut(error, priceOf(prices, call.played(synthesizer, 's'))),
+        })
         throw error
       }
       // Refused at the call itself (its route marked since, its fallback over a ceiling), or
@@ -672,12 +697,13 @@ export class TurnScheduler {
             }
           }
         } catch (error) {
+          const price = priceOf(prices, call.played(peer, `h${index}${slot.toLowerCase()}`))
           if (stopped(error)) {
+            other += usedWhenCut(error, price).eur ?? 0
             help = { ...help, state: 'done', skipped: [...help.skipped, { slot, agentId: peer.id, reason: 'tour arrêté', reasonKind: 'cancelled' }], eur: spent() }
             await save()
             throw error
           }
-          const price = priceOf(prices, call.played(peer, `h${index}${slot.toLowerCase()}`))
           if (error instanceof TurnBudgetReached && price !== undefined) other += eurOf(error.tokens, price)
           const failed = turnFailure(error, this.#log, 'a peer\'s advice failed')
           help = { ...help, skipped: [...help.skipped, { slot, agentId: peer.id, reason: failed.reason, reasonKind: failed.kind }] }
@@ -721,8 +747,13 @@ export class TurnScheduler {
         other += read.eur ?? 0
         return parseHelpReading(read.output.text)
       } catch (error) {
-        if (stopped(error)) throw error
         const price = priceOf(prices, call.played(asker, `hr${index}`))
+        if (stopped(error)) {
+          other += usedWhenCut(error, price).eur ?? 0
+          help = { ...help, eur: spent() }
+          await save()
+          throw error
+        }
         if (error instanceof TurnBudgetReached && price !== undefined) other += eurOf(error.tokens, price)
         return { refused: turnFailure(error, this.#log, 'a help reading failed').reason }
       }
@@ -812,7 +843,14 @@ export class TurnScheduler {
           },
         }
       } catch (error) {
-        if (stopped(error)) throw error
+        if (stopped(error)) {
+          // What it used counts for its agent, by its slot as any other call of a member.
+          const slot = /^c[pc]([a-d])$/.exec(suffix)?.[1]?.toUpperCase() as CouncilSlot | undefined
+          const { eur } = usedWhenCut(error, price)
+          skip(who, { refused: 'tour arrêté', ...(eur === undefined ? {} : { eur }) }, slot)
+          await save()
+          throw error
+        }
         const reason = turnFailure(error, this.#log, 'a council call failed').reason
         return error instanceof TurnBudgetReached && price !== undefined
           ? { refused: reason, eur: eurOf(error.tokens, price) }
@@ -1062,6 +1100,15 @@ export class TurnScheduler {
       const tokens = sumTokens(live)
       return { steps: [...live], ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
     }
+    // What every call of the turn used, the one a stop cut included: a stopped turn without steps records it.
+    const paidCalls: Pick<TurnStep, 'tokens' | 'eur'>[] = []
+    const stoppedSoFar = (): Partial<Pick<Turn, 'steps' | 'eur' | 'tokens'>> => {
+      if (live !== undefined && live.length > 0) return spentSoFar()
+      const calls = paidCalls as TurnStep[]
+      const eur = sumEur(calls)
+      const tokens = sumTokens(calls)
+      return { ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
+    }
     // The routes a step found unreachable and left for their fallback.
     const fell = new Set<string>()
     const fellSoFar = (): Partial<Pick<Turn, 'fallbackFrom'>> => (fell.size === 0 ? {} : { fallbackFrom: [...fell] })
@@ -1139,7 +1186,7 @@ export class TurnScheduler {
         reasonKind: kind,
         finishedAt,
         ...traced,
-        ...spentSoFar(),
+        ...stoppedSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
         ...memoryFields(remembered),
@@ -1332,11 +1379,18 @@ export class TurnScheduler {
           signal: controller.signal,
         }).catch(async (error: unknown) => {
           if (error instanceof RouteUnreachable) await service.noteRouteFailure(routeKey(player))
+          const used = usedWhenCut(error, price)
+          paidCalls.push(used)
+          // A check or a correction cut by a stop keeps its line; the other steps write their own.
+          if (error instanceof TurnStopped && live !== undefined && (suffix === 'r' || suffix.startsWith('v'))) {
+            live.push({ role: suffix === 'r' ? 'revision' : 'verifier', agentId: who.id, verdict: 'skipped', notes: ['tour arrêté'], ...used })
+          }
           throw error
         })
         await service.clearRouteUnreachable(routeKey(player))
         const eur = output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price)
         paid.set(who.id, (paid.get(who.id) ?? 0) + (eur ?? 0))
+        paidCalls.push({ ...(output.tokens === undefined ? {} : { tokens: output.tokens }), ...(eur === undefined ? {} : { eur }) })
         return {
           output,
           eur,

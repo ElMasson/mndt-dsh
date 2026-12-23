@@ -3,7 +3,7 @@ import { MemoryStore, spentThisMonth, WorkbenchService } from '../src/core/index
 import type { Message, PriceGrid, Turn } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
-import { TurnScheduler } from '../src/turns.ts'
+import { TurnScheduler, TurnStopped } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -319,6 +319,20 @@ describe('« conseil »: what C\'s review of 616afddc4a asked', () => {
     const own = [c?.framing, ...(c?.positions ?? []), ...(c?.critiques ?? []), ...(c?.skipped ?? [])]
       .filter(e => e?.agentId === stopped?.agentId).reduce((sum, e) => sum + (e?.eur ?? 0), 0)
     expect(spentThisMonth(messages, stopped?.agentId ?? '', new Date().toISOString())).toBeCloseTo(own, 9)
+  })
+
+  it('a call cut by a person\'s stop counts the same way', async () => {
+    const b = bench()
+    const t = await team(b)
+    b.engine.before = (input) => {
+      if (!input.turnId.endsWith('-cpb')) return
+      b.turns.stop({ channelId: t.channel, agentId: t.alpha })
+      throw new TurnStopped({ input: 50_000, output: 0 })
+    }
+    const { turn } = await ask(b, t.channel, '@alpha HT ou TTC ?')
+    expect(turn.status).toBe('cancelled')
+    const cut = turn.council?.skipped.find(s => s.slot === 'B')
+    expect(cut?.eur).toBeGreaterThan(0)
   })
 })
 

@@ -17,7 +17,7 @@ import { mkdir } from 'node:fs/promises'
 import { dateLine, instanceTimeZone } from './core/index.ts'
 import type { Mission, MissionResult } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
-import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
+import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached, TurnStopped } from './turns.ts'
 import { eurOf, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
@@ -144,7 +144,7 @@ export function defaultFrame(mission: Mission): string {
 
 /** The engine face the runner uses, structurally. */
 interface WorkflowEngineLike {
-  start(input: { script: string; meta: { name: string; description: string }; parent: unknown }): {
+  start(input: { script: string; meta: { name: string; description: string }; parent: unknown; signal: AbortSignal }): {
     readonly id: string
     readonly result: Promise<unknown>
     /** Awaits the script and its children's quiescence; idempotent. */
@@ -342,6 +342,8 @@ export class DshMissionRunner {
     // settled run carries no counters of its own, so they are summed here.
     const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     let overBudget = false
+    // Ends the run itself: disposing the root agent does not end a child whose model is answering.
+    const halt = new AbortController()
     // Its route could not be reached, by the engine's own code (after its retries).
     let routeDown = false
     const { outputCap } = limits
@@ -371,6 +373,7 @@ export class DshMissionRunner {
           if (bound !== undefined && boundPrice !== undefined && !overBudget && toolCalls > 0) {
             if (eurOf(usageTotals, boundPrice) + eurOf({ input: nextInput, output: outputCap }, boundPrice) > bound) {
               overBudget = true
+              halt.abort()
               void created.dispose()
             }
           }
@@ -404,6 +407,7 @@ export class DshMissionRunner {
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-mission', description: `mndt mission ${mission.kind}` },
         parent: created.agent,
+        signal: halt.signal,
       })
       const settled = await run.result.catch(async (error: unknown) => {
         if (routeDown && selection !== undefined) {
@@ -581,6 +585,8 @@ export class DshTurnRunner implements TurnEngine {
     // RESERVED_TOOL_RESULT_TOKENS by spill-policy); it writes up to the model's
     // own output cap (the routes' maxTokens, sent as max_completion_tokens).
     let overBudget = false
+    // Ends the run itself: disposing the root agent does not end a child whose model is answering.
+    const halt = new AbortController()
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS
@@ -630,6 +636,7 @@ export class DshTurnRunner implements TurnEngine {
             const next = eurOf({ input: nextInput, output: outputCap }, budget.price)
             if (eurOf(usage, budget.price) + next > budget.eur) {
               overBudget = true
+              halt.abort()
               void created.dispose()
             }
           }
@@ -654,14 +661,16 @@ export class DshTurnRunner implements TurnEngine {
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-turn', description: `@${input.agent.handle} in #${input.channel.name}` },
         parent: created.agent,
+        signal: AbortSignal.any([input.signal, halt.signal]),
       })
       const settled = await run.result.catch((error: unknown) => {
+        if (input.signal.aborted) throw new TurnStopped({ ...usage })
         if (overBudget) throw new TurnBudgetReached({ ...usage })
         // The workflow fails with its agent: the route's code, seen above, decides.
         if (route.unreachable) throw new RouteUnreachable(error instanceof Error ? error.message : String(error))
         throw error
       })
-      if (input.signal.aborted) throw new Error('turn stopped')
+      if (input.signal.aborted) throw new TurnStopped({ ...usage })
       if (overBudget) throw new TurnBudgetReached({ ...usage })
       if (failures.length > 0) throw route.unreachable ? new RouteUnreachable(failures.join('; ')) : new Error(failures.join('; '))
       const text = textOf(settled)
