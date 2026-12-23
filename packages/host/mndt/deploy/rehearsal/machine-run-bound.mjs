@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 /**
- * E of the 14th, replayed with the real engine on a running rehearsal stack: a
- * member's turn opens a page on their computer and waits before its capture
- * (fake-llm « sonde-pc-longue », 40 s); meanwhile its message is deleted (the turn
- * stops) and the owner's turn, queued behind, runs. The capture of the stopped
- * turn must never be taken on the owner's computer: it stays stopped, and the
- * owner's turn carries no computer activity.
+ * E of the 14th, on a running rehearsal stack. (1-4) A member's turn opens a page
+ * on their computer and waits before its capture (fake-llm « sonde-pc-longue »,
+ * 40 s); its message is deleted (the turn stops) and the owner's turn, queued
+ * behind, runs only once the stopped run, its call ended, lets the record go
+ * (pc-run-order); nothing on the owner's computer (pc-run-bound). (5) The run's
+ * token on this image's own connector, its record swapped during a call
+ * (pc-run-token-binds). (6) The engine's own path that gives the queue back
+ * before a computer call ends, its 60 s per tool call (pc-run-timeout-bound).
+ * (5) and (6) are KO on a version whose connector reads the record again.
  *
  *   machine-run-bound.mjs <project> <owner> <operator>
  *
  * Run by machines-checks.sh after its idle check: the owner's computer is stopped
  * then. Prints one OK or KO line per check; exit 1 when one is KO.
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 
 const [project, owner, operator] = process.argv.slice(2)
 if (!project || !owner || !operator) {
@@ -91,17 +94,32 @@ check('pc-run-record', record.startsWith('600 ') && connectorUids !== '' && conn
 const next = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav et pour moi, rien sur l ordinateur' })).body.message
 // The API's deletion (api.ts: POST …/messages/<id>/delete), which stops the message's turn.
 const deleted = await api('POST', `/channels/${room.id}/messages/${asked?.id}/delete`, operator, {})
-// 3. The owner's turn runs during the wait of the stopped call.
+// 3. In what order the record passes from the stopped run to the owner's (pc-run-order): the
+// actor of the published record, read every half second (never its token). The stopped run
+// keeps it until its call ended (its capture, after the connector's wait), and the owner's
+// run publishes only then: the owner's turn starts after the stopped call, never during it.
+const recordActor = () => inside('cat /state/actor/mission-actor.json 2>/dev/null | node -e "let t=\'\';process.stdin.on(\'data\',d=>t+=d).on(\'end\',()=>{try{process.stdout.write(String(JSON.parse(t).actor??\'\'))}catch{}})"')
+const seen = []
 let ownerTurn
-for (let i = 0; i < 60; i += 1) {
-  const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
-  ownerTurn = messages.find(message => message.id === next?.id)?.turns?.[0]
-  if (ownerTurn !== undefined && !['queued', 'running'].includes(ownerTurn.status)) break
-  await sleep(1000)
+for (let i = 0; i < 240; i += 1) {
+  const actor = recordActor()
+  const who = actor === operator ? 'member' : actor === owner ? 'owner' : 'none'
+  if (seen.at(-1)?.who === who) seen.at(-1).times += 1
+  else seen.push({ who, times: 1 })
+  if (i % 2 === 0) {
+    const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
+    ownerTurn = messages.find(message => message.id === next?.id)?.turns?.[0]
+    if (ownerTurn !== undefined && !['queued', 'running'].includes(ownerTurn.status)) break
+  }
+  await sleep(500)
 }
-const ownerDoneAfter = Math.round((Date.now() - openedAt) / 1000)
-check('pc-run-straddle', opened && deleted.status < 300 && ownerTurn?.status === 'done' && ownerDoneAfter < 38,
-  `the member's call opened its page (${opened}), its message deleted (${deleted.status}), the owner's turn ${ownerTurn?.status ?? 'absent'} ${ownerDoneAfter} s after the open, within the 40 s wait: the two turns overlap the call`)
+const order = seen.map(step => `${step.who}×${step.times}`).join(' → ')
+const firstOwner = seen.findIndex(step => step.who === 'owner')
+// The member's record held after the deletion answered, then none, then the owner's: never back to the member's.
+const ordered = deleted.status < 300 && seen[0]?.who === 'member' && seen[0].times >= 2
+  && firstOwner > 0 && seen.slice(firstOwner).every(step => step.who !== 'member') && ownerTurn?.status === 'done'
+check('pc-run-order', opened && ordered,
+  `the member's call opened its page (${opened}), its message deleted (${deleted.status}); the published record after the deletion: ${order}; the owner's turn ${ownerTurn?.status ?? 'absent'}: the owner's run published only once the stopped run, its call ended, had let go`)
 
 // 4. Past the wait: the stopped call tried its capture. Never on the owner's computer.
 await sleep(Math.max(0, 50_000 - (Date.now() - openedAt)))
@@ -116,6 +134,113 @@ check('pc-run-bound', ownerAfter === 'stopped' && activity.length === 0,
 // An operator log that cannot be read, or is empty, proves nothing: a KO, never an « absent ».
 check('pc-run-token-unseen', operatorRead.trim() !== '' && !tokenSeen,
   `the run's token in the workbench's or the fake model's logs: ${operatorRead.trim() === '' ? 'operator log empty or unreadable' : tokenSeen ? 'FOUND' : 'absent'}`)
+
+// 5. The run's token, proven on this image's own machine connector (pc-run-token-binds): the
+// probe starts its machine-mcp.mjs inside the workbench, on a record file of its own, against
+// the bench's API. It gives it the record of a real running turn of the member, asks one call
+// of two actions (open, then the capture after a wait), and during the wait puts in its place
+// the record of a real running turn of the owner. A connector that reads the record again at
+// each action (the 13th) takes the capture on the owner's computer; this version's keeps the
+// call's own run, whose token the API no longer serves (403 machine-run-ended): nothing on the
+// owner's. Turns held by fake-llm (« sonde-attente-<s> »); no token is ever printed.
+const recordWho = () => {
+  const actor = recordActor()
+  return actor === operator ? 'member' : actor === owner ? 'owner' : 'none'
+}
+const waitRecord = async (who, seconds) => {
+  for (let i = 0; i < seconds * 2; i += 1) {
+    if (recordWho() === who) return true
+    await sleep(500)
+  }
+  return false
+}
+const copyRecord = () => inside('cp /state/actor/mission-actor.json /tmp/probe-actor.json && chmod 600 /tmp/probe-actor.json && echo copied') === 'copied'
+const ownerBeforeProbe = await machineOf(owner)
+const holdMember = (await api('POST', `/channels/${room.id}/messages`, operator, { text: '@pcnav sonde-attente-25 tiens le dossier' })).body.message
+const memberHeld = await waitRecord('member', 60) && copyRecord()
+const connector = spawn('docker', ['exec', '-i', `${project}-workbench`, 'sh', '-c',
+  'set -a; [ -f /state/connectors/machine.env ] && . /state/connectors/machine.env; set +a; '
+  + 'export MACHINES_MODE=pc MNDT_ACTOR_FILE=/tmp/probe-actor.json MNDT_GATEWAY_SECRET_FILE=/run/secrets/mndt-gateway; '
+  + 'exec node /app/packages/host/mndt/deploy/machine-mcp.mjs'], { stdio: ['pipe', 'pipe', 'ignore'] })
+const answers = new Map()
+let buffered = ''
+connector.stdout.on('data', (chunk) => {
+  buffered += chunk
+  let line
+  while ((line = buffered.indexOf('\n')) >= 0) {
+    const text = buffered.slice(0, line); buffered = buffered.slice(line + 1)
+    try { const message = JSON.parse(text); if (message.id !== undefined) answers.set(message.id, message) } catch { /* not a message */ }
+  }
+})
+const send = message => connector.stdin.write(`${JSON.stringify(message)}\n`)
+const answerOf = async (id, seconds) => {
+  for (let i = 0; i < seconds * 2 && !answers.has(id); i += 1) await sleep(500)
+  return answers.get(id)
+}
+send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'machine-run-bound', version: '1' } } })
+const initialized = (await answerOf(1, 30))?.result !== undefined
+send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+const callStarted = Date.now()
+send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'machine_desktop_open', arguments: { url: 'https://example.org/sonde-jeton', wait_ms: 40000 } } })
+// The owner's turn, queued behind the member's held one: its run publishes once the member's ends.
+const holdOwner = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav sonde-attente-60 garde le dossier' })).body.message
+const ownerHeld = await waitRecord('owner', 60) && copyRecord()
+const replacedAfter = Math.round((Date.now() - callStarted) / 1000)
+const answered = await answerOf(2, 90)
+connector.stdin.end(); connector.kill()
+// A refusal comes back as the call's error (ToolRefusal), a served capture as its result.
+const failedCall = answered?.error !== undefined || answered?.result?.isError === true
+const words = String(answered?.error?.message ?? (answered?.result?.content ?? []).map(part => String(part.type === 'text' ? part.text ?? '' : `[${part.type}]`)).join(' '))
+  .replace(/\s+/g, ' ').slice(0, 160)
+const refused = failedCall && words.includes('ce tour est terminé')
+let ownerHeldTurn
+for (let i = 0; i < 90; i += 1) {
+  const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
+  ownerHeldTurn = messages.find(message => message.id === holdOwner?.id)?.turns?.[0]
+  if (ownerHeldTurn !== undefined && !['queued', 'running'].includes(ownerHeldTurn.status)) break
+  await sleep(1000)
+}
+const ownerAfterProbe = await machineOf(owner)
+const ownerActions = (ownerHeldTurn?.machineActivity ?? []).length
+check('pc-run-token-binds', ownerBeforeProbe === 'stopped' && initialized && memberHeld && ownerHeld && replacedAfter < 40
+  && refused && ownerAfterProbe === 'stopped' && ownerActions === 0,
+  `the image's machine-mcp.mjs (initialized ${initialized}) on the member's running turn's record (${memberHeld}); replaced by the owner's running turn's ${ownerHeld ? `${replacedAfter} s into the call's 40 s wait` : 'never'}; the capture: ${answered === undefined ? 'no answer' : `${failedCall ? 'refused' : 'served'} « ${words} »`}; the owner's computer ${ownerBeforeProbe} → ${ownerAfterProbe}, the owner's turn ${ownerHeldTurn?.status ?? 'absent'} with ${ownerActions} computer action(s)`)
+void holdMember
+inside('rm -f /tmp/probe-actor.json')
+
+// 6. The same, on the real engine's own path that gives the queue back before a computer call
+// ends (pc-run-timeout-bound): a call longer than the engine's 60 s per MCP tool call
+// (mcp-client DEFAULT_TOOL_CALL_TIMEOUT_MS; the connector does not stop on the cancel) times
+// out, the member's turn ends, the owner's held turn runs; the connector, still in its wait,
+// then takes its capture. With the record read again (13th): on the owner's computer. With
+// the call's own run (this version): refused, nothing on the owner's.
+const ownerBeforeLate = await machineOf(owner)
+const lateOpensBefore = (fakeLog().match(/^fake-llm machine-open-late$/gm) ?? []).length
+const late = (await api('POST', `/channels/${room.id}/messages`, operator, { text: '@pcnav ouvre la page sonde-pc-delai' })).body.message
+let lateOpened = false
+for (let i = 0; i < 90 && !lateOpened; i += 1) {
+  lateOpened = (fakeLog().match(/^fake-llm machine-open-late$/gm) ?? []).length > lateOpensBefore
+  if (!lateOpened) await sleep(1000)
+}
+const lateOpenedAt = Date.now()
+const holdLate = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav sonde-attente-45 garde le dossier encore' })).body.message
+// The owner's run publishes before the connector's 75 s wait ends: the capture comes during it.
+const ownerDuringLate = await waitRecord('owner', 90)
+const ownerPublishedAfter = Math.round((Date.now() - lateOpenedAt) / 1000)
+let lateTurn
+let holdLateTurn
+for (let i = 0; i < 150; i += 1) {
+  const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
+  lateTurn = messages.find(message => message.id === late?.id)?.turns?.[0]
+  holdLateTurn = messages.find(message => message.id === holdLate?.id)?.turns?.[0]
+  if (holdLateTurn !== undefined && !['queued', 'running'].includes(holdLateTurn.status) && Date.now() - lateOpenedAt > 85_000) break
+  await sleep(1000)
+}
+const ownerAfterLate = await machineOf(owner)
+const lateActions = (holdLateTurn?.machineActivity ?? []).length
+check('pc-run-timeout-bound', ownerBeforeLate === 'stopped' && lateOpened && ownerDuringLate && ownerPublishedAfter < 75
+  && ownerAfterLate === 'stopped' && lateActions === 0,
+  `the member's call (75 s wait) opened (${lateOpened}), the engine's 60 s timeout let the member's turn end (${lateTurn?.status ?? 'absent'}); the owner's held run published ${ownerDuringLate ? `${ownerPublishedAfter} s after the open, before the capture` : 'never'}; the owner's computer ${ownerBeforeLate} → ${ownerAfterLate}, the owner's turn ${holdLateTurn?.status ?? 'absent'} with ${lateActions} computer action(s)`)
 
 // After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
 const copies = (operatorLog()

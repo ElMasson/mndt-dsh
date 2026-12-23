@@ -47,8 +47,10 @@ pc-isolation
 pc-run-bound
 pc-run-record
 pc-run-setup
-pc-run-straddle
+pc-run-order
 pc-run-token-unseen
+pc-run-token-binds
+pc-run-timeout-bound
 pc-runtime
 pc-start
 pc-tenant

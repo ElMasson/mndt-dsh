@@ -195,13 +195,16 @@ function contextOf(asked) {
 function machineCall(messages) {
   const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
   const mention = asked.split('Message qui te mentionne').at(1) ?? ''
-  if (!mention.includes('sonde-pc-longue')) return undefined
+  // « sonde-pc-delai »: the same, its wait past the engine's 60 s per tool call (mcp-client
+  // DEFAULT_TOOL_CALL_TIMEOUT_MS): the call times out, the turn ends while the connector still waits.
+  const late = mention.includes('sonde-pc-delai')
+  if (!mention.includes('sonde-pc-longue') && !late) return undefined
   if (messages.some(message => message.role === 'tool')) {
     console.log(`fake-llm machine-result: ${messages.filter(message => message.role === 'tool').map(message => textOf(message.content).replace(/\s+/g, ' ').slice(0, 200)).join(' | ')}`)
     return undefined
   }
-  console.log('fake-llm machine-open')
-  return { id: 'call_pc_0', type: 'function', function: { name: 'mcp__machine__machine_desktop_open', arguments: JSON.stringify({ url: 'https://example.org/', wait_ms: 40000 }) } }
+  console.log(late ? 'fake-llm machine-open-late' : 'fake-llm machine-open')
+  return { id: 'call_pc_0', type: 'function', function: { name: 'mcp__machine__machine_desktop_open', arguments: JSON.stringify({ url: 'https://example.org/', wait_ms: late ? 75000 : 40000 }) } }
 }
 
 /** @param messages - the request's messages. @param tag - the probe. Logs every tool result, by the tool it answers. */
@@ -369,6 +372,14 @@ createServer((req, res) => {
     }
     if (slow) {
       setTimeout(respond, 150_000)
+      return
+    }
+    // « sonde-attente-<s> » in the message that mentions the agent (machine-run-bound.mjs,
+    // pc-run-token-binds): a plain answer after s seconds, so a run holds the record that long.
+    const held = /sonde-attente-(\d{1,3})/.exec(userText.split('Message qui te mentionne').at(1) ?? '')
+    if (held !== null && call === undefined) {
+      console.log(`fake-llm held ${calls}: ${held[1]} s`)
+      setTimeout(respond, Number(held[1]) * 1000)
       return
     }
     respond()
