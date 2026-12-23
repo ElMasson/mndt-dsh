@@ -133,6 +133,8 @@ describe('the host never asks a reasoning effort', () => {
     'deploy/rehearsal/fake-llm.mjs': 'logs the effort each call sent (rehearse.sh scaleway-reasoning-none)',
     'deploy/rehearsal/rehearse.sh': 'checks those logs (scaleway-reasoning-none)',
     'deploy/rehearsal/expected-checks-rehearse.txt': 'names that check',
+    'deploy/llm/measure-reasoning-low.mjs': 'the measure of « low » against « none », run by hand on the server (--pay), never by the product',
+    'src/runner.ts': 'asks « low » for a drafting call (TurnInput.reasoning) only when the model declares that level (modelLimits efforts), and nothing otherwise',
   }
   /**
    * Literals a file may hold, and nothing else of the kind: a turn's trace (src/traces.ts)
@@ -141,7 +143,13 @@ describe('the host never asks a reasoning effort', () => {
    * identifier or an effort, still bites.
    */
   const LITERALS: Readonly<Record<string, readonly string[]>> = {
-    'src/traces.ts': ["'reasoning'", "'reasoning-chunks'"],
+    'src/traces.ts': ["'reasoning'", "'reasoning-chunks'", 'reasoningKinds'],
+    // A turn's record says which reflections its trace holds (traces.ts reasoningKinds), for the screen.
+    'src/core/types.ts': ['traceReasoningKinds', 'traceReasoning'],
+    'src/core/conversation.ts': ['traceReasoningKinds', 'traceReasoning', 'withReasoning', 'const reasoning =', 'reasoning ?'],
+    // The same record, and the one ask of an effort: « low » on a drafting call (model-roles.ts draftingStep),
+    // which the runner sends only where the model offers it.
+    'src/turns.ts': ['traceReasoningKinds', 'reasoningKinds', 'const reasoning =', 'reasoning.length', ': reasoning }', "reasoning?: 'low'", "reasoning: 'low' as const"],
   }
   const COMMENT = /^\s*(\/\/|\/\*|\*|#)/
   const SPOKEN = /effort|thinking|reasoning/i
