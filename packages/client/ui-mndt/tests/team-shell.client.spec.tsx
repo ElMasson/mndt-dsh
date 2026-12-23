@@ -1050,10 +1050,10 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     expect(saved).toEqual([])
   })
 
-  it('without a served zone, the page says « heure de l\'instance », never a guessed place', async () => {
+  it('without a served zone, the hours are said to be the computer\'s, never a guessed place (23/12)', async () => {
     fireEvent.click(within(await open(true)).getByRole('button', { name: 'Tâches planifiées' }))
     await screen.findAllByTestId('scheduled-row')
-    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures de cette page : heure de l\'instance.')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton ordinateur.')
   })
 
   it('a refused hour, or one that cannot be read, is said in a fixed sentence; nothing malformed is sent', async () => {

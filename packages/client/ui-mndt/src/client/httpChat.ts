@@ -173,11 +173,13 @@ export function createHttpChat(
     machineMembers: async () => get<unknown>('/machines/members'),
     schedules: async (query) => {
       const at = 'channelId' in query ? `?channelId=${id(query.channelId)}` : 'agentId' in query ? `?agentId=${id(query.agentId)}` : ''
-      const body = await get<{ schedules?: unknown }>(`/schedules${at}`)
+      const body = await get<{ schedules?: unknown; timeZone?: unknown }>(`/schedules${at}`)
       const rows: unknown = body.schedules
       // A body that is no list is not served (C, 11/12 and on #211): refused, never read as « no task ».
       if (!Array.isArray(rows)) throw new ChatRefusal('the task list is not readable', 502, 'unreadable')
-      return rows.map((row: unknown) => row)
+      // The space's zone, served beside the list (23/12): carried with it, checked where it is read.
+      const listed: unknown[] = rows.map((row: unknown) => row)
+      return body.timeZone === undefined ? listed : Object.assign(listed, { timeZone: body.timeZone })
     },
     pauseSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/pause`, {}) },
     resumeSchedule: async (scheduleId) => { await post<Record<string, unknown>>(`/schedules/${id(scheduleId)}/resume`, {}) },

@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatChannel, ChatMessage } from '../src/client/chat.ts'
 import { chatFrench } from '../src/client/chatLocales.ts'
 import { CollabPage } from '../src/client/CollabPage.tsx'
-import type { MemberRow, MndtFace, PageStateRow } from '../src/client/face.ts'
+import type { MemberRow, MissionRow, MndtFace, PageStateRow } from '../src/client/face.ts'
 import { createMockChat } from '../src/client/mockChat.ts'
+import { createHttpChat } from '../src/client/httpChat.ts'
 import { indentOf, stepName } from '../src/client/turnTrace.tsx'
 import type { ScheduleFace } from '../src/client/schedule.tsx'
 import { ScheduledScreen } from '../src/client/scheduledScreen.tsx'
@@ -216,6 +217,68 @@ describe('Tâches planifiées: no hour before the space\'s zone is known', () =>
     )
     await screen.findByTestId('scheduled-last')
     expect(screen.queryByTestId('scheduled-zone-wait')).toBeNull()
+  })
+})
+
+describe('Tâches planifiées: a browser hour is never said to be the space\'s', () => {
+  // 05:00 UTC: 14:00 in Tokyo; the test browser is not in Tokyo, so 14:00 can only come from the space.
+  const ran = '2026-12-23T05:00:00.000Z'
+  const taskRow = (zone?: string): Record<string, unknown> => ({
+    id: 'sch_1', title: 'Point', agentId: 'agt_1', state: 'active', nextRuns: [], lastRunAt: ran,
+    ...(zone === undefined ? {} : { timeZone: zone }),
+    destination: { kind: 'lane', member: you }, can: { pause: false, resume: false, delete: false, run: false },
+  })
+  const listed = (rows: readonly unknown[], zone?: string): readonly unknown[] =>
+    (zone === undefined ? rows : Object.assign([...rows], { timeZone: zone }))
+  const open = (face: ScheduleFace, missions?: readonly MissionRow[], owner = false): void => {
+    const api = { automations: async () => { throw new Error('404') } }
+    render(
+      <ScheduledScreen
+        api={api as never} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} automations={owner}
+        missions={missions} tasks={{ face, agents: [], where: () => 'ma lane' }}
+      />,
+    )
+  }
+
+  it('a member, not the owner: the zone served beside the list puts the hours in the space\'s zone', async () => {
+    expect(new Intl.DateTimeFormat('fr', { hour: '2-digit', timeZone: undefined }).resolvedOptions().timeZone).not.toBe('Asia/Tokyo')
+    open({ schedules: async () => listed([taskRow()], 'Asia/Tokyo') })
+    await screen.findByTestId('schedule-row')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures de cette page : heure de Asia/Tokyo.')
+    expect(screen.getByTestId('schedule-row').textContent).toMatch(/14:00/u)
+  })
+
+  it('a member with no task: the list\'s zone is still read, nothing in the browser\'s is announced', async () => {
+    open({ schedules: async () => listed([], 'Asia/Tokyo') })
+    await screen.findByText('Aucune tâche planifiée pour l\'instant.')
+    expect(screen.queryByTestId('scheduled-zone-wait')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/instance/u)
+  })
+
+  it('the zone absent everywhere: the hours stay, said as the computer\'s', async () => {
+    open({ schedules: async () => listed([taskRow()]) })
+    await screen.findByTestId('schedule-row')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton ordinateur.')
+    expect(document.body.textContent).not.toMatch(/instance/u)
+  })
+
+  it('the tasks cannot be read, the owner\'s recent runs shown: said as the computer\'s hours', async () => {
+    const mission: MissionRow = { id: 'msn_1', kind: 'briefing', prompt: 'Le point', status: 'done', createdBy: you, createdAt: ran, title: 'Briefing' }
+    open({ schedules: async () => { throw new Error('down') } }, [mission], true)
+    await screen.findByText('Briefing', { exact: false })
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton ordinateur.')
+    expect(document.body.textContent).not.toMatch(/instance/u)
+  })
+})
+
+describe('GET /schedules: the zone served beside the list reaches the page', () => {
+  const served = (body: unknown) => async (): Promise<Response> => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  it('carried with the list, even an empty one; absent, nothing is made up', async () => {
+    const zoned = await createHttpChat(served({ schedules: [], timeZone: 'Asia/Tokyo' })).schedules?.({})
+    expect(zoned).toHaveLength(0)
+    expect(zoned?.timeZone).toBe('Asia/Tokyo')
+    const bare = await createHttpChat(served({ schedules: [] })).schedules?.({})
+    expect(bare?.timeZone).toBeUndefined()
   })
 })
 

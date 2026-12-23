@@ -266,6 +266,12 @@ export class ChatRefusal extends Error {
   }
 }
 
+/**
+ * The tasks as `GET /schedules` serves them, and the space's zone served beside the list (open to every
+ * member, even with no task): read through `timeZone`, unknown until checked (zoneOf).
+ */
+export type ScheduleListing = readonly unknown[] & { readonly timeZone?: unknown }
+
 /** The channel routes the page uses. Each call throws with the Host's reason when refused. */
 export interface ChatFace {
   /** The reader's channels, the solo lane first. */
@@ -345,7 +351,7 @@ export interface ChatFace {
    * The scheduled tasks a channel receives, or an agent runs (`GET /schedules?channelId=` or
    * `?agentId=`), as served: read row by row by the page. Optional: the team page only.
    */
-  schedules?(query: ScheduleQuery): Promise<readonly unknown[]>
+  schedules?(query: ScheduleQuery): Promise<ScheduleListing>
   /** Pause, resume or delete a task (`POST /schedules/:id/pause|resume`, `DELETE /schedules/:id`). */
   pauseSchedule?(id: string): Promise<void>
   resumeSchedule?(id: string): Promise<void>

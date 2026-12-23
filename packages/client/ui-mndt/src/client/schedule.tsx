@@ -285,9 +285,11 @@ export function ScheduleList(props: {
   readonly inline?: { readonly zone: string | undefined } | undefined
   /** Called once each read ends, read or not: a screen waiting on the tasks never waits forever. */
   readonly onSettled?: (() => void) | undefined
+  /** The space's zone served beside the list (undefined when absent or not a zone). */
+  readonly onZone?: ((zone: string | undefined) => void) | undefined
   readonly t: ChatTranslate
 }): ReactNode {
-  const { face, t, onRows, onSettled } = props
+  const { face, t, onRows, onSettled, onZone } = props
   const [started, setStarted] = useState<string | undefined>(undefined)
   // One gesture at a time: a run costs, a second click before the first answer starts nothing.
   const inFlight = useRef(false)
@@ -306,6 +308,7 @@ export function ScheduleList(props: {
       const read = served.map(scheduleRowOf).filter((r): r is ScheduleRow => r !== undefined)
       setRows(read)
       onRows?.(read)
+      onZone?.(zoneOf(served.timeZone))
       setError(undefined)
     } catch (failure) {
       // A core without the route (before #161) serves no list: nothing to show, not an error.
@@ -317,7 +320,7 @@ export function ScheduleList(props: {
     } finally {
       onSettled?.()
     }
-  }, [face, key, t, onRows, onSettled])
+  }, [face, key, t, onRows, onSettled, onZone])
   useEffect(() => { void load() }, [load])
   // « en cours » goes away by itself; nothing is read again while nothing runs.
   useEffect(() => {
@@ -346,7 +349,8 @@ export function ScheduleList(props: {
   }
   if (rows === undefined && error === undefined) return undefined
   if (rows !== undefined && rows.length === 0 && error === undefined) return undefined
-  const zoneOf = (r: ScheduleRow): string | undefined => (props.inline === undefined ? r.timeZone : props.inline.zone ?? r.timeZone)
+  // A row's zone on screen: the page's own when inline (named apart from the module's zoneOf, which load reads).
+  const rowZone = (r: ScheduleRow): string | undefined => (props.inline === undefined ? r.timeZone : props.inline.zone ?? r.timeZone)
   const items = (
     <>
       {(rows ?? []).map((r) => {
@@ -362,8 +366,8 @@ export function ScheduleList(props: {
               {r.running ? <span className="mw-chip mw-chip-strong" data-testid="schedule-running">{t('scheduleRunning')}</span> : undefined}
             </p>
             <p className="mw-ctx-small mw-ctx-muted">
-              {r.nextRuns[0] === undefined || r.state === 'paused' ? '' : t('scheduleNextOne', { at: runTime(r.nextRuns[0], zoneOf(r)) })}
-              {r.lastRunAt === undefined ? '' : ` · ${t('scheduleLast', { at: runTime(r.lastRunAt, zoneOf(r)) })}${r.lastEur === undefined ? '' : `, ${euros(r.lastEur)}`}`}
+              {r.nextRuns[0] === undefined || r.state === 'paused' ? '' : t('scheduleNextOne', { at: runTime(r.nextRuns[0], rowZone(r)) })}
+              {r.lastRunAt === undefined ? '' : ` · ${t('scheduleLast', { at: runTime(r.lastRunAt, rowZone(r)) })}${r.lastEur === undefined ? '' : `, ${euros(r.lastEur)}`}`}
               {r.lastStatus === 'done' ? ` · ${t('scheduleLastDone')}` : ''}
               {/* Refused before any call (the agent's month ceiling, or a model with no price: the core
                   records both alike, task-runs.ts): not a failure, nothing is published, so the task says it. */}
