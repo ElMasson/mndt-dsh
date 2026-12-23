@@ -167,7 +167,7 @@ describe('a card in the feed', () => {
     const onDecide = vi.fn(async () => undefined)
     render(<WebCard you={undefined} card={card()} canDecide onDecide={onDecide} t={chatFrench} />)
     fireEvent.click(screen.getByRole('button', { name: 'Refuser' }))
-    expect(screen.getByRole('alert').textContent).toBe('Indiquez un motif de refus.')
+    expect(screen.getByRole('alert').textContent).toBe('Indique un motif de refus.')
     expect(onDecide).not.toHaveBeenCalled()
     fireEvent.change(screen.getByLabelText('Commentaire (obligatoire pour refuser)'), { target: { value: ' pas avant la revue ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Refuser' }))
@@ -228,7 +228,7 @@ describe('a card in the feed', () => {
 
   it('someone who may not decide is told so', () => {
     render(<WebCard you={undefined} card={card()} canDecide={false} onDecide={vi.fn()} t={chatFrench} />)
-    expect(screen.getByText('Vous ne pouvez pas décider de cette approbation.')).toBeTruthy()
+    expect(screen.getByText('Tu ne peux pas décider de cette approbation.')).toBeTruthy()
     expect(screen.queryByRole('button')).toBeNull()
   })
 })
@@ -426,7 +426,7 @@ describe('a card raised from a lane, for its member', () => {
   })
   it('in a team channel without origin, the usual sentence', () => {
     render(<WebCard you={undefined} card={card()} canDecide={false} onDecide={vi.fn()} channel={{ ...lane, kind: 'team' }} t={chatFrench} />)
-    expect(screen.getByTestId('card-raised').textContent).toBe('Vous ne pouvez pas décider de cette approbation.')
+    expect(screen.getByTestId('card-raised').textContent).toBe('Tu ne peux pas décider de cette approbation.')
   })
 })
 

@@ -73,7 +73,7 @@ describe('the space\'s domains', () => {
       const blind = faceOf({ domainImpact: async () => odd })
       await draw(blind)
       click('Retirer rh')
-      expect((await screen.findByTestId('domains-error')).textContent).toBe('Le changement n\'a pas été fait : réessayez dans un moment.')
+      expect((await screen.findByTestId('domains-error')).textContent).toBe('Le changement n\'a pas été fait : réessaie dans un moment.')
       expect(screen.queryByTestId('domain-confirm')).toBeNull()
     }
   })
@@ -94,7 +94,7 @@ describe('the space\'s domains', () => {
     for (const domains of [async () => ({}), async () => { throw new Error('10.0.0.4') }]) {
       cleanup()
       render(<DomainsScreen face={faceOf({ domains })} t={chatFrench} />)
-      expect((await screen.findByRole('alert')).textContent).toBe('Les domaines ne répondent pas pour l\'instant : réessayez dans un moment.')
+      expect((await screen.findByRole('alert')).textContent).toBe('Les domaines ne répondent pas pour l\'instant : réessaie dans un moment.')
       expect(screen.queryByText('Aucun domaine pour l\'instant.')).toBeNull()
     }
     expect(catalogueOf(null)).toBeUndefined()
@@ -139,7 +139,7 @@ describe('erasing a note for good', () => {
       expect(screen.getByTestId('memory-erase-confirm').textContent).toContain('à leur prochaine rotation')
     }
     click('Effacer définitivement')
-    expect((await screen.findByRole('alert')).textContent).toBe('La note n\'a pas été effacée : réessayez dans un moment.')
+    expect((await screen.findByRole('alert')).textContent).toBe('La note n\'a pas été effacée : réessaie dans un moment.')
     expect(screen.getByText('note n1')).toBeTruthy()
   })
   it('offered only when the host says so in so many words', async () => {

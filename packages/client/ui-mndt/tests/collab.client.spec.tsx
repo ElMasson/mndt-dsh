@@ -454,7 +454,7 @@ describe('the team channels of lot 1 in the page', () => {
     const list = await screen.findByTestId('chat-channels')
     expect(within(list).getByText('My lane')).toBeTruthy()
     // Said in the channel view and in the activity view alike.
-    expect(await screen.findAllByText('L\'espace ne répond pas. Vérifiez la connexion, puis réessayez.')).toHaveLength(2)
+    expect(await screen.findAllByText('L\'espace ne répond pas. Vérifie la connexion, puis réessaie.')).toHaveLength(2)
     expect(screen.queryByText(/the Host refused the call/u)).toBeNull()
     // Nobody was read: the rail does not name a « membre ».
     expect(screen.queryByTestId('presence')).toBeNull()
@@ -749,7 +749,7 @@ describe('the old team feed\'s uses, moved (27/11)', () => {
     const api = { ...noAutomations(), retryMission: async () => ({ ok: false, error: 'upstream sk-live-1' }) }
     render(<ScheduledScreen api={api as never} missions={missions} onLane={vi.fn()} title="Tâches planifiées" t={chatFrench} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Relancer' }))
-    expect((await screen.findByRole('alert')).textContent).toBe('Cela n\'a pas pu être fait : réessayez dans un moment.')
+    expect((await screen.findByRole('alert')).textContent).toBe('Cela n\'a pas pu être fait : réessaie dans un moment.')
   })
 
   it('a mandate lists its missions in Administration', async () => {

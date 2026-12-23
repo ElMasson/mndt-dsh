@@ -332,7 +332,7 @@ describe('« corrigé » only when the draft was replaced (#99)', () => {
 
   it('replaced absent (an older core): said as not checked, never « corrigé »', () => {
     render(<>{coordinatedTurn(turn([{ role: 'author', agentId: 'agt_1' }, issues, { role: 'revision', agentId: 'agt_1' }]), byId, chatFrench)}</>)
-    expect(screen.getByTestId('turn-unchecked').textContent).toBe('Correction non confirmée : lisez cette réponse comme non vérifiée.')
+    expect(screen.getByTestId('turn-unchecked').textContent).toBe('Correction non confirmée : lis cette réponse comme non vérifiée.')
     const line = screen.getByTestId('chat-turn-cost').textContent
     expect(line).not.toContain('corrigé')
     expect(line).not.toContain('vérifié par')
@@ -358,7 +358,7 @@ describe('the core\'s codes for a coordination refused (#100)', () => {
     expect(say('synthesizer-is-worker')).toBe('Le synthétiseur ne peut pas être un des travailleurs.')
     expect(say('budget-out-of-range')).toBe('Un tour parallèle coûte 5 € au plus.')
     expect(say('unknown-mode')).toBe('Cet espace ne connaît pas ce mode de réponse.')
-    expect(say('missing-fields')).toBe('Choisissez d\'abord les agents de ce mode.')
+    expect(say('missing-fields')).toBe('Choisis d\'abord les agents de ce mode.')
     expect(say('brand-new', 'the synthesizer is not one of the workers')).toBe('Le synthétiseur ne peut pas être un des travailleurs.')
   })
 

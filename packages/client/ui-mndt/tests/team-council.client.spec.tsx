@@ -143,8 +143,8 @@ describe('a council in the feed', () => {
     const council = read({ state: 'done', options, positions, critiques, decision: { kind: 'vote', tally: { 1: 1, 2: 1 } },
       escalation: { question: 'Relancer ou attendre ?', messageId: 'msg_9' } })
     render(<CouncilThread turn={turn({})} council={council} agents={byId} onAnswer={onAnswer} canAnswer t={chatFrench} />)
-    expect(screen.getByTestId('council-outcome').textContent).toBe('une question pour vous')
-    fireEvent.change(screen.getByRole('textbox', { name: 'Votre réponse' }), { target: { value: 'Relancez.' } })
+    expect(screen.getByTestId('council-outcome').textContent).toBe('une question pour toi')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Ta réponse' }), { target: { value: 'Relancez.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Répondre et clore ce fil' }))
     await waitFor(() => { expect(onAnswer).toHaveBeenCalledWith('Relancez.', 'msg_9') })
   })
@@ -179,10 +179,10 @@ describe('an unreadable choice keeps the council', () => {
 })
 
 describe('a question waiting is never hidden by « clos sans décision »', () => {
-  it('ended with an unanswered escalation: « une question pour vous » and its field', () => {
+  it('ended with an unanswered escalation: « une question pour toi » and its field', () => {
     const council = read({ state: 'done', options, positions, critiques, skipped: [{ reason: 'redémarrage' }], escalation: { question: 'Que retenir ?', messageId: 'msg_9' } })
     render(<CouncilThread turn={turn({})} council={council} agents={byId} onAnswer={vi.fn()} canAnswer t={chatFrench} />)
-    expect(screen.getByTestId('council-outcome').textContent).toBe('une question pour vous')
+    expect(screen.getByTestId('council-outcome').textContent).toBe('une question pour toi')
     expect(screen.getByRole('button', { name: 'Répondre et clore ce fil' })).toBeTruthy()
   })
 })

@@ -64,24 +64,24 @@ describe('a fact an agent proposes to remember', () => {
     expect(where({ kind: 'person', id: you })).toContain('Portée : Stéphane')
     expect(where({ kind: 'group', id: 'chn_1' })).toContain('Portée : # Compta')
     expect(where({ kind: 'agent', id: 'agt_1' })).toContain('Portée : @analyste')
-    expect(where({ kind: 'group', id: 'chn_secret' })).toContain('Portée : Un lieu que vous ne lisez pas')
-    expect(where({ kind: 'agent', id: 'agt_x' })).toContain('Portée : Un lieu que vous ne lisez pas')
+    expect(where({ kind: 'group', id: 'chn_secret' })).toContain('Portée : Un lieu que tu ne lis pas')
+    expect(where({ kind: 'agent', id: 'agt_x' })).toContain('Portée : Un lieu que tu ne lis pas')
   })
 
   it('not allowed by the core: greyed, with the reason; a reason it does not know blocks too', () => {
     // The domains' names, to the owner alone (C on #196): anyone else reads « a domain you do not hold ».
     draw(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
     expect(validate()?.disabled).toBe(true)
-    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que tu ne détiens pas.')
     expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
-    expect(screen.getByTestId('memory-proposal').textContent).toContain('lisible par : operator et plus · un domaine que vous ne détenez pas')
+    expect(screen.getByTestId('memory-proposal').textContent).toContain('lisible par : operator et plus · un domaine que tu ne détiens pas')
     draw(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }), true)
-    expect(screen.getByTestId('memory-refused').textContent).toBe('Vous n\'avez pas tous les domaines de son audience (finance).')
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Tu n\'as pas tous les domaines de son audience (finance).')
     expect(screen.getByTestId('memory-proposal').textContent).toContain('finance')
     for (const over of [{ refusedBecause: 'later' }, { refusedBecause: null }, { canApprove: false }, { canApprove: 'yes' }]) {
       draw(cardOf(company, over))
       expect(validate()?.disabled).toBe(true)
-      expect(screen.getByTestId('memory-refused').textContent).toBe('Vous ne pouvez pas valider cette proposition.')
+      expect(screen.getByTestId('memory-refused').textContent).toBe('Tu ne peux pas valider cette proposition.')
     }
     draw(cardOf(company, { canApprove: true }))
     expect(validate()?.disabled).toBe(false)
@@ -112,11 +112,11 @@ describe('the core\'s reasons, each in a fixed sentence', () => {
       'person-only': 'Une note personnelle se valide par la personne elle-même.',
       'member-only': 'Une note de canal se valide par un membre de ce canal.',
       'owner-or-admin': 'La mémoire d\'un agent ou une note d\'entreprise se valide par un owner ou un admin.',
-      'role-too-low': 'L\'audience demandée est au-dessus de votre rôle.',
+      'role-too-low': 'L\'audience demandée est au-dessus de ton rôle.',
       'author-only': 'Le déplacement d\'une note se valide par son auteur seul.',
-      'note-gone': 'La note à déplacer n\'existe plus, ou vous ne pouvez pas la lire.',
-      'memory-unavailable': 'La mémoire ne répond pas pour l\'instant : réessayez dans un moment.',
-      'toString': 'Vous ne pouvez pas valider cette proposition.',
+      'note-gone': 'La note à déplacer n\'existe plus, ou tu ne peux pas la lire.',
+      'memory-unavailable': 'La mémoire ne répond pas pour l\'instant : réessaie dans un moment.',
+      'toString': 'Tu ne peux pas valider cette proposition.',
     }
     for (const [code, sentence] of Object.entries(said)) {
       draw(cardOf(company, { canApprove: false, refusedBecause: code, error: 'texte du cœur' }))
@@ -125,7 +125,7 @@ describe('the core\'s reasons, each in a fixed sentence', () => {
     }
     // A domain missing, the audience's domains unknown: the bare sentence.
     draw(cardOf({ kind: 'fact', text: 'x', scope: { kind: 'person', id: you } }, { canApprove: false, refusedBecause: 'domain-missing' }))
-    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que tu ne détiens pas.')
   })
 })
 
@@ -245,7 +245,7 @@ describe('a memory card in the advanced page\'s thread (C on #196): the same car
     expect(validate()).toBeNull()
     await light(cardOf(company, { canApprove: false, refusedBecause: 'domain-missing' }))
     expect(validate()?.disabled).toBe(true)
-    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que vous ne détenez pas.')
+    expect(screen.getByTestId('memory-refused').textContent).toBe('Cette note demande un domaine que tu ne détiens pas.')
     expect(screen.getByTestId('chat-card').textContent).not.toContain('finance')
   })
 })
