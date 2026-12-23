@@ -955,6 +955,8 @@ export class WorkbenchService {
       createdBy: actor,
       visibility: mission.visibility,
       ...(mission.mandateId === undefined ? {} : { mandateId: mission.mandateId }),
+      // Its name, as the person read it; never its automation (the automation's failure count is its own).
+      ...(mission.title === undefined ? {} : { title: mission.title }),
     })
   }
   async listMissions(filter: MissionFilter = {}): Promise<readonly Mission[]> {
