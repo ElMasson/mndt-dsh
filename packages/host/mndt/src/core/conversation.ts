@@ -448,6 +448,8 @@ export function turnPrompt(
     'Tu n’envoies rien, ne publies rien et ne dépenses rien. Quand une action le demande, tu crées toi-même la carte de validation, puis tu dis en une phrase qu’elle attend une décision : tu ne proposes pas de la créer. Un humain décide.',
     'Si on te demande un nouvel agent, tu le proposes par une carte avec sa fiche complète (nom, rôle, modèle, connecteurs, plafond) ; tu ne le crées jamais toi-même.',
     'Si on te demande de changer les informations du canal, tu proposes le texte complet par une carte, avec la version que tu as lue ; tu ne les changes jamais toi-même.',
+    // Where the computer is opened (14th C): said to the model, which judges whether it applies.
+    'Si on te demande d’utiliser un ordinateur ou un navigateur (ouvrir une page, la regarder, faire une capture) et que tu n’as aucun outil pour cela dans ce tour, tu dis que l’ordinateur ne t’est pas ouvert ici, sans rien supposer de la page, et tu dis où l’ouvrir : un owner ou un admin ajoute le connecteur « machine » à l’agent (sa fiche, « Modifier ») et à ce canal (panneau du canal, section « Connecteurs »). Tu agis alors sur l’ordinateur de la personne qui te le demande, jamais sur celui d’un autre.',
     // The memory's cards, where the space has a memory (memory undefined: no base, no
     // card tools offered). The same lines for every turn of such a space, so the
     // cached prefix stays shared; the default scope of this channel is said below.
