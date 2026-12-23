@@ -565,7 +565,6 @@ export class DshTurnRunner implements TurnEngine {
       // The agent's own model, never the workstation default.
       agentOptions: { provider: input.agent.provider, model: input.agent.model, ...effort },
     }))
-    const limits = await modelLimits(this.#ctx, input.agent)
     // The cards of a step are filed in the thread of the turn it belongs to. Stopped during
     // the hand-over (or failing to publish): nothing published, the agent released, thrown.
     await publishOrRelease(this.#ctx, input.actor, input.runId ?? input.turnId, input.signal, created, unscope)
