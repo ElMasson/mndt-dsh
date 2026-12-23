@@ -28,7 +28,7 @@ import { isRefusal, publicFailure } from './public-failure.ts'
 import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
 import { dropTraces, liveTrace, readTrace, servedTrace } from './traces.ts'
 import type { TraceAccess } from './traces.ts'
-import { noteToolRefusal, runOfToken } from './machine-tools.ts'
+import { noteToolRefusal, readActor, runOfToken } from './machine-tools.ts'
 import { identityOf } from './identity.ts'
 import type { Headers, IdentityOptions } from './identity.ts'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
@@ -3186,11 +3186,14 @@ const RUN_ENDED = { error: 'ce tour est terminé : sa demande n’est plus reçu
  * @param headers - a request's headers.
  * @returns whether it names a run token (x-mndt-run-token, sent by the connectors with
  * the run they read once per call) that is not the running run's, or that belongs to
- * another run than the one it names (x-mndt-run). No token named: false (a screen, a test).
+ * another run than the one it names (x-mndt-run); or that names a run without a token
+ * while a run is published. Neither named (a screen: the gateway drops both): false.
  */
 async function runEnded(headers: Headers | undefined): Promise<boolean> {
   const token = headers?.['x-mndt-run-token']
-  if (token === undefined) return false
+  // A connector names a run (x-mndt-run) without its token while a run runs: an older
+  // copy of the approvals connector (create-tenant.sh not run). Refused, never filed.
+  if (token === undefined) return headers?.['x-mndt-run'] !== undefined && (await readActor()) !== undefined
   const running = await runOfToken(token)
   if (running === undefined) return true
   const run = headers?.['x-mndt-run']

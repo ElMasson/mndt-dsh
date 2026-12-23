@@ -10,7 +10,7 @@
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -302,7 +302,46 @@ describe('the cards and the helps of a finished run are refused, never filed as 
     const mixed = await post('/approvals', current, 'turn-1', { kind: 'publish', title: 'Publier', payload: {} })
     const staleHelp = await post('/help', stale, 'turn-1', { task: 't' })
     expect([staleCard.status, mixed.status, staleHelp.status]).toEqual([409, 409, 409])
+    // An older approvals connector (no token) during a run: refused too.
+    const older = await fetch(`${api}/approvals`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-email': owner, 'x-mndt-gateway': SECRET, 'x-mndt-run': 'turn-2' },
+      body: JSON.stringify({ kind: 'publish', title: 'Publier', payload: {} }),
+    })
+    expect(older.status).toBe(409)
     const legit = await post('/approvals', current, 'turn-2', { kind: 'publish', title: 'Publier', payload: {} })
     expect(legit.status).toBe(201)
+  })
+})
+
+describe('the hand-over between two runs', () => {
+  it('no record for 200 ms after a run ends: a call received meanwhile acts for nobody, the next run\'s actor least of all', async () => {
+    const machines = await sidecar()
+    const api = await product(machines.base)
+    const pc = connector({ MACHINES_MODE: 'pc', MNDT_API: api, MNDT_ACTOR_FILE: actorFile, MNDT_GATEWAY_SECRET_FILE: secretFile(), MACHINES_TOKEN: '' })
+    await publishActor(member, 'hand-1')
+    await clearActor()
+    const cleared = Date.now()
+    const next = publishActor(owner, 'hand-2')
+    // Emitted by the run that ended, received just after: the record is gone.
+    pc.send(1, 'tools/call', { name: 'machine_browser_open', arguments: { url: 'https://www.datanalysis.re' } })
+    const reply = await pc.reply(1)
+    await next
+    expect(Date.now() - cleared).toBeGreaterThanOrEqual(195)
+    expect(failed(reply)).toBe(true)
+    expect(machines.acted).toEqual([])
+  })
+})
+
+describe('the tools folder\'s copies are compared with the image\'s', () => {
+  it('a copy that differs or is missing is named; the same copies are not', async () => {
+    const { staleToolCopies, TOOL_COPIES } = await import('../src/tool-copies.ts')
+    const deploy = join(import.meta.dirname, '..', 'deploy')
+    const tools = mkdtempSync(join(tmpdir(), 'tools-'))
+    for (const [name, source] of TOOL_COPIES) writeFileSync(join(tools, name), readFileSync(join(deploy, source)))
+    expect(await staleToolCopies(tools, deploy)).toEqual([])
+    writeFileSync(join(tools, 'machine-mcp.mjs'), '// an older copy\n')
+    rmSync(join(tools, 'approvals-mcp.mjs'))
+    expect(await staleToolCopies(tools, deploy)).toEqual(['approvals-mcp.mjs (missing)', 'machine-mcp.mjs'])
   })
 })

@@ -50,6 +50,9 @@ function fakeTools(names: readonly string[]): FakeTools {
   return face
 }
 
+// The runs here follow each other at once: no hand-over wait between them (machine-tools.ts).
+process.env.MNDT_ACTOR_HANDOVER_MS = '0'
+
 describe('the allow-list of the agents of the team', () => {
   it('names no tool outside MCP, and only the approvals server for everyone', () => {
     expect(ALLOWED_TOOLS).toEqual([])
@@ -412,7 +415,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
   it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
     const { ctx, seen } = fakeCtx()
     await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
-    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1' })
+    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1', token: expect.stringMatching(/^[0-9a-f]{48}$/) })
   })
 
   it('a mission or a turn made of thought alone is refused, and its error carries the form of the run, never a word of it', async () => {

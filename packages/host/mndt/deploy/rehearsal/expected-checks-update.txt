@@ -25,6 +25,7 @@ gateway-alive
 guard-refusals
 help-escalated-anonymous
 help-revealed
+tool-copies-current
 trace-peers-hidden
 landing-text
 lane-card-rises
@@ -44,6 +45,7 @@ pc-busy
 pc-idle
 pc-isolation
 pc-run-bound
+pc-run-record
 pc-run-setup
 pc-run-straddle
 pc-run-token-unseen

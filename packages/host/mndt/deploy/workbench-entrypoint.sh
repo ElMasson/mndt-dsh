@@ -35,7 +35,11 @@ mkdir -p "$STATE"
 # then (render-connectors.py).
 # On a tenant it succeeds (root, /state mounted); where /state cannot be written
 # (a test of this script) it is skipped, and the API creates it at the first run.
-mkdir -p "$(dirname "${MNDT_MISSION_ACTOR_FILE:-/state/actor/mission-actor.json}")" 2>/dev/null || true
+ACTOR_RECORD="${MNDT_MISSION_ACTOR_FILE:-/state/actor/mission-actor.json}"
+mkdir -p "$(dirname "$ACTOR_RECORD")" 2>/dev/null || true
+# No run runs before the API starts: a record (and its token) or a half-written
+# copy left by a hard stop is removed (E, 14th).
+rm -f "$ACTOR_RECORD" "$ACTOR_RECORD".*.tmp 2>/dev/null || true
 # The shell prints its launch token in this log: on a team tenant it lives with
 # the published token, outside /state (DSH_MNDT_WEB_LOG).
 LOG="${DSH_MNDT_WEB_LOG:-$STATE/web.log}"

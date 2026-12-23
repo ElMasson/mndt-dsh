@@ -29,6 +29,15 @@ export const actorFilePath = (): string => process.env.MNDT_MISSION_ACTOR_FILE ?
  * @param actor - who the running run acts for. @param missionId - the run's id.
  */
 export async function publishActor(actor: string, missionId: string): Promise<void> {
+  // The hand-over: a call the run before emitted just as it ended may still sit in a
+  // connector's input, unread. It reads the record when it is received: for at least
+  // handoverMs() after the record was removed, it finds none and acts for nobody,
+  // instead of the next run's. The engine carries no host data in an MCP request
+  // (no _meta), so this bounds the window, it does not close it: a connector would
+  // have to leave a received line unread for that long.
+  const handover = handoverMs()
+  const since = Date.now() - lastCleared
+  if (since < handover) await new Promise(resolve => setTimeout(resolve, handover - since))
   const path = actorFilePath()
   await mkdir(dirname(path), { recursive: true })
   const staging = `${path}.${randomBytes(6).toString('hex')}.tmp`
@@ -80,9 +89,15 @@ export function takeToolRefusals(runId: string): readonly TurnToolRefusal[] {
   return noted
 }
 
+/** How long no record is published between two runs (MNDT_ACTOR_HANDOVER_MS, 200 by default). */
+const handoverMs = (): number => Math.max(0, Number(process.env.MNDT_ACTOR_HANDOVER_MS ?? 200) || 0)
+/** When the record was last removed. */
+let lastCleared = 0
+
 /** Remove the record once the mission settled. */
 export async function clearActor(): Promise<void> {
   await unlink(actorFilePath()).catch(() => undefined)
+  lastCleared = Date.now()
 }
 
 /** The published record of the running run. */

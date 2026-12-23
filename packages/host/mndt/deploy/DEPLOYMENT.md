@@ -822,3 +822,22 @@ Si Secret Manager ne répond pas, les connexions restent enregistrées mais inut
   - Après la révocation, Secret Manager répond `unauthorized`. Le workbench oublie alors les clés déjà lues dans les 5 minutes, à sa lecture suivante.
 - Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser par `create-tenant.sh`, avant toute écriture, quelle que soit sa forme (`NOM=`, `NOM:`, `NOM` seul). Au démarrage, le workbench la refuse aussi, mais seulement sous la forme `NOM=` : l'adresse de Secret Manager est figée, https://api.scaleway.com.
 - `model.env` ne doit poser ni `NODE_TLS_REJECT_UNAUTHORIZED` (sauf `1`), ni `NODE_EXTRA_CA_CERTS`, ni de `NODE_OPTIONS` autre que celui de l'image. `create-tenant.sh` les refuse ; s'ils sont ajoutés après coup, le workbench refuse d'ouvrir le coffre et le journal nomme la variable (`vault reader refused: …`).
+
+## Ordinateur et cartes liés au tour qui les demande (quatorzième, sujet E)
+
+Chaque tour publie un jeton qui lui est propre, avec son acteur, dans `/state/actor/mission-actor.json`. Le fichier est écrit en entier puis renommé, en mode 600, propriété de l'uid du workbench (root), qui est aussi celui des connecteurs. Les connecteurs `machine`, `approvals` et `office365` lisent ce fichier une seule fois par appel d'outil. L'API n'accepte une action sur l'ordinateur, une carte ou une demande d'aide qu'avec le jeton du tour en cours.
+
+**Ordre de mise à jour, obligatoire.** Les connecteurs que le workbench exécute sont des copies, rangées dans `live/tools` et installées par `create-tenant.sh`. L'image ne les remplace pas.
+
+1. Relancer `create-tenant.sh` de cette version avec les mêmes arguments. Il renouvelle les copies `approvals-mcp.mjs`, `office365-mcp.mjs`, `machine-mcp.mjs`, `mcp-proxy.mjs`, `facts-mcp.mjs`, `mcp-check.mjs` et `workbench-entrypoint.sh`, ainsi que l'empreinte `MNDT_TOOLS_CODE`.
+2. `docker compose up -d` sur la nouvelle image.
+3. `seed-team.sh`, comme d'habitude.
+4. Contrôle : dans le journal du workbench, la dernière ligne qui commence par `host-mndt: the connector copies in /opt/mndt-tools` doit se terminer par `are this image's`. Si elle nomme des fichiers (`… are not this image's: machine-mcp.mjs, …`), la version est incomplète : relancer `create-tenant.sh` de cette version.
+
+Si l'image est mise à jour sans `create-tenant.sh` :
+- l'ancien connecteur `machine` n'envoie pas de jeton, donc toute action sur l'ordinateur est refusée (403 `machine-run-ended`) ;
+- l'ancien connecteur `approvals`, pendant un tour, nomme le tour sans jeton, donc ses cartes et ses demandes d'aide sont refusées (409 `run-ended`).
+
+Rien n'agit au nom d'un autre membre, mais l'ordinateur et les cartes ne marchent plus.
+
+**Retour arrière.** Relancer `create-tenant.sh` de la version précédente, puis `up -d` sur son image. Les anciennes copies et l'ancienne API vont ensemble. Le fichier d'acteur est remis à zéro à chaque démarrage : l'entrée du workbench supprime l'enregistrement et les `.tmp` laissés par un arrêt brutal.

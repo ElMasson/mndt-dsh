@@ -37,6 +37,7 @@ grants-typo
 guard-refusals
 help-escalated-anonymous
 help-revealed
+tool-copies-current
 trace-peers-hidden
 image-clean
 landing-text
@@ -63,6 +64,7 @@ pc-busy
 pc-idle
 pc-isolation
 pc-run-bound
+pc-run-record
 pc-run-setup
 pc-run-straddle
 pc-run-token-unseen

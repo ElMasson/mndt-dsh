@@ -69,6 +69,13 @@ for (let i = 0; i < 90 && !opened; i += 1) {
   if (!opened) await sleep(2000)
 }
 const openedAt = Date.now()
+// The record as deployed, during the run: mode 600, its owner the uid the connectors run as.
+const inside = cmd => { try { return execFileSync('docker', ['exec', `${project}-workbench`, 'sh', '-c', cmd], { encoding: 'utf8' }).trim() } catch { return '' } }
+const record = inside('stat -c "%a %u" /state/actor/mission-actor.json')
+const connectorUids = inside('for p in /proc/[0-9]*; do grep -qa machine-mcp.mjs $p/cmdline 2>/dev/null && stat -c %u $p; done | sort -u | tr "\n" " "').trim()
+const leftovers = inside('ls /state/actor | grep -c "\\.tmp$" || true')
+check('pc-run-record', record.startsWith('600 ') && connectorUids !== '' && connectorUids.split(' ').every(uid => uid === record.split(' ')[1]) && leftovers === '0',
+  `the run record « ${record} » (mode, owner uid); the machine connector runs as uid « ${connectorUids} »; .tmp left: ${leftovers}`)
 // 2. The owner's turn, queued behind; then the member's message is deleted: its turn stops.
 const next = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav et pour moi, rien sur l ordinateur' })).body.message
 const deleted = await api('DELETE', `/channels/${room.id}/messages/${asked?.id}`, operator)
@@ -94,6 +101,11 @@ const tokenSeen = /x-mndt-run-token|"token":"[0-9a-f]{48}"/.test(workbench + fak
 check('pc-run-bound', ownerAfter === 'stopped' && activity.length === 0,
   `after the wait: the owner's computer ${ownerAfter} (stopped expected: the stopped turn's capture was not taken on it), the owner's turn carries ${activity.length} computer action(s)`)
 check('pc-run-token-unseen', !tokenSeen, `the run's token in the workbench's or the fake model's logs: ${tokenSeen ? 'FOUND' : 'absent'}`)
+
+// After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
+const copies = (execFileSync('sh', ['-c', `docker logs ${project}-workbench 2>&1`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  .match(/host-mndt: the connector copies in [^\n]*/g) ?? []).at(-1) ?? ''
+check('tool-copies-current', copies.endsWith("are this image's"), `the workbench's last word on its tools folder: « ${copies || 'none'} »`)
 
 await api('POST', '/me/machine/stop', operator, {})
 process.exit(failed)

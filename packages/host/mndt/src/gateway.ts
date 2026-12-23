@@ -36,6 +36,7 @@ import { TaskScheduler } from './task-runs.ts'
 import { migrateBriefing, readingTools } from './briefing-task.ts'
 import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
 import { purgeTraces, tracesFolder } from './traces.ts'
+import { staleToolCopies } from './tool-copies.ts'
 import { readModelRoles } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 import { existsSync, readFileSync } from 'node:fs'
@@ -316,6 +317,13 @@ export class WorkbenchGateway extends TypertRemoteService {
     // the rehearsals require it (plugin-loaded), so a failed load no longer hides behind
     // a 502 (the tenth jump's lesson). Its time lets them tell this start from an older one.
     warnOperator(ctx, `host-mndt: loaded, memory schema ${SCHEMA_VERSION ?? 'none'}, at ${new Date().toISOString()}`)
+    // The tools folder's copies, against this image's (E, 14th): a tenant updated without
+    // create-tenant.sh runs older connectors. Said once at start; never stops the load.
+    const toolsDir = process.env.MNDT_TOOLS_DIR ?? '/opt/mndt-tools'
+    void staleToolCopies(toolsDir, join(import.meta.dirname, '..', 'deploy')).then((stale) => {
+      if (stale.length > 0) warnOperator(ctx, `host-mndt: the connector copies in ${toolsDir} are not this image's: ${stale.join(', ')}; run create-tenant.sh of this version`)
+      else warnOperator(ctx, `host-mndt: the connector copies in ${toolsDir} are this image's`)
+    })
     if (memory !== undefined) {
       reconciled
         .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))

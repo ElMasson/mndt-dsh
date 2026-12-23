@@ -98,7 +98,7 @@ const text = (message: Message): string => message.result?.content?.[0]?.text ??
 
 /** What the workbench does around a turn: publish the author of the mention. */
 function turnBy(actor: string, channel: string): void {
-  writeFileSync(actorFile, JSON.stringify({ actor, missionId: `turn-${channel}` }))
+  writeFileSync(actorFile, JSON.stringify({ actor, missionId: `turn-${channel}`, token: `tok-${channel}-${actor.length}` }))
 }
 
 test('lists read tools only, nothing that sends', async () => {
