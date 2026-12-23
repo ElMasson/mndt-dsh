@@ -157,6 +157,8 @@ describe('« en parallèle puis synthèse »: a turn', () => {
     const { asked, replies } = await ask(b, channel, '@synthese fais le point')
     const [w1, w2, synthesis] = b.engine.seen
     expect([w1?.agent.id, w2?.agent.id, synthesis?.agent.id]).toEqual([first, second, synthesizer])
+    // 14th A: the workers send no effort; the synthesis, which writes the answer, reasons « low ».
+    expect([w1?.reasoning, w2?.reasoning, synthesis?.reasoning]).toEqual([undefined, undefined, 'low'])
     expect(w1?.tools).toBe('no-cards')
     expect(w1?.prompt).toContain('Tu ne demandes aucune action et aucune carte')
     expect(w1?.budget?.eur).toBe(5)

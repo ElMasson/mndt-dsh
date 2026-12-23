@@ -134,7 +134,6 @@ describe('the host never asks a reasoning effort', () => {
     'deploy/rehearsal/rehearse.sh': 'checks those logs (scaleway-reasoning-none)',
     'deploy/rehearsal/expected-checks-rehearse.txt': 'names that check',
     'deploy/llm/measure-reasoning-low.mjs': 'the measure of « low » against « none », run by hand on the server (--pay), never by the product',
-    'src/runner.ts': 'asks « low » for a drafting call (TurnInput.reasoning) only when the model declares that level (modelLimits efforts), and nothing otherwise',
   }
   /**
    * Literals a file may hold, and nothing else of the kind: a turn's trace (src/traces.ts)
@@ -149,6 +148,14 @@ describe('the host never asks a reasoning effort', () => {
     'src/core/conversation.ts': ['traceReasoningKinds', 'traceReasoning', 'withReasoning', 'const reasoning =', 'reasoning ?'],
     // The same record, and the one ask of an effort: « low » on a drafting call (model-roles.ts draftingStep),
     // which the runner sends only where the model offers it.
+    // The runner sends « low » only for a drafting call whose model declares it (toolPolicy.spec 14th A),
+    // reading the levels the model declares (modelLimits). Any other effort there still bites.
+    'src/runner.ts': [
+      "const effort = input.reasoning === 'low' && limits.efforts.includes('low') ? { reasoningEffort: 'low' as never } : {}",
+      '...effort }', 'readonly efforts: readonly string[]', 'reasoning?: { efforts?: readonly { id?: unknown }[] }',
+      "const efforts = (info?.reasoning?.efforts ?? []).map(effort => effort.id).filter((id): id is string => typeof id === 'string')",
+      'outputCap, efforts,', 'efforts: []',
+    ],
     'src/turns.ts': ['traceReasoningKinds', 'reasoningKinds', 'const reasoning =', 'reasoning.length', ': reasoning }', "reasoning?: 'low'", "reasoning: 'low' as const"],
   }
   const COMMENT = /^\s*(\/\/|\/\*|\*|#)/

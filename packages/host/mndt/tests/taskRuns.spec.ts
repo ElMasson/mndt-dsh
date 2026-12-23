@@ -113,6 +113,8 @@ describe('a run', () => {
     expect(run.agent.id).toBe(b.agent.id)
     expect(run.servers).toEqual(['attio'])
     expect(run.budget?.eur).toBe(0.4)
+    // 14th A: a mission (a briefing is one) asks no effort: its route's own « off ».
+    expect(run.reasoning).toBeUndefined()
     // The date at the end (the prefix cache); the space's preamble at the head.
     expect(run.prompt.split('\n').at(-1)?.startsWith('Nous sommes le jeudi 26 novembre 2026, 08:02')).toBe(true)
     expect(run.prompt.startsWith(SPACE_PREAMBLE)).toBe(true)
