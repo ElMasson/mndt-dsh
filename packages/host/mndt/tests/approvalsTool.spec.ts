@@ -44,7 +44,7 @@ afterEach(() => {
  * @returns the port of the fake API, the requests it received and a caller.
  */
 type Harness = { received: Received[]; send: (message: unknown) => void; messages: () => Message[] }
-async function start(allowDecide: boolean, memory = false): Promise<Harness> {
+async function start(allowDecide: boolean, memory = false, filed?: string, row?: Record<string, unknown>): Promise<Harness> {
   const received: Received[] = []
   const fake = createServer((request, response) => {
     let body = ''
@@ -58,11 +58,11 @@ async function start(allowDecide: boolean, memory = false): Promise<Harness> {
         return
       }
       if ((request.url ?? '').startsWith('/approvals') && request.method === 'POST' && !request.url?.includes('/decide')) {
-        response.end(JSON.stringify({ approval: { id: 'apr_test', kind: 'send-email', title: 'test', state: 'pending' } }))
+        response.end(JSON.stringify({ approval: { id: 'apr_test', kind: 'send-email', title: 'test', state: 'pending' }, ...(filed === undefined ? {} : { filed }) }))
         return
       }
       response.end(JSON.stringify({
-        approvals: [{ id: 'apr_test', kind: 'send-email', title: 'test', state: 'pending', requestedBy: 'duke@datanalysis.re' }],
+        approvals: [row ?? { id: 'apr_test', kind: 'send-email', title: 'test', state: 'pending', requestedBy: 'duke@datanalysis.re' }],
         approval: { id: 'apr_test', state: 'approved' },
       }))
     })
@@ -223,4 +223,39 @@ test('the tools that need a card\'s id get it, with the rule never to write one 
     expect(text).toContain('apr_test')
     expect(text).toContain('never write one in your answer, never ask a person for one')
   }
+})
+
+test('a memory card\'s answer says where it waits: the person\'s lane, or here (14th D)', async () => {
+  const say = async (filed: string | undefined): Promise<string> => {
+    const harness = await start(false, true, filed)
+    harness.send({ jsonrpc: '2.0', id: 300, method: 'tools/call', params: { name: 'propose_memory', arguments: { kind: 'fact', text: 'Le point du lundi est à 9 h.', scope: 'person' } } })
+    await answered(harness, [300])
+    const text = harness.messages().find(message => message.id === 300)?.result?.content?.[0]?.text ?? ''
+    server?.close()
+    return text
+  }
+  expect(await say('person-lane')).toContain('waits in the person\'s own lane, not in this channel')
+  expect(await say('this-channel')).toContain('waits here')
+  // An older API says nothing of it: nothing invented.
+  const older = await say(undefined)
+  expect(older).not.toContain('waits')
+  expect(older).toContain('pending approval (propose_memory)')
+})
+
+test('a card read by the agent is said in words: no internal code, no channel id (14th D)', async () => {
+  const harness = await start(true, true, undefined, {
+    id: 'apr_test', kind: 'propose_memory_scope', title: 'Déplacer une note', state: 'pending', requestedBy: 'duke@datanalysis.re',
+    refusedBecause: 'note-gone', channelId: 'ch_7f3a9c', messageId: 'msg_91be', memoryProposal: { text: 'Le point du lundi est à 9 h.' },
+  })
+  harness.send({ jsonrpc: '2.0', id: 400, method: 'tools/call', params: { name: 'read_approval', arguments: { id: 'apr_test' } } })
+  harness.send({ jsonrpc: '2.0', id: 401, method: 'tools/call', params: { name: 'list_pending_approvals', arguments: {} } })
+  await answered(harness, [400, 401])
+  const [read, listed] = [400, 401].map(id => harness.messages().find(message => message.id === id)?.result?.content?.[0]?.text ?? '')
+  expect(read).toContain('Ne peut pas être validée : la note visée n’existe plus')
+  expect(read).toContain('Sorte : partage d’une note')
+  expect(read).toContain('État : en attente')
+  for (const text of [read, listed]) {
+    for (const word of ['note-gone', 'refusedBecause', 'ch_7f3a9c', 'msg_91be', 'propose_memory_scope']) expect(text).not.toContain(word)
+  }
+  expect(listed).toContain('partage d’une note')
 })
