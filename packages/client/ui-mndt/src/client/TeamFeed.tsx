@@ -277,7 +277,7 @@ export function WebCard(props: WebCardProps): ReactNode {
   // conversation. Waiting, it stays whole; elsewhere (À traiter, Mémoire) it is always whole.
   if (props.inThread !== true || (state !== 'approved' && state !== 'rejected')) return whole
   return (
-    <div className="mw-card-folded" data-testid="card-decided" data-state={state}>
+    <div className="mw-card-folded" data-testid="card-decided" data-card-id={props.card.id} data-state={state}>
       <button
         type="button"
         className="mw-card-line"
@@ -360,7 +360,7 @@ function ConnectionCard(props: WebCardProps): ReactNode {
   const connectable = proposal?.action === 'connect' ? connectableHere(reach, proposal.connector) : undefined
   const disconnectable = proposal?.action === 'disconnect' ? disconnectableHere(reach, proposal.connector) : undefined
   return (
-    <article className="mw-card-box" data-testid="chat-card" data-state={state} data-kind="propose_connection">
+    <article className="mw-card-box" data-testid="chat-card" data-card-id={props.card.id} data-state={state} data-kind="propose_connection">
       <div className="mw-card-head">
         <p className="mw-card-title">
           {proposal === undefined || label === undefined ? t('proposeConnectionTitle')
@@ -516,7 +516,7 @@ function DecisionCard(props: WebCardProps): ReactNode {
     setBusy(false)
   }
   return (
-    <article className="mw-card-box" data-testid="chat-card" data-state={state}>
+    <article className="mw-card-box" data-testid="chat-card" data-card-id={props.card.id} data-state={state}>
       <div className="mw-card-head">
         <p className="mw-card-title">
           {card.kind === 'propose_role' ? roleProposalTitle(roleProposal, props.roles, t)

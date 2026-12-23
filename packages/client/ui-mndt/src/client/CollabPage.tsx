@@ -256,6 +256,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [chatAgents, setChatAgents] = useState<readonly ChatAgent[]>([])
   const [chatError, setChatError] = useState<string | undefined>(undefined)
   const [chatId, setChatId] = useState<string | undefined>(undefined)
+  // A card opened from where it was asked (« Une carte t'attend dans Ma lane »): its lane, then the card.
+  const [focusCard, setFocusCard] = useState<{ readonly id: string; readonly at: number } | undefined>(undefined)
+  const openAskedCard = (card: { readonly id: string; readonly channelId?: string }): void => {
+    if (card.channelId === undefined) return
+    setChatId(card.channelId)
+    setView('chat')
+    setFocusCard({ id: card.id, at: Date.now() })
+  }
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [openBriefs, setOpenBriefs] = useState<ReadonlySet<string>>(new Set())
   const [prompt, setPrompt] = useState('')
@@ -1632,6 +1640,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   onDecide={decideCard}
                   you={state.you}
                   onSettled={settled}
+                  onAskedCard={openAskedCard}
+                  focusCard={focusCard}
                   t={tc}
                   names={team.names}
                   onPending={() => { setView('pending') }}
@@ -1717,6 +1727,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   onDecide={decideCard}
                   you={state.you}
                   onSettled={settled}
+                  onAskedCard={openAskedCard}
+                  focusCard={focusCard}
                   isOwner={state.role === 'owner'}
                   canAnswer={state.canWrite}
                   trace={{ open: openTrace }}

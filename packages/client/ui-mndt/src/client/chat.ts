@@ -215,6 +215,11 @@ export interface ChatCard {
   readonly roleProposal?: unknown
   /** Whether this reader may validate it, and why not, as the core says. */
   readonly canApprove?: unknown
+  /**
+   * Where a personal card was asked (`{ channelId, messageId }`, A3 d5cdaf9bfd): served to the card's
+   * person alone, while they read that message; read through `askedInOf`, never trusted as is.
+   */
+  readonly askedIn?: unknown
   readonly refusedBecause?: unknown
   /** The mission that asked for it, when one did (such a card belongs to no channel). */
   readonly missionId?: string
