@@ -15,6 +15,7 @@ import type { Relay, Space } from '../../../packages/host/mndt/tests/support/pcB
 import { ActivityLog } from '../src/activity.ts'
 import { PcLink, spaceOrigin } from '../src/link.ts'
 import { LinkVault } from '../src/vault.ts'
+import type { LinkRecord } from '../src/vault.ts'
 
 // Real processes and files put on disk: a busy machine makes them slow, not wrong.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
@@ -94,10 +95,14 @@ describe('the program and its space', () => {
     expect((await first.activity.recent()).map(entry => entry.event)).toEqual(['ping', 'connected', 'linked'])
     first.link.stop()
     await until(() => space.hub.list(lea)[0]?.state === 'offline')
+    // Back after so long that its pass is worth nothing: it comes in without it, and keeps the new one.
+    const old = relayPass(relay.token, id, Date.parse('2026-01-01'))
+    await first.vault.write({ ...await first.vault.read() as LinkRecord, pass: old })
     const again = run({ dir: first.dir })
     await again.link.start()
     await until(() => again.link.view().state === 'online')
     await space.hub.ping(lea, id)
+    await until(async () => (await again.vault.read())?.pass !== old, 'a new pass kept')
   })
 
   it('refused on the PC, nothing is linked and no key is kept', async () => {
@@ -192,7 +197,7 @@ describe('the program and its space', () => {
   it('its member’s role gone, the link is suspended and kept; the role back, it works again', async () => {
     const made = run()
     const id = await pair(made)
-    expect((await made.vault.read())?.pass).toBe(relayPass(relay.token, id))
+    expect((await made.vault.read())?.pass?.startsWith(`${id}.`)).toBe(true)
     space.roles.members.delete(lea)
     await space.hub.sweepRoles()
     await until(() => made.link.view().state === 'suspended', 'a suspended PC')

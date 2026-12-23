@@ -42,19 +42,24 @@ export function retryDelay(attempt: number, first = 1000): number {
 /** The header a linked PC names itself with to the relay (deploy/pc-relay/server.mjs). */
 export const PC_PASS_HEADER = 'x-mndt-pass'
 
+/** How long a pass is worth something (as in deploy/pc-relay/server.mjs): a new one comes with each proven connection. */
+export const PASS_MS = 7 * 86_400_000
+
 /**
- * What lets a linked PC past the relay's limits on strangers. It proves nothing
- * to the host, and only the relay that knows the same token reads it.
- * @param relayToken - the token the host and the relay share. @param deviceId - the PC.
+ * What lets a linked PC past the relay's limits on strangers, for a while. It
+ * proves nothing to the host, and only the relay that knows the same token
+ * reads it.
+ * @param relayToken - the token the host and the relay share. @param deviceId - the PC. @param now - when it is given.
  * @returns the pass.
  */
-export function relayPass(relayToken: string, deviceId: string): string {
-  return `${deviceId}.${createHmac('sha256', relayToken).update(`mndt-pc-pass/1\n${deviceId}`).digest('base64url')}`
+export function relayPass(relayToken: string, deviceId: string, now = Date.now()): string {
+  const claims = `${deviceId}.${Math.floor((now + PASS_MS) / 1000)}`
+  return `${claims}.${createHmac('sha256', relayToken).update(`mndt-pc-pass/1\n${claims}`).digest('base64url')}`
 }
 
 /** @param value - a pass as received. @returns whether it has the form of one. */
 export function isRelayPass(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/.test(value)
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{22}\.\d{10}\.[A-Za-z0-9_-]{43}$/.test(value)
 }
 
 /** Why a connection is closed (contract §10). */

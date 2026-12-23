@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fileGrants } from '../src/grants.ts'
-import { MAX_RETRY_MS, PC_CLOSE, keyId, newKeyPair, nonce, publicKeyText, relayPass, retryDelay } from '../src/pc/protocol.ts'
+import { MAX_RETRY_MS, PASS_MS, PC_CLOSE, isRelayPass, keyId, newKeyPair, nonce, publicKeyText, relayPass, retryDelay } from '../src/pc/protocol.ts'
 import { roleReading } from '../src/pc/roles.ts'
 import { RawPc, askPairing, claim, connectRaw, greet, linkRaw, startRelay, startSpace, until } from './support/pcBench.ts'
 import type { RawIdentity, Relay, Space } from './support/pcBench.ts'
@@ -104,22 +104,163 @@ describe('strangers', () => {
   it('who burn an address’s openings do not keep out a linked PC behind it; a false pass opens nothing', async () => {
     await open()
     const identity = await linkRaw(relay, space, lea)
-    const pass = relayPass(relay.token, identity.deviceId)
     const { ready } = await connectRaw(relay, space, identity)
-    expect(ready.pass).toBe(pass)
+    const pass = String(ready.pass)
+    expect(isRelayPass(pass)).toBe(true)
     for (let index = 0; index < 10; index += 1) await status('5.5.5.5')
     expect(await status('5.5.5.5')).toBe(429)
-    for (const bad of ['x', `${identity.deviceId}.${'A'.repeat(43)}`, `${'A'.repeat(22)}.${pass.split('.')[1] ?? ''}`, relayPass('autre', identity.deviceId)]) {
+    const [, until1 = '', proof = ''] = pass.split('.')
+    for (const bad of [
+      'x', `${identity.deviceId}.${until1}.${'A'.repeat(43)}`, `${'A'.repeat(22)}.${until1}.${proof}`,
+      // Another date than the one it was given, and the token of another relay.
+      `${identity.deviceId}.${Number(until1) + 1}.${proof}`, relayPass('autre', identity.deviceId),
+    ]) {
       expect(await status('5.5.5.5', { 'x-mndt-pass': bad })).toBe(429)
     }
     expect((await connectRaw(relay, space, identity, 0, from('5.5.5.5', { 'x-mndt-pass': pass }))).ready.type).toBe('ready')
-    // Stolen, a pass opens ten times a minute, one place at a time, and no session.
-    const one = await new RawPc(relay.publicUrl, from('1.1.1.1', { 'x-mndt-pass': pass })).open()
-    const two = await new RawPc(relay.publicUrl, from('1.1.1.1', { 'x-mndt-pass': pass })).open()
-    expect(await one.close()).toBe(PC_CLOSE.TOO_MANY)
-    two.send(JSON.stringify({ v: 1, type: 'hello', deviceId: 'A'.repeat(22), deviceNonce: nonce(), appVersion: '0.1.0' }))
-    expect(await two.close()).toBe(PC_CLOSE.UNKNOWN)
+  })
+})
+
+describe('the pass of a linked PC', () => {
+  let relay: Relay
+  let space: Space
+  let identity: RawIdentity
+  let pass: string
+  const env = { RELAY_HELLO_MS: '60000' }
+  beforeEach(async () => {
+    relay = await startRelay({}, env)
+    space = await startSpace(relay, [lea])
+    identity = await linkRaw(relay, space, lea)
+    pass = relayPass(relay.token, identity.deviceId)
+  })
+  afterEach(async () => { space.stop(); await relay.stop() })
+  const with_ = (address: string, value = pass): { headers: Record<string, string> } => from(address, { 'x-mndt-pass': value })
+  const hello = (): string => JSON.stringify({ v: 1, type: 'hello', deviceId: identity.deviceId, deviceNonce: nonce(), appVersion: '0.1.0' })
+  /** Spend what an address may open without a pass. @returns what it is answered from then on. */
+  const spend = async (address: string): Promise<void> => {
+    for (let index = 0; index < 10; index += 1) await status(address)
+    expect(await status(address)).toBe(429)
+  }
+  const status = (address: string, value?: string): Promise<number> => new Promise((resolve) => {
+    const { socket } = new RawPc(relay.publicUrl, value === undefined ? from(address) : with_(address, value))
+    socket.on('unexpected-response', (_request, response) => { resolve(response.statusCode ?? 0) })
+    socket.on('open', () => { socket.terminate(); resolve(101) })
+  })
+
+  it('stolen, it never pushes its PC out while that one proves itself', async () => {
+    const slow = await greet(relay, space, identity, 0, with_('5.5.5.5'))
+    // From elsewhere and from the same network, again and again, silent or half said.
+    const thieves: RawPc[] = []
+    for (let index = 0; index < 24; index += 1) {
+      const thief = await new RawPc(relay.publicUrl, with_(index % 2 === 0 ? `1.1.${index}.1` : '5.5.5.5')).open()
+      if (index % 3 === 0 && thief.closed === undefined) thief.send(hello())
+      thieves.push(thief)
+    }
+    expect(slow.pc.closed).toBeUndefined()
+    slow.pc.send(slow.auth)
+    expect((await slow.pc.next(space.keys.publicKey)).type).toBe('ready')
     expect(space.hub.list(lea)[0]?.state).toBe('online')
+    for (const { socket } of thieves) socket.terminate()
+  })
+
+  it('stolen, with every place of the pass held, its PC still comes in, and the thief gets no session', async () => {
+    const thieves: RawPc[] = []
+    for (let index = 0; index < 3; index += 1) thieves.push(await new RawPc(relay.publicUrl, with_(`1.1.${index}.1`)).open())
+    const { pc, ready } = await connectRaw(relay, space, identity, 0, with_('5.5.5.5'))
+    expect(ready.type).toBe('ready')
+    const [thief] = thieves as [RawPc]
+    thief.send(hello())
+    expect((await thief.next(space.keys.publicKey)).type).toBe('challenge')
+    thief.send(hello())
+    expect(await thief.close()).toBe(PC_CLOSE.PROTOCOL)
+    expect(pc.closed).toBeUndefined()
+    for (const { socket } of thieves) socket.terminate()
+  })
+
+  it('two connections wait side by side; the first proof ends those that came before it', async () => {
+    const dead = await new RawPc(relay.publicUrl, with_('5.5.5.5')).open()
+    const good = await greet(relay, space, identity, 0, with_('5.5.5.5'))
+    const later = await new RawPc(relay.publicUrl, with_('5.5.5.5')).open()
+    expect(dead.closed).toBeUndefined()
+    good.pc.send(good.auth)
+    expect((await good.pc.next(space.keys.publicKey)).type).toBe('ready')
+    expect(await dead.close()).toBe(PC_CLOSE.TOO_MANY)
+    // What came after may be the PC itself, back already.
+    expect(later.closed).toBeUndefined()
+    later.socket.terminate()
+  })
+
+  it('after a cut, it is worth nothing at once, and the PC is still told', async () => {
+    await space.hub.unlink(lea, identity.deviceId)
+    await spend('1.1.1.1')
+    // The relay lets it in, the host says it is no one's, and its address has nothing left.
+    const thief = await new RawPc(relay.publicUrl, with_('1.1.1.1')).open()
+    expect(await thief.close()).toBe(PC_CLOSE.TOO_MANY)
+    const told = await greet(relay, space, identity, 0, with_('5.5.5.5'))
+    expect(told.challenge.type).toBe('revoked')
+    expect(await told.pc.close()).toBe(PC_CLOSE.REVOKED)
+  })
+
+  it('suspended, it is worth nothing; the role back, it is again', async () => {
+    space.roles.members.delete(lea)
+    await space.hub.sweepRoles()
+    await spend('1.1.1.1')
+    expect(await (await new RawPc(relay.publicUrl, with_('1.1.1.1')).open()).close()).toBe(PC_CLOSE.TOO_MANY)
+    space.roles.members.add(lea)
+    await space.hub.sweepRoles()
+    expect((await connectRaw(relay, space, identity, 0, with_('1.1.1.1'))).ready.type).toBe('ready')
+  })
+
+  it('ends after its time, or when a clock went back; the PC comes in without it and gets a new one', async () => {
+    await spend('1.1.1.1')
+    const past = relayPass(relay.token, identity.deviceId, Date.now() - PASS_MS - 1000)
+    // Given before the relay's clock went back a day: further than any pass goes.
+    const ahead = relayPass(relay.token, identity.deviceId, Date.now() + DAY)
+    for (const value of [past, ahead]) {
+      expect(await status('1.1.1.1', value)).toBe(429)
+      const { ready } = await connectRaw(relay, space, identity, 0, with_('5.5.5.5', value))
+      expect(ready.pass).not.toBe(value)
+      expect(await status('1.1.1.1', String(ready.pass))).toBe(101)
+    }
+  })
+
+  it('of a relay whose token changed, it is worth nothing; the PC comes in and gets a new one', async () => {
+    const { dir, state, keys } = space
+    space.stop()
+    await relay.stop()
+    relay = await startRelay({}, env)
+    space = await startSpace(relay, [lea], { dir, state, keys })
+    await spend('1.1.1.1')
+    expect(await status('1.1.1.1', pass)).toBe(429)
+    const { ready } = await connectRaw(relay, space, identity, 0, with_('5.5.5.5'))
+    expect(await status('1.1.1.1', String(ready.pass))).toBe(101)
+  })
+})
+
+describe('a program removed without a word', () => {
+  it('leaves a PC never there, that the member sees, cuts, and that keeps no one from linking again', async () => {
+    const relay = await startRelay()
+    const space = await startSpace(relay, [lea])
+    try {
+      // The uninstaller took the key and all: no one can prove this PC any more.
+      const gone = await linkRaw(relay, space, lea, 'Bureau')
+      const session = await connectRaw(relay, space, gone)
+      session.pc.socket.terminate()
+      await until(() => space.hub.list(lea)[0]?.state === 'offline', 'a PC gone')
+      const [ghost] = space.hub.list(lea)
+      expect(ghost).toMatchObject({ id: gone.deviceId, name: 'Bureau', state: 'offline' })
+      expect(Date.parse(ghost?.lastSeenAt ?? '')).toBeGreaterThan(0)
+      await expect(space.hub.ping(lea, gone.deviceId)).rejects.toMatchObject({ code: 'pc-offline' })
+      // The same computer, installed again: another key, so another PC.
+      const again = await linkRaw(relay, space, lea, 'Bureau 2')
+      expect(again.deviceId).not.toBe(gone.deviceId)
+      await space.hub.unlink(lea, gone.deviceId)
+      expect(space.hub.list(lea).map(pc => pc.name)).toEqual(['Bureau 2'])
+      expect((await connectRaw(relay, space, again)).ready.type).toBe('ready')
+    } finally {
+      space.stop()
+      await relay.stop()
+    }
   })
 })
 
@@ -205,7 +346,20 @@ describe('a role that is missing', () => {
     expect(back.challenge.type).toBe('revoked')
   })
 
-  it('days not seen, or read from a doubtful table, count for nothing', async () => {
+  it('a clock that goes back never brings the cut forward: the seven days start again', async () => {
+    await linkRaw(relay, space, lea)
+    table(short)
+    await space.hub.sweepRoles()
+    await pass(6)
+    clock -= 30 * DAY
+    await space.hub.sweepRoles()
+    await pass(6)
+    expect(states()).toEqual(['suspended'])
+    await pass(2)
+    expect(states()).toEqual([])
+  })
+
+  it('a doubtful table never counts towards the cut, and a month between two readings starts the seven days again', async () => {
     await linkRaw(relay, space, lea)
     table(JSON.stringify({ grants: [] }))
     await pass(30)

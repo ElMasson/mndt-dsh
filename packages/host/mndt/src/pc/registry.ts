@@ -255,7 +255,9 @@ export class PcRegistry {
   absent(member: string, at: string, sure: boolean): Promise<{ readonly added: boolean; readonly since?: string }> {
     return this.#change<{ added: boolean; since?: string }>((file) => {
       const known = file.absences?.find(row => row.member === memberOf(member))
-      const unbroken = known?.last !== undefined && Date.parse(at) - Date.parse(known.last) <= ABSENCE_GAP_MS
+      const gap = known?.last === undefined ? Number.NaN : Date.parse(at) - Date.parse(known.last)
+      // A clock that went back measures nothing: the count starts again.
+      const unbroken = known !== undefined && gap >= 0 && gap <= ABSENCE_GAP_MS
       const since = unbroken ? known.since : sure ? at : undefined
       const last = sure ? at : unbroken ? known.last : undefined
       const row: Absence = { member: memberOf(member), ...(since === undefined ? {} : { since }), ...(last === undefined ? {} : { last }) }

@@ -265,7 +265,7 @@ export class PcHub {
   }
 
   #fromRelay(data: Buffer): void {
-    let frame: { k?: unknown; c?: unknown; d?: unknown; a?: unknown }
+    let frame: { k?: unknown; c?: unknown; d?: unknown; a?: unknown; p?: unknown }
     try {
       frame = JSON.parse(data.toString('utf8')) as typeof frame
     } catch {
@@ -277,6 +277,7 @@ export class PcHub {
       const connection: Connection = { id, address: typeof frame.a === 'string' ? frame.a : '', phase: 'first', waiting: 0, chain: Promise.resolve() }
       connection.timer = this.#later(HANDSHAKE_MS, () => { this.#close(connection, PC_CLOSE.PROTOCOL) })
       this.#connections.set(id, connection)
+      if (typeof frame.p === 'string' && !this.#mayPass(frame.p)) this.#toRelay({ k: 'stranger', c: id })
       return
     }
     const connection = this.#connections.get(id)
@@ -667,9 +668,16 @@ export class PcHub {
     return role
   }
 
+  /** @returns whether a PC's pass is still worth something: not once it is cut or suspended, whatever its date. */
+  #mayPass(id: string): boolean {
+    if (!this.#registryServes()) return false
+    const pc = this.#options.registry.get(id)
+    return pc !== undefined && !this.#options.registry.suspended(pc.member)
+  }
+
   /** @returns what this PC passes the relay's limits on strangers with. */
   #passOf(id: string): string {
-    return relayPass(this.#options.relayToken, id)
+    return relayPass(this.#options.relayToken, id, this.#now().getTime())
   }
 
   #view(pc: LinkedPc): PcView {
