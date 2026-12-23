@@ -11,6 +11,7 @@ import type { ReactNode } from 'react'
 import type { AgentInput, ChatAgent, ChatSkill, MountedConnector } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import { SkillPills } from './skills.tsx'
+import { connectorLabel } from './connectorLabel.ts'
 
 /** A model an agent can use: a provider and a model, as the core names them. */
 export interface ModelChoice {
@@ -188,13 +189,13 @@ export function TeamAgentForm(props: TeamAgentFormProps): ReactNode {
                   className="mw-pill"
                   aria-pressed={on}
                   aria-disabled={off && !on}
-                  aria-label={`${on ? t('pillRemoveConnector', { server }) : t('pillAddConnector', { server })}${off ? `, ${t('connOff')}` : ''}`}
+                  aria-label={`${on ? t('pillRemoveConnector', { server: connectorLabel(server, t) }) : t('pillAddConnector', { server: connectorLabel(server, t) })}${off ? `, ${t('connOff')}` : ''}`}
                   onClick={() => {
                     if (off && !on) return
                     setConnectors(held => (on ? held.filter(s => s !== server) : [...held, server]))
                   }}
                 >
-                  {server}
+                  {connectorLabel(server, t)}
                   {off ? <span className="mw-pill-note" aria-hidden="true">{t('connOff')}</span> : undefined}
                 </button>
               )
@@ -232,7 +233,7 @@ export function TeamAgentForm(props: TeamAgentFormProps): ReactNode {
           {props.canRaiseCeiling ? t('agentCeilingTooHigh', { max: MAX_CEILING_EUR }) : t('agentOnlyOwnerRaises')}
         </p>
       ) : undefined}
-      {stale.length === 0 ? undefined : <p role="alert" className="mw-ctx-error">{t('connRemoveFirst', { names: stale.join(', ') })}</p>}
+      {stale.length === 0 ? undefined : <p role="alert" className="mw-ctx-error">{t('connRemoveFirst', { names: stale.map(server => connectorLabel(server, t)).join(', ') })}</p>}
       {error === undefined ? undefined : <p role="alert" className="mw-ctx-error">{error}</p>}
       <div className="mw-actions">
         <button type="submit" className="mw-primary" disabled={!ready || busy || model === undefined}>{editing ? t('agentSave') : t('agentCreate')}</button>
@@ -336,7 +337,7 @@ export function AgentSheetView(props: {
           <span className="mw-pills">
             {(p.connectors ?? []).map(server => (
               <span key={server} className="mw-pill mw-pill-static" data-off={usable.has(server) ? undefined : 'true'}>
-                {server}
+                {connectorLabel(server, t)}
                 {usable.has(server) ? undefined : <span className="mw-pill-note">{t('connOff')}</span>}
               </span>
             ))}

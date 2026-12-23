@@ -18,6 +18,7 @@ import { shownName } from './TeamFeed.tsx'
 import { TeamDocuments } from './TeamDocuments.tsx'
 import { modelLabel } from './TeamAgentForm.tsx'
 import type { DocumentsFace } from './documents.ts'
+import { connectorLabel } from './connectorLabel.ts'
 
 /** @param props - its title and content. @returns one section of the card. */
 function Section(props: { readonly title: string; readonly children: ReactNode }): ReactNode {
@@ -197,7 +198,8 @@ export function TeamContext(props: TeamContextProps): ReactNode {
               const off = served !== undefined && !enabled.has(server)
               // A connector that is not mounted cannot be added; one the channel still holds can be taken out.
               const inert = !connectorsWritable || (off && !on)
-              const action = on ? t('pillRemoveConnector', { server }) : t('pillAddConnector', { server })
+              const label = connectorLabel(server, t)
+              const action = on ? t('pillRemoveConnector', { server: label }) : t('pillAddConnector', { server: label })
               return (
                 <button
                   key={server}
@@ -210,7 +212,7 @@ export function TeamContext(props: TeamContextProps): ReactNode {
                   title={off ? t('connOff') : undefined}
                   onClick={() => { if (!inert) toggleConnector(server) }}
                 >
-                  {server}
+                  {label}
                   {off ? <span className="mw-pill-note" aria-hidden="true">{t('connOff')}</span> : undefined}
                 </button>
               )
