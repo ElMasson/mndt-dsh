@@ -503,6 +503,18 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(unpriced.seen.root).toBeUndefined()
   })
 
+  it('a model that never ends: the mission\'s bound ends it, and gives the queue back', async () => {
+    const custom = { id: 'msn_c', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 1 } }
+    const modelRoles = async () => parseModelRoles('{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}, "missionEurMax": 0.5}', {}, prices)
+    const endless = fakeCtx({ endless: true, messages: [{ input: 400_000, output: 1000, toolCalls: 1 }] })
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices, modelRoles }
+    await expect(new DshMissionRunner(endless.ctx, options).run(custom))
+      .rejects.toThrow('le coût de la mission a atteint sa borne')
+    expect(endless.guards.size).toBe(0)
+    expect((await new DshTurnRunner(fakeCtx().ctx).run(turn())).text).toBe('Réponse.')
+  })
+
   it('a mission reports its cost when its model\'s price is known, and none when it is not', async () => {
     const custom = { id: 'msn_c', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
     const defaultModel = { provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash' }

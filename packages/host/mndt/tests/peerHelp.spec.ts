@@ -3,7 +3,7 @@ import { MemoryStore, spentThisMonth, turnPrompt, WorkbenchService } from '../sr
 import type { Message, PriceGrid, Turn } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
-import { TurnScheduler } from '../src/turns.ts'
+import { TurnScheduler, TurnStopped } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -195,6 +195,27 @@ describe('ask_peers: two peers, alone and without tools, then the asker reads th
     expect(turn.help?.skipped[0]?.reason).toBe('Erreur pendant l’exécution.')
     expect(JSON.stringify(turn)).not.toContain('le moteur a refusé')
     expect(turn.help?.skipped[0]?.agentId).toBeDefined()
+  })
+})
+
+describe('a turn stopped while its help runs', () => {
+  it.each([['a peer\'s advice', /-h1[ab]$/, 3], ['the reading', /-hr1$/, 2 * 0.0034 + 1]])('%s cut by the stop still counts for the asker', async (_what, cut, help) => {
+    const b = bench()
+    const t = await team(b)
+    b.engine.before = (input) => {
+      if (!cut.test(input.turnId)) return
+      b.turns.stop({ channelId: t.channel, agentId: t.alpha })
+      throw new TurnStopped({ input: 1_000_000, output: 0 })
+    }
+    const { turn } = await ask(b, t.channel, '@alpha le point ?')
+    expect(turn).toMatchObject({ status: 'cancelled', reason: 'Tour arrêté.' })
+    // The help: the advices already given, then the call that was cut (a peer's route at 3 €, the asker's at 1 €).
+    expect(turn.help?.eur).toBeCloseTo(help, 6)
+    // The turn: the asker's own first call too.
+    expect(turn.eur).toBeCloseTo(0.0012 + help, 6)
+    const all = (await b.service.snapshot()).messages ?? []
+    expect(spentThisMonth(all, t.alpha, new Date().toISOString())).toBeCloseTo(0.0012 + help, 6)
+    expect(spentThisMonth(all, t.beta, new Date().toISOString()) + spentThisMonth(all, t.gamma, new Date().toISOString())).toBe(0)
   })
 })
 
