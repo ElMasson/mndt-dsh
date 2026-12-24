@@ -258,7 +258,7 @@ describe('Tâches planifiées: a browser hour is never said to be the space\'s',
   it('the zone absent everywhere: the hours stay, said as the computer\'s', async () => {
     open({ schedules: async () => listed([taskRow()]) })
     await screen.findByTestId('schedule-row')
-    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton ordinateur.')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton navigateur.')
     expect(document.body.textContent).not.toMatch(/instance/u)
   })
 
@@ -266,7 +266,7 @@ describe('Tâches planifiées: a browser hour is never said to be the space\'s',
     const mission: MissionRow = { id: 'msn_1', kind: 'briefing', prompt: 'Le point', status: 'done', createdBy: you, createdAt: ran, title: 'Briefing' }
     open({ schedules: async () => { throw new Error('down') } }, [mission], true)
     await screen.findByText('Briefing', { exact: false })
-    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton ordinateur.')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton navigateur.')
     expect(document.body.textContent).not.toMatch(/instance/u)
   })
 })

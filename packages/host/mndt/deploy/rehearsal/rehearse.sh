@@ -653,7 +653,7 @@ step "8. the role file row by row (#75), through the gateway"
 bash "$here/grants-checks.sh" "$data" $project $owner $viewer; granted=$?
 
 step "9. the members' computers (runtime $REHEARSAL_RUNTIME): the sidecar, its proxies, through the gateway"
-bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?
+PC_WEB_TRIES=${PC_WEB_TRIES:-0} bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?
 connector_secrets_check "$data" $project-workbench || machined=1
 
 step "10. the vault of the personal connections: off without its reader, then on, Secret Manager stood in for"

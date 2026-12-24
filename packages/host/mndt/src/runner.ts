@@ -334,7 +334,9 @@ export class DshMissionRunner {
       sessionId: mission.id as never,
       ...(selection === undefined ? {} : { agentOptions: { provider: selection.provider, model: selection.model } }),
     }))
-    const limits = selection === undefined ? { outputCap: RESERVED_OUTPUT_TOKENS } : await modelLimits(this.#ctx, selection)
+    const limits: { readonly outputCap: number; readonly window?: number } = selection === undefined
+      ? { outputCap: RESERVED_OUTPUT_TOKENS }
+      : await modelLimits(this.#ctx, selection)
     await publishOrRelease(this.#ctx, mission.createdBy, mission.id, undefined, created, unscope)
     const childSessionId = created.agent.session.header.id
     const failures: string[] = []

@@ -4,10 +4,14 @@
  * places with a gesture at a card's edge: a message's « Supprimer », shown on hover only — so never on a
  * phone —, and the « + » of Canaux and a task's buttons, at the edge of a card the whole window wide.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import collabPage from '../src/client/CollabPage.tsx?raw'
-import scheduledScreen from '../src/client/scheduledScreen.tsx?raw'
 import { TEAM_CSS } from '../src/client/teamStyles.ts'
+
+const source = (name: string): string => readFileSync(resolve(import.meta.dirname, '../src/client', name), 'utf8')
+const collabPage = source('CollabPage.tsx')
+const scheduledScreen = source('scheduledScreen.tsx')
 
 describe('gestures in reach', () => {
   it('a message\'s gesture: revealed by hover or focus, and always shown where there is no hover', () => {

@@ -91,13 +91,13 @@ describe('askedFrom is never served (review C of the 14th)', () => {
     vi.stubEnv('DSH_MNDT_SOLO_WORKSTATION', '1')
     // The gateway as its constructor leaves it for these two remotes: its service, its identity,
     // its roles, no proxy header (the shell of the owner, not a team page).
-    const gateway = Object.assign(Object.create(WorkbenchGateway.prototype) as WorkbenchGateway, {
+    const gateway = Object.assign(Object.create(WorkbenchGateway.prototype) as object, {
       service,
       identity: owner,
       proxyUserHeader: undefined,
       rolesFrom: 'local',
       grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }] }) },
-    })
+    }) as unknown as WorkbenchGateway
     const page = JSON.parse(await gateway.state()) as { ok: boolean; page: { approvals: { id: string }[] } }
     expect(page, JSON.stringify(page)).toMatchObject({ ok: true })
     expect(page.page.approvals.map(item => item.id)).toEqual([card.id])

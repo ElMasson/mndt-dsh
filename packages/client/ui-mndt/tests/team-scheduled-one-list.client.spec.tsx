@@ -97,7 +97,7 @@ describe('Tâches planifiées: one list, one word', () => {
 
 describe('Derniers passages: by the task\'s name', () => {
   it('the name served on the mission; the instruction only for a mission with no name', async () => {
-    await draw([automation()], [], [mission(), mission({ id: 'msn_2', title: undefined, prompt: 'Résume la réunion Orange.' })])
+    await draw([automation()], [], [mission(), (({ title: _title, ...row }) => row)(mission({ id: 'msn_2', prompt: 'Résume la réunion Orange.' }))])
     const runs = screen.getAllByTestId('recent-run')
     expect(runs[0]?.textContent).toMatch(/^Relance des approbations · /u)
     expect(runs[0]?.textContent).not.toMatch(/Relis les approbations/u)
