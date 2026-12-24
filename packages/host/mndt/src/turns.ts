@@ -1453,7 +1453,9 @@ export class TurnScheduler {
       const coordination = channel.coordination
       let notice: MessageNotice | undefined
       if (coordination?.mode === 'author-verifier' && coordination.authorId === agent.id) {
-        steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(first.eur === undefined ? {} : { eur: first.eur }) }]
+        // The help it asked counts for it, as on a turn without steps (a coordination lifted while it answered let one in).
+        const authorEur = helpEur === undefined ? first.eur : (first.eur ?? 0) + helpEur
+        steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(authorEur === undefined ? {} : { eur: authorEur }) }]
         live = steps
         const verifier = agents.find(candidate =>
           candidate.id === coordination.verifierId && candidate.retiredAt === undefined && channel.agents.includes(candidate.id))
@@ -1550,7 +1552,7 @@ export class TurnScheduler {
             // The author's own ceiling, again, before it pays for a correction.
             const authorRefusal = verdict.kind === 'issues'
               ? ceilingRefusal(agent, prices,
-                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (first.eur ?? 0))
+                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (authorEur ?? 0))
               : undefined
             if (verdict.kind === 'issues' && authorRefusal !== undefined) {
               notice = 'remarks-not-corrected'

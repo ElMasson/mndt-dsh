@@ -219,6 +219,45 @@ describe('a turn stopped while its help runs', () => {
   })
 })
 
+describe('a help asked in a turn that will be checked', () => {
+  it('is refused while its channel is coordinated', async () => {
+    const b = bench()
+    const t = await team(b)
+    await b.call('POST', `/channels/${t.channel}/coordination`, 'owner', { mode: 'author-verifier', author: t.alpha, verifier: t.beta })
+    const { turn } = await ask(b, t.channel, '@alpha le point ?')
+    expect(b.engine.helpAnswer).toMatchObject({ status: 409, body: { code: 'coordinated-channel' } })
+    expect(turn.help).toBeUndefined()
+  })
+
+  // The one way in: the coordination is lifted while the author answers; its turn, started under it, is checked all the same.
+  it.each([['ends', 'done'], ['is stopped during its check', 'cancelled']])('counts once for the asker when the turn %s', async (_what, status) => {
+    const b = bench()
+    const t = await team(b)
+    expect((await b.call('POST', `/channels/${t.channel}/coordination`, 'owner', { mode: 'author-verifier', author: t.alpha, verifier: t.beta })).status).toBe(200)
+    b.engine.before = async (input) => {
+      if (input.turnId === input.runId) expect((await b.call('POST', `/channels/${t.channel}/coordination`, 'owner', { mode: 'solo' })).status).toBe(200)
+    }
+    const answer = b.engine.run.bind(b.engine)
+    b.engine.run = async (input) => {
+      if (!input.turnId.endsWith('-v')) return answer(input)
+      if (status === 'done') return { text: '{"ok": true}', tokens: b.engine.tokens }
+      b.turns.stop({ channelId: t.channel, agentId: t.alpha })
+      throw new TurnStopped(b.engine.tokens)
+    }
+    const { turn } = await ask(b, t.channel, '@alpha le point ?')
+    expect(turn).toMatchObject({ status, steps: [{ role: 'author' }, { role: 'verifier' }] })
+    // Two advices at 0.0034 € and their reading at 0.0012 €: the asker's, with its own call; the check is the verifier's.
+    const help = 2 * 0.0034 + 0.0012
+    expect(turn.help?.eur).toBeCloseTo(help, 6)
+    expect(turn.eur).toBeCloseTo(0.0012 + help + 0.0034, 6)
+    const all = (await b.service.snapshot()).messages ?? []
+    const now = new Date().toISOString()
+    expect(spentThisMonth(all, t.alpha, now)).toBeCloseTo(0.0012 + help, 6)
+    expect(spentThisMonth(all, t.beta, now)).toBeCloseTo(0.0034, 6)
+    expect(spentThisMonth(all, t.gamma, now)).toBe(0)
+  })
+})
+
 describe('a turn whose connector was not ready', () => {
   it('records the servers it ran without, for the screen', async () => {
     const b = bench()
