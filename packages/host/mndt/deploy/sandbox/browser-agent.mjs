@@ -86,6 +86,37 @@ async function run(body) {
   throw new Error(`unknown op ${op}`)
 }
 
+/**
+ * The largest request read, in bytes. The API's own bound is 1 MiB and the machine service
+ * writes a letter outside ASCII as an escape, up to three times longer: 4 MiB holds both.
+ */
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024
+
+/**
+ * Read a request's body: its bytes whole, decoded once, so a letter split between two chunks stays itself.
+ * @param req - incoming request.
+ * @returns the text; undefined when it is too large (the rest is read and dropped, so the
+ * caller gets its answer); null when the caller left before its end: nothing is to be run.
+ */
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > MAX_REQUEST_BYTES) {
+        chunks.length = 0
+        resolve(undefined)
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => { resolve(Buffer.concat(chunks).toString('utf8')) })
+    req.on('error', () => { resolve(null) })
+    req.on('close', () => { resolve(null) })
+  })
+}
+
 const server = createServer((req, res) => {
   const reply = (status, body) => {
     const payload = JSON.stringify(body)
@@ -104,19 +135,21 @@ const server = createServer((req, res) => {
     reply(404, { error: 'unknown path' })
     return
   }
-  let raw = ''
-  req.on('data', (chunk) => { raw += chunk })
-  req.on('end', () => {
-    void (async () => {
-      try {
-        reply(200, await run(JSON.parse(raw === '' ? '{}' : raw)))
-      } catch (error) {
-        // Its own words go to stderr; the caller reads one sentence.
-        process.stderr.write(`browser-agent: an action failed: ${error instanceof Error ? error.message : String(error)}\n`)
-        reply(400, { error: 'the action failed' })
-      }
-    })()
-  })
+  void (async () => {
+    const raw = await readBody(req)
+    if (raw === null) return
+    if (raw === undefined) {
+      reply(413, { error: 'the action is too large' })
+      return
+    }
+    try {
+      reply(200, await run(JSON.parse(raw === '' ? '{}' : raw)))
+    } catch (error) {
+      // Its own words go to stderr; the caller reads one sentence.
+      process.stderr.write(`browser-agent: an action failed: ${error instanceof Error ? error.message : String(error)}\n`)
+      reply(400, { error: 'the action failed' })
+    }
+  })()
 })
 
 // The loopback unless told: a capture session, reached over the front network, says AGENT_HOST=0.0.0.0.
