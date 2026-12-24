@@ -30,7 +30,10 @@
   "dependencies": {
     "@deepseek-ai/dsh-client-ui-governance": "workspace:*",
     "@deepseek-ai/dsh-typert-protocol": "workspace:*",
-    "pg": "8.23.1"
+    "pdfjs-dist": "6.3.289",
+    "pg": "8.23.1",
+    "saxes": "6.0.0",
+    "yauzl": "3.4.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~"
