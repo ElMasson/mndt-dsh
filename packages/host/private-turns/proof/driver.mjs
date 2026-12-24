@@ -1,5 +1,6 @@
 // The turn of the proof, run by the workbench's own runner inside the whole
 // composition. It says on the standard output what happened, never the marker.
+import { mkdirSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -43,9 +44,14 @@ export function apply(ctx) {
  */
 async function titled(ctx) {
   const id = 'proof-titled'
+  mkdirSync('/state/work/preuve', { recursive: true })
+  ctx.on('session/event', (session, event) => {
+    // How each turn ended, by its kind: an error's words may quote the request.
+    if (session.header.id === id && event.type === 'turn/end') say(`titled turn: ${event.data.reason.kind} ${event.data.reason.error?.code ?? ''}`)
+  })
   const work = async () => {
     const made = await ctx.agents.create({ sessionId: id, meta: { cwd: '/state/work/preuve' }, agentOptions: { provider: 'proof', model: 'proof' } })
-    made.agent.send(createUserMessage({ content: [{ type: 'text', text: `Lis le fichier ${MARK}-demande` }], source: { kind: 'user' } }), 'next-turn', true)
+    made.agent.followup(createUserMessage({ content: [{ type: 'text', text: `Lis le fichier ${MARK}-demande` }], source: { kind: 'user' } }))
     await made.agent.whenIdle()
     // The title is asked beside the turn: left the time to come back.
     await new Promise((resolve) => { setTimeout(resolve, 5000) })
