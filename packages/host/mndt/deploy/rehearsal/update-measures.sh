@@ -211,9 +211,14 @@ measure_rollback() {
     on_disk 'for f in grants.json roles.json model.env; do if [ -f "/state/$f" ]; then sha256sum < "/state/$f"; else echo "$f absent"; fi; done' | cut -c1-16
   }
   probe="rb$(date +%s)"
-  local probe_post probe_channel
-  probe_channel=$(measure_api GET /channels | cut -d' ' -f2- | jq -c --arg id "$general" '[.channels[]? | select(.id == $id)][0] | {id, kind, name, agents}' 2>/dev/null)
-  probe_post=$(measure_api POST "/channels/$general/messages" "{\"text\":\"@assistant sonde-memoire-perso-$probe retiens que je préfère les points du lundi à 9 h\"}" | cut -c1-200)
+  local probe_post probe_channel probe_in assistant_id
+  # A team channel where @assistant is a member: the first team channel may be one it was taken out
+  # of (A4: « onzieme-taches »), where the mention is ignored and no turn runs. Without a coordination
+  # (a council or a synthesis would answer otherwise): one turn of @assistant.
+  assistant_id=$(docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -r '[.agents[]? | select(.handle == "assistant")][0].id // empty')
+  probe_in=$(measure_api GET /channels | cut -d' ' -f2- | jq -r --arg a "$assistant_id" '[.channels[]? | select(.kind == "team" and .coordination == null and ((.agents // []) | index($a)))][0].id // empty')
+  probe_channel=$(measure_api GET /channels | cut -d' ' -f2- | jq -c --arg id "$probe_in" '[.channels[]? | select(.id == $id)][0] | {id, kind, name, agents}' 2>/dev/null)
+  probe_post=$(measure_api POST "/channels/$probe_in/messages" "{\"text\":\"@assistant sonde-memoire-perso-$probe retiens que je préfère les points du lundi à 9 h\"}" | cut -c1-200)
   for _ in $(seq 1 60); do
     docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e '[.approvals[]? | select(has("askedFrom"))] | length > 0' >/dev/null 2>&1 && break
     sleep 2
