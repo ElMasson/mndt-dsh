@@ -211,11 +211,21 @@ measure_rollback() {
     on_disk 'for f in grants.json roles.json model.env; do if [ -f "/state/$f" ]; then sha256sum < "/state/$f"; else echo "$f absent"; fi; done' | cut -c1-16
   }
   probe="rb$(date +%s)"
-  measure_api POST "/channels/$general/messages" "{\"text\":\"@assistant sonde-memoire-perso-$probe retiens que je préfère les points du lundi à 9 h\"}" >/dev/null
+  local probe_post probe_channel
+  probe_channel=$(measure_api GET /channels | cut -d' ' -f2- | jq -c --arg id "$general" '[.channels[]? | select(.id == $id)][0] | {id, kind, name, agents}' 2>/dev/null)
+  probe_post=$(measure_api POST "/channels/$general/messages" "{\"text\":\"@assistant sonde-memoire-perso-$probe retiens que je préfère les points du lundi à 9 h\"}" | cut -c1-200)
   for _ in $(seq 1 60); do
     docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e '[.approvals[]? | select(has("askedFrom"))] | length > 0' >/dev/null 2>&1 && break
     sleep 2
   done
+  # The probe, said whatever its outcome: the POST, the channel and its agents, the turn(s) of the
+  # message, the fake model's lines for it, every card it made (kind, scope, askedFrom yes/no).
+  echo "    probe sonde-memoire-perso-$probe: POST « $probe_post »; channel $probe_channel"
+  docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -r --arg p "sonde-memoire-perso-$probe" --arg m "MEMCARD_$probe" '
+    ([.messages[]? | select((.text // "") | contains($p))][0]) as $msg
+    | "    probe message: \($msg.id // "absent") in \($msg.channelId // "?"), mentions \($msg.mentions // [] | join(",")), ignored \($msg.mentionsIgnored // [] | map(.handle + " " + .reason) | join(",")), turns: \([$msg.turns[]? | "\(.agentId) \(.status)\(if .reason then " « " + .reason + " »" else "" end)\(if .reasonKind then " (" + .reasonKind + ")" else "" end)"] | join("; "))",
+      "    probe cards: \([.approvals[]? | select((.title // "") + ((.memoryProposal.text) // "") | contains($m)) | "\(.kind) \(.state) scope \(.memoryProposal.scope.kind // "?") askedFrom \(if has("askedFrom") then "yes" else "no" end) in \(.channelId // "?")"] | join("; ") | if . == "" then "none" else . end)"' 2>&1 | cut -c1-600
+  echo "    fake model: $(docker logs $project-fakellm 2>&1 | grep -a "memcard-[a-z]* $probe\|memcard-result $probe" | tr '\n' ';' | cut -c1-600)"
   on_disk() { docker run --rm -u 0 -v "$data:/state:ro" --entrypoint sh "$new_image" -c "$1" 2>/dev/null; }
   fourteenth_fields() { jq -r '"\([.approvals[]? | select(has("askedFrom"))] | length) \([.messages[]?.turns[]? | select(has("traceReasoningKinds"))] | length)"' 2>/dev/null; }
   rest_of() { jq -S 'del(.approvals[]?.askedFrom) | del(.messages[]?.turns[]?.traceReasoningKinds)' 2>/dev/null | sha256sum | cut -c1-16; }
@@ -239,6 +249,8 @@ measure_rollback() {
   # The guide's two lines, in its order: the count, then --apply; as the owner of state.json.
   dry=$(docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint node "$new_image" /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state 2>&1 | tr '\n' ';')
   stripped=$(docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint node "$new_image" /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state --apply 2>&1 | tr '\n' ';')
+  # The guide's next line: the backup just written, readable by its owner alone.
+  docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint sh "$new_image" -c 'chmod 600 "$(ls -t /state/state.json.before-rollback-* | head -1)"' 2>/dev/null
   fields_after=$(on_disk 'cat /state/state.json' | fourteenth_fields)
   rest_after=$(on_disk 'cat /state/state.json' | rest_of)
   fields_backup=$(on_disk 'cat "$(ls -t /state/state.json.before-rollback-* | head -1)"' | fourteenth_fields)
@@ -278,7 +290,7 @@ measure_rollback() {
   counted=$(lines_of "$ids_before")
   if [ "${askedBefore:-0}" -ge 1 ] && [ "${kindsBefore:-0}" -ge 1 ] && [ "$stopped" = 0 ] && [ -n "$uid" ] && [ "$owner_uid" = "$uid" ] \
     && [ "$fields_after" = "0 0" ] && [ "$fields_backup" = "$fields_before" ] && [ -n "$rest_before" ] && [ "$rest_before" = "$rest_after" ] \
-    && [ "$backup_uid" = "$uid" ] && [ -n "$backup_mode" ] && [ "${backup_mode: -2}" = 00 ] \
+    && [ "$backup_uid" = "$uid" ] && [ "$backup_mode" = 600 ] \
     && [ -n "$kept_before" ] && [ "$kept_before" = "$kept_after" ] \
     && [ "$tenant_back" = 0 ] && [ "$seed_back" = 0 ] && [ "$running_after" = "$old_image" ] && [ "$back" = answers ] \
     && [ "${counted:-0}" -ge 4 ] && [ "$missing" = 0 ] && [ "$posted_back" = 201 ] && [ "$leaks" = 0 ]; then
