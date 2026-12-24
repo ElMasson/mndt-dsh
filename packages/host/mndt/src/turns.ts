@@ -148,7 +148,11 @@ export class TurnBudgetReached extends Refusal {
   }
 }
 
-/** A call stopped with its turn, with what it had already used: its last message, never finished, is not counted by its provider. */
+/**
+ * A call stopped with its turn, with what it had already used, as reported: no usage
+ * comes back for its last message, never finished, so what its provider may still bill
+ * for it (the input it read, at least) is not in here.
+ */
 export class TurnStopped extends Error {
   readonly tokens: NonNullable<Mission['tokens']>
   constructor(tokens: NonNullable<Mission['tokens']>) {
