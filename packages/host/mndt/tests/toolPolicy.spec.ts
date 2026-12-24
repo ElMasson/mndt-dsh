@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DshMissionRunner, DshTurnRunner, NO_FACTS_NOTE } from '../src/runner.ts'
+import { DshMissionRunner, DshTurnRunner, PRIVATE_UNAVAILABLE, NO_FACTS_NOTE } from '../src/runner.ts'
 import { REQUIRED_TOOLS, ToolsReadiness } from '../src/tools-ready.ts'
 import { clearOperatorWarning } from '../src/operator-log.ts'
 import { soloWorkstation } from '../src/gateway.ts'
@@ -253,6 +253,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       messagesAtAgentDispose?: number
       /** The script the run was started with. */
       script?: string
+      /** What stops the run itself, when it was given one. */
+      stop?: AbortSignal
       /** The actor record the tools read while it ran. */
       published?: unknown
       /** The model the agent was created on. */
@@ -267,7 +269,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const provider = options.provider ?? {}
     const engine = {
       ...(provider === 'unreadable' ? {} : { config: { provider: provider.name ?? 'spawn' } }),
-      start: (spec?: { script?: string }) => {
+      start: (spec?: { script?: string; signal?: AbortSignal }) => {
+        if (spec?.signal !== undefined) seen.stop = spec.signal
         if (spec?.script !== undefined) seen.script = spec.script
         if (existsSync(actorFilePath())) seen.published = JSON.parse(readFileSync(actorFilePath(), 'utf8'))
         // The workflow child: the agent that actually calls the model.
@@ -368,6 +371,37 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     // A turn that ended aborted is not a route failure either.
     const aborted = fakeCtx({ turnEnd: { kind: 'aborted' } })
     expect(await new DshTurnRunner(aborted.ctx, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn()).catch((error: unknown) => error)).not.toBeInstanceOf(RouteUnreachable)
+  })
+
+  it('a private turn runs only under the module that writes nothing of it, untraced, and its failure keeps none of its words', async () => {
+    type Gate = { ready: boolean; run: (id: string, work: () => Promise<unknown>) => Promise<unknown> }
+    /** @param made - a host. @param gate - what the module says. @returns that host, with the module. */
+    const under = (made: ReturnType<typeof fakeCtx>, gate?: Gate) => {
+      const get = made.ctx.get.bind(made.ctx) as (name: string) => unknown
+      return Object.assign(made.ctx, { get: (name: string) => (name === 'privateTurns' ? gate : get(name)) })
+    }
+    const mine: TurnInput = { ...turn(), private: true }
+    const runs: string[] = []
+    const gate = (ready: boolean) => ({ ready, run: (id: string, work: () => Promise<unknown>) => { runs.push(id); return work() } })
+    for (const absent of [undefined, gate(false)]) {
+      const made = fakeCtx()
+      await expect(new DshTurnRunner(under(made, absent), readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(mine)).rejects.toThrow(PRIVATE_UNAVAILABLE)
+      expect(made.seen.root).toBeUndefined()
+    }
+    expect(runs).toEqual([])
+    let traced = 0
+    const trace = (): void => { traced += 1 }
+    const good = fakeCtx({ messages: [{ input: 1, output: 1, toolCalls: 0 }] })
+    expect((await new DshTurnRunner(under(good, gate(true)), readinessOver([...APPROVALS, 'mcp__qonto__list'])).run({ ...mine, trace })).text).toBe('Réponse.')
+    expect([runs, traced]).toEqual([['trn_1'], 0])
+    // Stopped, it ends at once, its model's answer with it; an ordinary turn is started as it always was.
+    expect(good.seen.stop).toBe(mine.signal)
+    const plain = fakeCtx()
+    await new DshTurnRunner(plain.ctx, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn())
+    expect(plain.seen.stop).toBeUndefined()
+    const bad = fakeCtx({ turnEnd: { kind: 'error', error: { message: 'refused near SECRET', code: 'INVALID_REQUEST' } } })
+    const failed = await new DshTurnRunner(under(bad, gate(true)), readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(mine).catch((error: unknown) => error)
+    expect(String(failed)).toBe('Error: the private turn failed')
   })
 
   it('the approvals not registered at the bound: the turn does not start, and says why', async () => {

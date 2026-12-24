@@ -207,6 +207,12 @@ export interface TurnInput {
    * the operator's line measures the prompt with it, never shows it.
    */
   readonly measureKey?: string
+  /**
+   * The turn may read a member's own PC: nothing of it is written by the
+   * engine, or it does not run. Set by the code that starts the turn, never
+   * from what a model or a message says.
+   */
+  readonly private?: true
   /** Aborted when the turn must stop. */
   readonly signal: AbortSignal
 }

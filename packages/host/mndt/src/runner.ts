@@ -144,7 +144,7 @@ export function defaultFrame(mission: Mission): string {
 
 /** The engine face the runner uses, structurally. */
 interface WorkflowEngineLike {
-  start(input: { script: string; meta: { name: string; description: string }; parent: unknown }): {
+  start(input: { script: string; meta: { name: string; description: string }; parent: unknown; signal?: AbortSignal }): {
     readonly id: string
     readonly result: Promise<unknown>
     /** Awaits the script and its children's quiescence; idempotent. */
@@ -255,6 +255,27 @@ async function createUnderPolicy<T extends { agent: { session: { header: { id: s
     unscope()
     throw error
   }
+}
+
+/** What keeps a private turn out of every file (host-private-turns). */
+interface PrivateTurnsLike {
+  readonly ready: boolean
+  run<T>(id: string, work: () => Promise<T>): Promise<T>
+}
+
+/** The refusal of a private turn that something would write. */
+export const PRIVATE_UNAVAILABLE = 'la lecture d’un PC n’est pas disponible sur cet espace : le tour n’a pas été lancé'
+
+/**
+ * A private turn's failure, as it may be logged and kept: the engine's or the
+ * provider's own words can quote what was read.
+ * @param error - what the turn threw. @param signal - its stop.
+ * @returns the same kind of failure, in the host's words only.
+ */
+function withoutContent(error: unknown, signal: AbortSignal): unknown {
+  if (error instanceof Refusal || error instanceof TurnBudgetReached) return error
+  if (error instanceof RouteUnreachable) return new RouteUnreachable('the model route could not be reached')
+  return new Error(signal.aborted ? 'turn stopped' : 'the private turn failed')
 }
 
 /** The runner. */
@@ -524,7 +545,19 @@ export class DshTurnRunner implements TurnEngine {
    * @returns its text, session and tokens.
    */
   async run(input: TurnInput): Promise<TurnOutput> {
-    return exclusive(() => this.#run(input))
+    if (input.private !== true) return exclusive(() => this.#run(input))
+    return exclusive(async () => {
+      // Read at the turn, not at the start: a storage replaced since closes the way.
+      const gate = this.#ctx.get('privateTurns') as PrivateTurnsLike | undefined
+      if (gate?.ready !== true) throw new Refusal(PRIVATE_UNAVAILABLE)
+      try {
+        // No trace: it is a file, and it carries what the tools answered.
+        const { trace: _trace, ...untraced } = input
+        return await gate.run(input.turnId, () => this.#run(untraced))
+      } catch (error) {
+        throw withoutContent(error, input.signal)
+      }
+    })
   }
 
   /** @param input - the turn. @returns its output, with the actor published for its tools. */
@@ -656,6 +689,8 @@ export class DshTurnRunner implements TurnEngine {
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-turn', description: `@${input.agent.handle} in #${input.channel.name}` },
         parent: created.agent,
+        // Disposing the parent does not end a child whose model is answering: a private turn is over when it is stopped.
+        ...(input.private === true ? { signal: input.signal } : {}),
       })
       const settled = await run.result.catch((error: unknown) => {
         if (overBudget) throw new TurnBudgetReached({ ...usage })

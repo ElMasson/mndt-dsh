@@ -1,0 +1,20 @@
+# The rows the private turns take the place of, and theirs, with the same settings.
+# A copy of the settings of packages/bundle/base/cordis.patch.yml, held equal by
+# tests/patch.spec.ts.
+- id: session-persistence-jsonl
+  disabled: true
+- id: session-projection-cache
+  disabled: true
+- id: spill-local
+  disabled: true
+- id: attachment-local
+  disabled: true
+- insert:
+    - id: private-turns
+      name: '@deepseek-ai/dsh-host-private-turns'
+      config:
+        sessions:
+          root: !!js dshHomePath('sessions')
+        projections:
+          writeEveryEvents: 200
+          writeIntervalMs: 5000
