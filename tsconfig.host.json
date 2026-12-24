@@ -204,6 +204,7 @@
     "apps/web/stress-tests/reasoning-chunks.stress.ts",
     "apps/cli/tests/**/*.ts",
     "apps/plugin-market-generator/tests/**/*.ts",
+    "apps/mndt-link/tests/**/*.ts",
     "apps/desktop/scripts/**/*.ts",
     "apps/desktop/tests/**/*.ts",
     "apps/desktop-host/tests/**/*.ts",
@@ -239,6 +240,7 @@
   "references": [
     { "path": "./packages/host/governance/tsconfig.json" },
     { "path": "./packages/host/mndt/tsconfig.json" },
+    { "path": "./apps/mndt-link/tsconfig.json" },
     { "path": "./packages/experimental/client-ui-cot-translation/tsconfig.host.json" },
     { "path": "./packages/experimental/cot-translation-bundle" },
     { "path": "./packages/experimental/session-search" },

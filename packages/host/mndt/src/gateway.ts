@@ -21,6 +21,8 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workflow'
 import { GRANTS_UNREADABLE, startMndtApi } from './api.ts'
+import { roleReading } from './pc/roles.ts'
+import { startPcLink } from './pc/setup.ts'
 import type { ModelChoice } from './api.ts'
 import { loadTokens } from './identity.ts'
 import type { GrantSource } from './policy.ts'
@@ -96,9 +98,10 @@ export function knownSecrets(held: {
   readonly gatewaySecret?: string | undefined
   readonly authorityToken?: string | undefined
   readonly machinesToken?: string | undefined
+  readonly pcRelayToken?: string | undefined
   readonly tokens?: Readonly<Record<string, unknown>>
 }): readonly string[] {
-  const all = [held.gatewaySecret, held.authorityToken, held.machinesToken, ...Object.keys(held.tokens ?? {})]
+  const all = [held.gatewaySecret, held.authorityToken, held.machinesToken, held.pcRelayToken, ...Object.keys(held.tokens ?? {})]
   return [...new Set(all.map(keyShape).filter((key): key is string => key !== undefined))]
 }
 
@@ -422,7 +425,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     // /state, under /run, which no connector reads: render-connectors.py), never
     // from the environment, which every child process inherits.
     const machinesToken = readGatewaySecret(process.env.MACHINES_TOKEN_FILE)
-    held.secrets = knownSecrets({ gatewaySecret, authorityToken: this.#authorityToken, machinesToken })
+    const pcRelayToken = readGatewaySecret(process.env.MNDT_PC_RELAY_TOKEN_FILE)
+    held.secrets = knownSecrets({ gatewaySecret, authorityToken: this.#authorityToken, machinesToken, pcRelayToken })
     if (process.env.MNDT_MACHINES_URL !== undefined && machinesToken === undefined) {
       warnOperator(ctx, 'mndt: MNDT_MACHINES_URL is set but MACHINES_TOKEN_FILE gives no token: the members\' computers are off')
     }
@@ -431,8 +435,20 @@ export class WorkbenchGateway extends TypertRemoteService {
     }
     const tokensRead = (): Promise<Awaited<ReturnType<typeof loadTokens>>> =>
       (this.tokensFile === undefined ? Promise.resolve({}) : loadTokens(this.tokensFile))
-    const ready = reconciled.then(tokensRead).then((tokens) => {
-      held.secrets = knownSecrets({ gatewaySecret, authorityToken: this.#authorityToken, machinesToken, tokens })
+    // The members' own PCs (pc/setup.ts): off unless MNDT_PC_LINK=1; nothing is read or dialled then.
+    let stopPcs: (() => void) | undefined
+    let unloaded = false
+    ctx.effect(() => () => { unloaded = true; stopPcs?.() }, 'mndt: members\' PCs')
+    const ready = reconciled.then(tokensRead).then(async (tokens) => {
+      const pcs = await startPcLink({
+        env: process.env,
+        witness: { read: () => this.service.pcGeneration(), write: generation => this.service.notePcGeneration(generation) },
+        roleOf: async member => roleReading(await this.grants.grants(), member),
+        warn: (message: string) => { warnOperator(ctx, message) },
+      })
+      stopPcs = pcs?.stop
+      if (unloaded) pcs?.stop()
+      held.secrets = knownSecrets({ gatewaySecret, authorityToken: this.#authorityToken, machinesToken, pcRelayToken, tokens })
       return startMndtApi({
         service: this.service,
         runner,
@@ -448,6 +464,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         },
         grants: this.grants,
         connections: { vault },
+        ...(pcs === undefined ? {} : { pc: pcs.link }),
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),

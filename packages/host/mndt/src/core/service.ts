@@ -1327,6 +1327,18 @@ export class WorkbenchService {
     })
   }
 
+  /** @returns the generation of the PC registry this state last knew, 0 when it knew none. */
+  async pcGeneration(): Promise<number> {
+    return (await this.#ready()).pcGeneration ?? 0
+  }
+
+  /** @param generation - the PC registry's, written after the registry itself; it never goes back. */
+  notePcGeneration(generation: number): Promise<void> {
+    return this.#write(state => ({
+      state: { ...state, pcGeneration: Math.max(state.pcGeneration ?? 0, generation) }, event: [], value: undefined,
+    }))
+  }
+
   /**
    * A call on a model route could not reach it. A first failure marks nothing (a
    * blip); a second one with no success between marks it for
