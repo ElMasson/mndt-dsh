@@ -194,7 +194,6 @@ measure_rollback() {
   # The turns' traces the new version wrote (drive.mjs ran on it): the way back leaves
   # the folder on the disk, untouched, and the old image, which knows nothing of it,
   # starts and serves beside it.
-  traced=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
   direct=$(measure_api POST /directs "{\"members\":[\"$viewer\"]}" | cut -d' ' -f2- | jq -r '.channel.id // empty')
   general=$(measure_api GET /channels | cut -d' ' -f2- | jq -r '[.channels[]? | select(.kind == "team")][0].id // empty')
   # The 14th's two fields the 13th would serve as they are (review C of the 14th), really written
@@ -223,6 +222,14 @@ measure_rollback() {
     docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e '[.approvals[]? | select(has("askedFrom"))] | length > 0' >/dev/null 2>&1 && break
     sleep 2
   done
+  # The probe's turn ended (its trace written) before the traces are counted: it is the new
+  # version's last turn before the way back.
+  for _ in $(seq 1 60); do
+    docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e --arg p "sonde-memoire-perso-$probe" \
+      '[.messages[]? | select((.text // "") | contains($p)) | .turns[]? | select(.status == "queued" or .status == "running")] | length == 0' >/dev/null 2>&1 && break
+    sleep 2
+  done
+  traced=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
   # The probe, said whatever its outcome: the POST, the channel and its agents, the turn(s) of the
   # message, the fake model's lines for it, every card it made (kind, scope, askedFrom yes/no).
   echo "    probe sonde-memoire-perso-$probe: POST « $probe_post »; channel $probe_channel"
