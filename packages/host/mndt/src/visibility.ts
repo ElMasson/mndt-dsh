@@ -106,10 +106,45 @@ export function cardOrigin(reader: Reader, approval: Approval, state: WorkbenchS
   return { kind: channel?.kind === 'solo' ? 'lane' : 'channel' }
 }
 
-/** @returns the card as served to this reader: its origin added when it rose from a channel they do not read. */
-export function servedCard<T extends Approval>(reader: Reader, approval: T, state: WorkbenchState): T & { readonly origin?: { readonly kind: 'lane' | 'channel' } } {
+/** Where a personal card was asked, as its person reads it. */
+export interface AskedIn { readonly channelId: string; readonly messageId: string }
+
+/**
+ * @param reader - who reads. @param approval - a card. @param state - the state.
+ * @returns where it was asked, for the person whose lane holds it alone, while they are a
+ * member of that channel and its message is still there; otherwise undefined.
+ */
+export function askedIn(reader: Reader, approval: Approval, state: WorkbenchState): AskedIn | undefined {
+  const from = approval.askedFrom
+  if (from === undefined || approval.channelId === undefined) return undefined
+  const lane = (state.channels ?? []).find(channel => channel.id === approval.channelId)
+  if (lane === undefined || !isLaneOf(lane, reader.identity)) return undefined
+  if (!reader.channels.has(from.channelId) || !(state.channels ?? []).some(channel => channel.id === from.channelId)) return undefined
+  const message = (state.messages ?? []).find(candidate => candidate.id === from.messageId)
+  if (message === undefined || message.channelId !== from.channelId || message.deletedAt !== undefined) return undefined
+  return { channelId: from.channelId, messageId: from.messageId }
+}
+
+/** @param approval - a card. @returns it without what is kept and never served (askedFrom). */
+export function withoutKept<T extends Approval>(approval: T): Omit<T, 'askedFrom'> {
+  const { askedFrom: _kept, ...rest } = approval
+  return rest
+}
+
+/**
+ * @returns the card as served to this reader: its origin added when it rose from a channel
+ * they do not read; where it was asked, to its lane's person alone.
+ */
+export function servedCard<T extends Approval>(
+  reader: Reader, approval: T, state: WorkbenchState,
+): Omit<T, 'askedFrom'> & { readonly origin?: { readonly kind: 'lane' | 'channel' }; readonly askedIn?: AskedIn } {
   const origin = cardOrigin(reader, approval, state)
-  return origin === undefined ? approval : { ...approval, origin }
+  const asked = askedIn(reader, approval, state)
+  return {
+    ...withoutKept(approval),
+    ...(origin === undefined ? {} : { origin }),
+    ...(asked === undefined ? {} : { askedIn: asked }),
+  }
 }
 
 /**

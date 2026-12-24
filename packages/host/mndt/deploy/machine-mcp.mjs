@@ -16,6 +16,7 @@
  * a command in that computer's terminal. Every computer taken: the tool is
  * refused with the host's sentence, « les 4 ordinateurs sont occupés ».
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
@@ -56,23 +57,53 @@ function asPerson(actor) {
 const sessions = { browser: undefined, desktop: undefined }
 
 /**
- * Who the current call acts for: a running mission publishes its actor, an
- * interactive shell carries its own identity in the environment.
- * @returns the actor, or the empty string when neither is available.
+ * The running run's record, read ONCE when a tool call starts (one read of one
+ * file, which the runner writes whole and renames): its actor, its id and its
+ * token. Every action of that call carries the same three, so a call left in
+ * flight after its turn ended never picks up the next turn's actor; the API
+ * refuses a token that is no longer the running run's.
+ * @returns the record, or empty fields when no run is published.
  */
-async function actorNow() {
-  // « Ordinateur » mode: the published actor of the running turn, and nobody
-  // else. No fallback to the shell's identity (the owner): a turn without an
-  // actor uses no computer, never the owner's.
-  const fallback = PC_MODE ? '' : IDENTITY
-  if (ACTOR_FILE === '') return fallback
+async function readRun() {
+  const none = { actor: '', missionId: '', token: '' }
+  if (ACTOR_FILE === '') return none
   const raw = await readFile(ACTOR_FILE, 'utf8').catch(() => '')
-  if (raw.trim() === '') return fallback
+  if (raw.trim() === '') return none
   try {
     const record = JSON.parse(raw)
-    return typeof record.actor === 'string' && record.actor !== '' ? record.actor : fallback
+    const text = (value) => (typeof value === 'string' ? value : '')
+    return { actor: text(record.actor), missionId: text(record.missionId), token: text(record.token) }
   } catch {
-    return fallback
+    return none
+  }
+}
+
+/** The record of the tool call being served (readRun, once per call). */
+const callRun = new AsyncLocalStorage()
+
+/** @returns the record of the call being served: never read again during the call. */
+function runOfCall() {
+  return callRun.getStore() ?? { actor: '', missionId: '', token: '' }
+}
+
+/**
+ * Who the current call acts for. « Ordinateur » mode: the published actor of the
+ * run the call started in, and nobody else; no fallback to the shell's identity
+ * (the owner): a call without an actor uses no computer, never the owner's. The
+ * interactive shell's own mode keeps its identity.
+ * @returns the actor, or the empty string.
+ */
+async function actorNow() {
+  const actor = runOfCall().actor
+  return actor !== '' ? actor : (PC_MODE ? '' : IDENTITY)
+}
+
+/** @returns the headers that tie an action to the run its call started in (never shown to the model). */
+function runHeaders() {
+  const run = runOfCall()
+  return {
+    ...(run.missionId === '' ? {} : { 'x-mndt-run': run.missionId }),
+    ...(run.token === '' ? {} : { 'x-mndt-run-token': run.token }),
   }
 }
 
@@ -134,7 +165,7 @@ async function actOnComputer(kind, body) {
   if (actor === '') throw new ToolRefusal('no person is behind this turn, so no computer can be used')
   const answer = await fetch(`${API}/me/machine/act`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...asPerson(actor) },
+    headers: { 'content-type': 'application/json', ...asPerson(actor), ...runHeaders() },
     body: JSON.stringify({ ...body, kind }),
   })
   const payload = await answer.json().catch(() => ({}))
@@ -187,11 +218,10 @@ async function currentActor() {
 async function requestApproval(kind, title, detail) {
   const actor = await currentActor()
   if (actor === '') throw new ToolRefusal('the person is not configured')
-  const record = await readFile(ACTOR_FILE, 'utf8').catch(() => '')
-  const missionId = record.trim() === '' ? undefined : JSON.parse(record).missionId
+  const missionId = runOfCall().missionId
   const answer = await fetch(`${API}/approvals`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...asPerson(actor) },
+    headers: { 'content-type': 'application/json', ...asPerson(actor), ...runHeaders() },
     body: JSON.stringify({
       kind,
       title,
@@ -526,7 +556,8 @@ lines.on('line', (line) => {
   if (message.method === 'tools/call') {
     const name = message.params?.name
     const args = message.params?.arguments ?? {}
-    void call(name, args)
+    void readRun()
+      .then(run => callRun.run(run, () => call(name, args)))
       .then(result => send(id, result))
       .catch(error => fail(id, -32000, publicMessage(error, 'machine-mcp')))
     return

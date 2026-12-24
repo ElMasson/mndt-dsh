@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import { startMndtApi } from '../src/api.ts'
+import { turnServers } from '../src/core/conversation.ts'
 
 const deploy = join(import.meta.dirname, '..', 'deploy')
 /** The gateway's secret, as the gateway container holds it: in a file the scripts read. */
@@ -79,6 +80,32 @@ describe('seeding a tenant', { timeout: 30_000 }, () => {
     expect(agents.find(a => a.handle === 'analyste')?.connectors).toEqual(['qonto'])
     expect(printed).toContain('@assistant: declared on scaleway-genapi/deepseek-v4.1-flash, ceiling 5 euros a month; connectors not mounted yet: office365, dolibarr, swing')
     expect(printed).toContain('@analyste: declared on scaleway-genapi/glm-5.3, ceiling 5 euros a month; connectors not mounted yet: dolibarr')
+  })
+
+  it('a new space\'s @assistant holds the computer, but no channel opens it on its own: the channel adds it (14th C)', async () => {
+    const { url, service } = await realApi(['approvals', 'qonto', 'machine'])
+    await seed({ MNDT_API_URL: url, MNDT_OWNER: owner, AGENTS_JSON: agentsJson, VLLM_QWEN_MODEL: 'q' })
+    const assistant = (await service.listAgents()).find(a => a.handle === 'assistant')!
+    expect(assistant.connectors).toEqual(['machine', 'qonto'])
+    // A channel made with the agent, and the person's lane: neither holds « machine », so no turn reaches it.
+    const channel = await service.createChannel({ title: 'Compta', members: [owner], agents: [assistant.id] }, owner)
+    expect(channel.connectors).not.toContain('machine')
+    expect(turnServers(assistant, channel)).not.toContain('machine')
+    const lane = await service.laneOf(owner)
+    expect(turnServers(assistant, lane)).not.toContain('machine')
+    // Only an owner's or an admin's choice on the channel opens it.
+    const opened = { ...channel, connectors: [...channel.connectors, 'machine'] }
+    expect(turnServers(assistant, opened)).toContain('machine')
+  })
+
+  it('an agent already declared keeps its connectors: an existing space is never given the computer (14th C)', async () => {
+    const { url, service } = await realApi(['approvals', 'qonto', 'machine'])
+    const env = { MNDT_API_URL: url, MNDT_OWNER: owner, AGENTS_JSON: agentsJson, VLLM_QWEN_MODEL: 'q' }
+    const before = JSON.parse(agentsJson) as { agents: { handle: string; connectors: string[] }[] }
+    const older = JSON.stringify({ ...before, agents: before.agents.map(a => ({ ...a, connectors: a.connectors.filter(c => c !== 'machine') })) })
+    await seed({ ...env, AGENTS_JSON: older })
+    await seed(env)
+    expect((await service.listAgents()).find(a => a.handle === 'assistant')?.connectors).toEqual(['qonto'])
   })
 
   it('skips an agent whose model is not set, never declares it with a guess', async () => {

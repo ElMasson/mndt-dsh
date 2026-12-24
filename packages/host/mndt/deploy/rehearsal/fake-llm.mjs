@@ -148,10 +148,15 @@ function helpCall(messages) {
  */
 function memoryCall(messages) {
   const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
-  const probe = /sonde-memoire-([a-z0-9]+)/.exec(asked.split('Message qui te mentionne').at(1) ?? '')?.[1]
+  const mention = asked.split('Message qui te mentionne').at(1) ?? ''
+  // « sonde-memoire-perso-<id> »: a personal note asked from a team channel (the card goes to the
+  // person's lane, its askedFrom kept: the rollback's check, update-measures.sh).
+  const personal = /sonde-memoire-perso-([a-z0-9]+)/.exec(mention)?.[1]
+  const probe = personal ?? /sonde-memoire-([a-z0-9]+)/.exec(mention)?.[1]
   if (probe === undefined || messages.some(message => message.role === 'tool')) return undefined
-  const scope = asked.includes('(scope person dans l’outil)') ? 'person'
-    : asked.includes('(scope group dans l’outil)') ? 'group' : undefined
+  const scope = personal !== undefined && asked.includes('carte de mémoire (outil propose_memory)') ? 'person'
+    : asked.includes('(scope person dans l’outil)') ? 'person'
+      : asked.includes('(scope group dans l’outil)') ? 'group' : undefined
   if (scope === undefined || !asked.includes('carte de mémoire (outil propose_memory)')) {
     console.log(`fake-llm memcard-norule ${probe}`)
     return undefined
@@ -182,6 +187,29 @@ function contextOf(asked) {
   if (!asked.includes('Informations du canal #')) return `${kind} -`
   const bounded = /Informations du canal #[a-z0-9-]+ \(version \d+\) \[([0-9a-f]+)\][^\n]*\n[\s\S]*?\nFin des informations du canal \[\1\]\./.test(asked)
   return `${kind} ${bounded ? 'ok' : 'ko'}`
+}
+
+/**
+ * The computer's probe (machine-run-bound.mjs, E of the 14th): « sonde-pc-longue »
+ * in the message that mentions the agent opens a page on the actor's computer and
+ * waits a long while before its capture, so the turn can be stopped meanwhile and
+ * another member's turn run; once. Logged with what the call got back.
+ * @param messages - the request's messages.
+ * @returns the machine_desktop_open call, or undefined.
+ */
+function machineCall(messages) {
+  const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
+  const mention = asked.split('Message qui te mentionne').at(1) ?? ''
+  // « sonde-pc-delai »: the same, its wait past the engine's 60 s per tool call (mcp-client
+  // DEFAULT_TOOL_CALL_TIMEOUT_MS): the call times out, the turn ends while the connector still waits.
+  const late = mention.includes('sonde-pc-delai')
+  if (!mention.includes('sonde-pc-longue') && !late) return undefined
+  if (messages.some(message => message.role === 'tool')) {
+    console.log(`fake-llm machine-result: ${messages.filter(message => message.role === 'tool').map(message => textOf(message.content).replace(/\s+/g, ' ').slice(0, 200)).join(' | ')}`)
+    return undefined
+  }
+  console.log(late ? 'fake-llm machine-open-late' : 'fake-llm machine-open')
+  return { id: 'call_pc_0', type: 'function', function: { name: 'mcp__machine__machine_desktop_open', arguments: JSON.stringify({ url: 'https://example.org/', wait_ms: late ? 75000 : 40000 }) } }
 }
 
 /** @param messages - the request's messages. @param tag - the probe. Logs every tool result, by the tool it answers. */
@@ -279,7 +307,9 @@ createServer((req, res) => {
     // The reasoning effort each call sent, by kind of call (rehearse.sh
     // scaleway-reasoning-none): a Scaleway model reasons by default, billed,
     // unless the request says « none ».
-    const kind = councilKind !== undefined ? `council-${councilKind}`
+    const kind = prompted.includes('You are now acting as a compaction engine') ? 'compaction'
+      : prompted.includes('Donne ta réponse corrigée, complète, qui remplace la première') ? 'revision'
+      : councilKind !== undefined ? `council-${councilKind}`
       : prompted.includes("chargé de trancher pour un conseil") ? 'council-synthesis'
         : prompted.includes(', vérificateur dans le canal #') ? 'verifier'
           : prompted.includes('est bloqué et te demande ton avis') ? 'help-peer'
@@ -295,7 +325,7 @@ createServer((req, res) => {
     const qwen = request.model === 'fake-qwen'
     if (qwen) console.log(`fake-llm template ${calls} ${kind} enable_thinking=${JSON.stringify(request.chat_template_kwargs?.enable_thinking ?? null)}`)
     // Only the last call of a probe carries every result: log them there once.
-    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages)
+    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages) ?? machineCall(messages)
     if (call === undefined && tag !== '-') logResults(messages, tag)
     if (call === undefined) logMemoryResult(messages)
     // A template that leaks its thought, as the instance's did (27/11): every
@@ -321,6 +351,11 @@ createServer((req, res) => {
       if (request.stream) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
         const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created, model: request.model }
+        // A call that asked « low » reasons, as a Scaleway model does (14th A): its thought
+        // comes first, apart (reasoning_content), never in the answer (rehearse.sh no-thought-served).
+        if (request.reasoning_effort === 'low') {
+          res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'je pèse la demande' }, finish_reason: null }] })}\n\n`)
+        }
         if (call === undefined) {
           res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: answer }, finish_reason: null }] })}\n\n`)
           res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
@@ -333,7 +368,8 @@ createServer((req, res) => {
         return
       }
       res.writeHead(200, { 'content-type': 'application/json' })
-      const message = call === undefined ? { role: 'assistant', content: answer } : { role: 'assistant', content: null, tool_calls: [call] }
+      const thought = request.reasoning_effort === 'low' ? { reasoning_content: 'je pèse la demande' } : {}
+      const message = call === undefined ? { role: 'assistant', content: answer, ...thought } : { role: 'assistant', content: null, tool_calls: [call], ...thought }
       res.end(JSON.stringify({
         id: `chatcmpl-${calls}`, object: 'chat.completion', created, model: request.model,
         choices: [{ index: 0, message, finish_reason: call === undefined ? 'stop' : 'tool_calls' }], usage: USAGE,
@@ -341,6 +377,14 @@ createServer((req, res) => {
     }
     if (slow) {
       setTimeout(respond, 150_000)
+      return
+    }
+    // « sonde-attente-<s> » in the message that mentions the agent (machine-run-bound.mjs,
+    // pc-run-token-binds): a plain answer after s seconds, so a run holds the record that long.
+    const held = /sonde-attente-(\d{1,3})/.exec(userText.split('Message qui te mentionne').at(1) ?? '')
+    if (held !== null && call === undefined) {
+      console.log(`fake-llm held ${calls}: ${held[1]} s`)
+      setTimeout(respond, Number(held[1]) * 1000)
       return
     }
     respond()

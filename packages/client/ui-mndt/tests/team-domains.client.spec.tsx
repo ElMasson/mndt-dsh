@@ -121,6 +121,8 @@ describe('erasing a note for good', () => {
     const erase = vi.fn(async (id: string) => { rows.splice(rows.findIndex(r => r.id === id), 1) })
     await drawNotes(erase, rows, 35)
     expect(screen.getAllByRole('button', { name: 'Plus sur cette note' })).toHaveLength(1)
+    // Never in clear (Stéphane's rule): erasing is behind the « … » only.
+    expect(screen.queryByRole('button', { name: /Effacer/u })).toBeNull()
     click('Plus sur cette note')
     click('Effacer définitivement')
     expect(erase).not.toHaveBeenCalled()

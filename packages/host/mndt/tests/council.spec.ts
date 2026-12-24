@@ -108,6 +108,9 @@ describe('« conseil »: a vote on the options\' indexes', () => {
     const calls = b.engine.seen.filter(input => /-c[fpcs][a-d]?$/.test(input.turnId))
     expect(calls).toHaveLength(1 + 3 + 3)
     expect(calls.every(input => input.servers.length === 0 && input.tools === 'none')).toBe(true)
+    // 14th A: the framing sends no effort; the positions, the critiques and the decision reason « low ».
+    expect(calls.map(input => [input.turnId.split('-').at(-1)?.replace(/[a-d]$/, ''), input.reasoning]).sort())
+      .toEqual([['cc', 'low'], ['cc', 'low'], ['cc', 'low'], ['cf', undefined], ['cp', 'low'], ['cp', 'low'], ['cp', 'low']].sort())
     // A position sees neither the channel's discussion nor another position.
     const positions = b.engine.seen.filter(input => /-cp[a-d]$/.test(input.turnId))
     expect(positions.every(input => !input.prompt.includes('fil secret 4410') && !input.prompt.includes('position de'))).toBe(true)

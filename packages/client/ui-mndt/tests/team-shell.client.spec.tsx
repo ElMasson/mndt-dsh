@@ -933,8 +933,8 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     fireEvent.click(within(await open(true)).getByRole('button', { name: 'Tâches planifiées' }))
     const rows = await screen.findAllByTestId('scheduled-row')
     expect(rows[0]?.textContent).toContain('Briefing du matin · du lundi au vendredi à 07:30')
-    expect(within(rows[0] as HTMLElement).getByTestId('scheduled-last').textContent).toBe('dernier passage : 2026-11-26 · abouti')
-    expect(within(rows[1] as HTMLElement).getByTestId('scheduled-state').textContent).toBe('suspendue')
+    expect(within(rows[0] as HTMLElement).getByTestId('scheduled-last').textContent).toBe('dernier passage : 2026-11-26 · terminé')
+    expect(within(rows[1] as HTMLElement).getByTestId('scheduled-state').textContent).toBe('en pause')
   })
 
   it('run now in one click; a briefing links to the lane, which one click opens', async () => {
@@ -954,10 +954,10 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     expect(within(ran).getByRole('button', { name: 'Voir dans ma lane' })).toBeTruthy()
   })
 
-  it('suspend and activate in one click', async () => {
+  it('pause and resume in one click', async () => {
     fireEvent.click(within(await open(true)).getByRole('button', { name: 'Tâches planifiées' }))
     const rows = await screen.findAllByTestId('scheduled-row')
-    fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Activer' }))
+    fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Reprendre' }))
     await waitFor(() => { expect(screen.getAllByTestId('scheduled-state')[1]?.textContent).toBe('active') })
   })
 
@@ -1007,7 +1007,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     const api = automationsFace({ toggleAutomation: async () => ({ ok: false, error: 'internal sk-live-2', status: 500 }) })
     fireEvent.click(within(await open(true, api)).getByRole('button', { name: 'Tâches planifiées' }))
     const rows = await screen.findAllByTestId('scheduled-row')
-    fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Activer' }))
+    fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Reprendre' }))
     expect((await within(rows[1] as HTMLElement).findByRole('alert')).textContent).toBe('Elle n\'a pas pu être modifiée : réessaie dans un moment.')
   })
 
@@ -1029,7 +1029,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     saved.length = 0
     fireEvent.click(within(await open(true, automationsFace({ timeZone: 'Indian/Reunion' }))).getByRole('button', { name: 'Tâches planifiées' }))
     const rows = await screen.findAllByTestId('scheduled-row')
-    expect(within(rows[1] as HTMLElement).getByTestId('scheduled-zone').textContent).toBe(' (heure de La Réunion)')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures de cette page : heure de La Réunion.')
     fireEvent.click(within(rows[1] as HTMLElement).getByTestId('scheduled-hour'))
     const field = within(rows[1] as HTMLElement).getByLabelText('Nouvelle heure pour Relance')
     fireEvent.change(field, { target: { value: '08:15' } })
@@ -1050,10 +1050,10 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     expect(saved).toEqual([])
   })
 
-  it('without a served zone, the line says « heure de l\'instance », never a guessed place', async () => {
+  it('without a served zone, the hours are said to be the computer\'s, never a guessed place (23/12)', async () => {
     fireEvent.click(within(await open(true)).getByRole('button', { name: 'Tâches planifiées' }))
-    const [first] = await screen.findAllByTestId('scheduled-row')
-    expect(within(first as HTMLElement).getByTestId('scheduled-zone').textContent).toBe(' (heure de l\'instance)')
+    await screen.findAllByTestId('scheduled-row')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures affichées à l\'heure de ton navigateur.')
   })
 
   it('a refused hour, or one that cannot be read, is said in a fixed sentence; nothing malformed is sent', async () => {
@@ -1101,7 +1101,7 @@ describe('« Tâches planifiées » in the navigation (owner)', { timeout: 20_00
     const rows = await screen.findAllByTestId('scheduled-row')
     expect(within(rows[0] as HTMLElement).getByTestId('scheduled-next').textContent).toContain('07:30')
     expect(within(rows[1] as HTMLElement).queryByTestId('scheduled-next')).toBeNull()
-    expect(within(rows[0] as HTMLElement).getByTestId('scheduled-zone').textContent).toBe(' (heure de La Réunion)')
+    expect(screen.getByTestId('scheduled-zone').textContent).toBe('Heures de cette page : heure de La Réunion.')
   })
 
   it('a scheduler silent for over 2 minutes, on the server\'s clock, is said; a recent one, none, or no server clock says nothing', async () => {

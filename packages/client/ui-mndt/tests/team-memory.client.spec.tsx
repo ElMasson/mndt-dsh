@@ -144,48 +144,67 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     ))
     return chat
   }
-  const more = async (): Promise<HTMLElement> => screen.findByRole('button', { name: 'Plus sur cette note' })
+  const shareOpen = async (): Promise<HTMLElement> => screen.findByRole('button', { name: 'Partager avec un canal' })
 
-  it('the « … » is always in the card, at its top right: no hover, no opacity', async () => {
+  it('« Partager avec un canal » in clear under the note, a text button; no « … » when there is nothing rare to offer', async () => {
     show([note('n1', 'person', you, 'Je préfère le matin')])
-    const button = await more()
-    expect(button.className).toBe('mw-note-more')
-    expect(button.closest('[data-testid="memory-note"]')).toBeTruthy()
+    const share = await shareOpen()
+    expect(share.className).toBe('mw-text-button mw-note-share')
+    const card = share.closest('[data-testid="memory-note"]')
+    expect(card).toBeTruthy()
+    // Under the text and its meta, never above nor beside the card.
+    const text = card?.querySelector('.mw-memory-text')
+    expect(text !== null && text !== undefined && (text.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
+    // A member's own note: sharing is all there is, no « … ».
+    expect(screen.queryByRole('button', { name: 'Plus sur cette note' })).toBeNull()
     const { TEAM_CSS } = await import('../src/client/teamStyles.ts')
-    const rule = /\.mw-note-more \{([^}]*)\}/u.exec(TEAM_CSS)?.[1] ?? ''
-    expect(rule).toContain('position: absolute')
-    expect(rule).toContain('font-size: 16px')
+    // Read at a reading width, as « À traiter »; the « … » in the flow, never thrown to the card's corner.
+    expect(TEAM_CSS).toMatch(/\.mw-memory-screen > \* \{ max-width: 768px; \}/u)
+    const more = /\.mw-note-more \{([^}]*)\}/u.exec(TEAM_CSS)?.[1] ?? ''
+    expect(more).not.toContain('position: absolute')
+    expect(more).toContain('border: 1px solid var(--mw-slate)')
     expect(TEAM_CSS).not.toMatch(/mw-note-more[^{]*\{[^}]*opacity: 0/u)
-    // Never revealed by hovering its card: no « …:hover .mw-note-more » rule.
-    expect(TEAM_CSS).not.toMatch(/:hover\s+\.mw-note-more/u)
-    // Its gestures stand apart: « Partager avec un canal » and « Annuler » are never one word.
+    expect(TEAM_CSS).not.toMatch(/:hover\s+\.mw-note-(more|share|actions)/u)
     expect(/\.mw-ctx-actions \{[^}]*gap:/u.test(TEAM_CSS)).toBe(true)
   })
 
-  it('its gestures are the decision card\'s buttons, apart, in a panel of one width', async () => {
+  it('an owner\'s own note: « Partager » in clear, the « … » right after it holding « Effacer » alone, never in clear', async () => {
+    show([note('n1', 'person', you, 'Je préfère le matin', { canErase: true })], { eraseMemory: async () => undefined })
+    const share = await shareOpen()
+    const row = screen.getByTestId('memory-actions')
+    expect([...row.querySelectorAll('button')].map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Partager avec un canal', 'Plus sur cette note'])
+    expect(share.parentElement).toBe(row)
+    expect(screen.queryByRole('button', { name: /Effacer/u })).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Plus sur cette note' }))
+    const panel = screen.getByRole('button', { name: 'Effacer définitivement' }).parentElement
+    expect([...(panel?.querySelectorAll('button') ?? [])].map(b => b.textContent)).toEqual(['Effacer définitivement', 'Annuler'])
+    // One panel at a time: opening the share closes the « … ».
+    fireEvent.click(share)
+    expect(screen.queryByRole('button', { name: 'Effacer définitivement' })).toBeNull()
+    expect(screen.getByTestId('memory-share')).toBeTruthy()
+  })
+
+  it('the share panel: « Partager » filled, « Annuler » outlined, one width; the button toggles it', async () => {
     show([note('n1', 'person', you, 'Je préfère le matin')])
-    fireEvent.click(await more())
-    // The menu: outlined buttons, as « Refuser », never underlined links.
-    const menu = screen.getByRole('button', { name: 'Partager avec un canal' }).parentElement
-    expect(menu?.className).toBe('mw-note-panel mw-decide-buttons')
-    expect([...(menu?.querySelectorAll('button') ?? [])].map(b => b.className)).toEqual(['mw-secondary', 'mw-secondary'])
-    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
-    // « Partager » filled as « Valider », « Annuler » outlined as « Refuser ».
+    const share = await shareOpen()
+    expect(share.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(share)
+    expect(share.getAttribute('aria-expanded')).toBe('true')
     const box = screen.getByTestId('memory-share')
     expect(box.className).toBe('mw-note-panel')
     expect(within(box).getByRole('button', { name: 'Partager' }).className).toBe('mw-primary')
     expect(within(box).getByRole('button', { name: 'Annuler' }).className).toBe('mw-secondary')
-    // One width whatever the sentence: the list does not move from # Compta to Sophie; a long sentence wraps.
     const { TEAM_CSS } = await import('../src/client/teamStyles.ts')
     expect(/\.mw-note-panel \{ width: 360px;/u.test(TEAM_CSS)).toBe(true)
     expect(/\.mw-note-panel \.mw-ctx-small \{ overflow-wrap: anywhere;/u.test(TEAM_CSS)).toBe(true)
+    fireEvent.click(share)
+    expect(screen.queryByTestId('memory-share')).toBeNull()
   })
 
   it('my personal note: shared with a channel or a direct I am in, never my lane nor a channel I am not in; who reads it said first', async () => {
     const chat = show([note('n1', 'person', you, 'Je préfère le matin')])
     const share = vi.spyOn(chat, 'shareNote' as never)
-    fireEvent.click(await more())
-    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    fireEvent.click(await shareOpen())
     const box = screen.getByTestId('memory-share')
     const options = within(box).getAllByRole('option').map(o => o.textContent)
     expect(options).toEqual(['Choisis un canal', '# Compta', 'Sophie'])
@@ -213,8 +232,7 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
 
   it('to a direct: its people named, never « dans » a person', async () => {
     show([note('n1', 'person', you, 'Je préfère le matin')])
-    fireEvent.click(await more())
-    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    fireEvent.click(await shareOpen())
     fireEvent.change(within(screen.getByTestId('memory-share')).getByRole('combobox'), { target: { value: 'chn_dm' } })
     expect(screen.getByTestId('memory-share-readers').textContent).toBe('Cette note sera lue par Stéphane, Sophie.')
   })
@@ -223,8 +241,7 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     let release: () => void = () => undefined
     const shareNote = vi.fn(async () => new Promise<void>((resolve) => { release = resolve }))
     show([note('n1', 'person', you, 'Je préfère le matin')], { shareNote })
-    fireEvent.click(await more())
-    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    fireEvent.click(await shareOpen())
     const box = screen.getByTestId('memory-share')
     fireEvent.change(within(box).getByRole('combobox'), { target: { value: 'chn_1' } })
     const button = within(box).getByRole('button', { name: 'Partager' })
@@ -247,8 +264,7 @@ describe('« Partager avec un canal » (recipe step 4, 22/12)', () => {
     show([note('n1', 'person', you, 'Je préfère le matin')], {
       shareNote: async () => { throw new ChatRefusal(`raw ${code} /srv/memory.db`, status, code) },
     })
-    fireEvent.click(await more())
-    fireEvent.click(screen.getByRole('button', { name: 'Partager avec un canal' }))
+    fireEvent.click(await shareOpen())
     fireEvent.change(within(screen.getByTestId('memory-share')).getByRole('combobox'), { target: { value: 'chn_1' } })
     fireEvent.click(within(screen.getByTestId('memory-share')).getByRole('button', { name: 'Partager' }))
     expect((await screen.findByRole('alert')).textContent).toBe(words)

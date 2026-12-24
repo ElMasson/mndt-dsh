@@ -14,6 +14,7 @@ import { ChatRefusal } from './chat.ts'
 import type { ChatFace, ChatTurn } from './chat.ts'
 import type { ChatKey, ChatTranslate } from './chatLocales.ts'
 import { isOpen } from './thread.ts'
+import { connectorLabel } from './connectorLabel.ts'
 
 /** How often an unfolded trace of a running turn is read again. */
 export const TRACE_POLL_MS = 2000
@@ -207,6 +208,18 @@ export function durationWords(ms: number, t: ChatTranslate): string {
   })
 }
 
+/** An engine call by its part (A3, 23/12: `type: 'call'`, `code: 'call-<part>'`), in the screen's words. */
+const CALLS: Readonly<Record<string, ChatKey>> = {
+  'call-answer': 'traceCall_answer',
+  'call-verifier': 'traceCall_verifier',
+  'call-revision': 'traceCall_revision',
+  'call-worker': 'traceCall_worker',
+  'call-synthesis': 'traceCall_synthesis',
+  'call-peer': 'traceCall_peer',
+  'call-reading': 'traceCall_reading',
+  'call-council': 'traceCall_council',
+}
+
 const PARTS: Readonly<Record<string, ChatKey>> = {
   worker: 'tracePart_worker',
   synthesis: 'tracePart_synthesis',
@@ -251,18 +264,25 @@ export function stepName(
     case 'tool':
       if (step.tool !== undefined)
         return t('traceStepTool', {
-          connector: connectorName(step.tool.connector),
+          connector: connectorName(step.tool.connector, t),
           tool: step.tool.name,
         })
       return step.label ?? t('traceStepOther')
-    default:
-      return step.label ?? t('traceStepOther')
+    default: {
+      const call = Object.hasOwn(CALLS, step.code) ? CALLS[step.code] : undefined
+      return call === undefined ? step.label ?? t('traceStepOther') : t(call)
+    }
   }
 }
 
-/** « qonto » → « Qonto »: the connector's server, as a name. */
-const connectorName = (server: string): string =>
-  `${server.charAt(0).toUpperCase()}${server.slice(1)}`
+/**
+ * « machine » → « Ordinateur des agents » (the page's name, as everywhere); « qonto » → « Qonto »: a
+ * connector with no name of its own, its server's, capitalised.
+ */
+const connectorName = (server: string, t: ChatTranslate): string => {
+  const label = connectorLabel(server, t)
+  return label !== server ? label : `${server.charAt(0).toUpperCase()}${server.slice(1)}`
+}
 
 /**
  * How long each step took: its own measure, and nothing else. Never from the times of its neighbours:
@@ -274,6 +294,35 @@ function durations(steps: readonly TraceStep[]): ReadonlyMap<string, number> {
   const out = new Map<string, number>()
   for (const step of steps) {
     if (!step.masked && step.durationMs !== undefined) out.set(step.id, step.durationMs)
+  }
+  return out
+}
+
+/** The deepest a step is drawn indented: deeper, it stays at this level (no overflow on a phone). */
+const MAX_INDENT_LEVELS = 4
+
+/** @param depth - a step's depth under its calls. @returns its left margin in pixels, 16 a level, capped. */
+export function indentOf(depth: number): number {
+  return Math.min(Math.max(0, depth), MAX_INDENT_LEVELS) * 16
+}
+
+/**
+ * How deep each step sits: under its call, its sub-agent, at any depth. A parent the trace does not hold
+ * (cut, masked away) counts as one level; a loop is cut where it starts.
+ * @param steps - the steps.
+ * @returns the depth by step id.
+ */
+function depths(steps: readonly TraceStep[]): ReadonlyMap<string, number> {
+  const parentOf = new Map(steps.map(step => [step.id, step.parent]))
+  const out = new Map<string, number>()
+  for (const step of steps) {
+    let depth = 0
+    const seen = new Set<string>([step.id])
+    for (let up = step.parent; up !== undefined && !seen.has(up); up = parentOf.get(up)) {
+      depth += 1
+      seen.add(up)
+    }
+    out.set(step.id, depth)
   }
   return out
 }
@@ -309,6 +358,8 @@ function StepText(props: {
 function Step(props: {
   readonly step: TraceStep
   readonly ms: number | undefined
+  /** How deep under its calls and sub-agents. */
+  readonly depth: number
   readonly t: ChatTranslate
 }): ReactNode {
   const { step, t } = props
@@ -317,12 +368,14 @@ function Step(props: {
   if (step.masked) {
     // Nothing else: no name, no tool, no duration.
     return (
-      <li className="mw-trace-step" data-testid="trace-step" data-masked="true">
+      <li className="mw-trace-step" data-testid="trace-step" data-masked="true" data-depth={props.depth} style={{ marginLeft: indentOf(props.depth) }}>
         {stepName(step, t)}
       </li>
     )
   }
-  const part = step.part === undefined ? undefined : PARTS[step.part]
+  // The part is said once, by the call: never again in front of a step under it, nor on the call itself.
+  const said = step.parent !== undefined || step.code.startsWith('call-')
+  const part = said || step.part === undefined ? undefined : PARTS[step.part]
   const head = [
     ...(part === undefined ? [] : [t(part)]),
     stepName(step, t),
@@ -340,6 +393,8 @@ function Step(props: {
       data-testid="trace-step"
       data-code={step.code}
       data-sub={step.parent === undefined ? undefined : 'true'}
+      data-depth={props.depth}
+      style={{ marginLeft: indentOf(props.depth) }}
     >
       {!hasBody ? (
         <span>{head}</span>
@@ -431,6 +486,9 @@ export function TurnTraceLine(props: {
   const [goneOf, setGoneOf] = useState<string | undefined>(undefined)
   const panel = useId()
   const running = isOpen(turn)
+  // « Réflexion » only when the core says a reasoning step was kept; else « Étapes », never changed by
+  // what an unfolding reads (coordination, 23/12).
+  const thought = turn.traceReasoning === true
   // What was read is this line's only while it reads the same turn of the same message, in the same channel.
   const of = `${channelId}\u0000${messageId}\u0000${turn.id}`
   const read: Read = held.state !== 'idle' && held.of !== of ? { state: 'idle' } : held
@@ -501,15 +559,16 @@ export function TurnTraceLine(props: {
   const timed = Number.isFinite(total) && total >= 0
   const line =
     goneOf === of && !running
-      ? timed ? t('traceLineGone', { duration: durationWords(total, t) }) : t('traceLineBare')
+      ? timed ? t(thought ? 'traceLineGone' : 'traceStepsLineGone', { duration: durationWords(total, t) }) : t(thought ? 'traceLineBare' : 'traceStepsLineBare')
       : running || !timed
-        ? t('traceLineRunning', { steps: stepsWords })
-        : t('traceLine', {
+        ? t(thought ? 'traceLineRunning' : 'traceStepsLineRunning', { steps: stepsWords })
+        : t(thought ? 'traceLine' : 'traceStepsLine', {
           duration: durationWords(total, t),
           steps: stepsWords,
         })
   const trace = read.state === 'shown' ? read.trace : undefined
   const times = trace === undefined ? new Map<string, number>() : durations(trace.steps)
+  const levels = trace === undefined ? new Map<string, number>() : depths(trace.steps)
   return (
     <div className="mw-trace" data-testid="turn-trace-line">
       <button
@@ -538,7 +597,7 @@ export function TurnTraceLine(props: {
           {trace === undefined ? undefined : (
             <ol className="mw-trace-steps">
               {trace.steps.map(step => (
-                <Step key={step.id} step={step} ms={times.get(step.id)} t={t} />
+                <Step key={step.id} step={step} ms={times.get(step.id)} depth={levels.get(step.id) ?? 0} t={t} />
               ))}
             </ol>
           )}

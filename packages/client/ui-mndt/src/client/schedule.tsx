@@ -278,9 +278,18 @@ export function ScheduleList(props: {
   readonly agents: readonly ChatAgent[]
   /** The tasks read, for a screen that shows something else beside them. */
   readonly onRows?: ((rows: readonly ScheduleRow[]) => void) | undefined
+  /**
+   * Its rows only, inside a list the screen holds (Tâches planifiées: one list, 23/12), with no title
+   * of their own; and every time in the space's zone, the screen saying it once.
+   */
+  readonly inline?: { readonly zone: string | undefined } | undefined
+  /** Called once each read ends, read or not: a screen waiting on the tasks never waits forever. */
+  readonly onSettled?: (() => void) | undefined
+  /** The space's zone served beside the list (undefined when absent or not a zone). */
+  readonly onZone?: ((zone: string | undefined) => void) | undefined
   readonly t: ChatTranslate
 }): ReactNode {
-  const { face, t, onRows } = props
+  const { face, t, onRows, onSettled, onZone } = props
   const [started, setStarted] = useState<string | undefined>(undefined)
   // One gesture at a time: a run costs, a second click before the first answer starts nothing.
   const inFlight = useRef(false)
@@ -290,12 +299,16 @@ export function ScheduleList(props: {
   const [confirming, setConfirming] = useState<string | undefined>(undefined)
   const key = 'channelId' in props.query ? `c:${props.query.channelId}` : 'agentId' in props.query ? `a:${props.query.agentId}` : 'all'
   const load = useCallback(async (): Promise<void> => {
-    if (face.schedules === undefined) return
+    if (face.schedules === undefined) {
+      onSettled?.()
+      return
+    }
     try {
       const served = await face.schedules(props.query)
       const read = served.map(scheduleRowOf).filter((r): r is ScheduleRow => r !== undefined)
       setRows(read)
       onRows?.(read)
+      onZone?.(zoneOf(served.timeZone))
       setError(undefined)
     } catch (failure) {
       // A core without the route (before #161) serves no list: nothing to show, not an error.
@@ -304,8 +317,10 @@ export function ScheduleList(props: {
         return
       }
       setError(scheduleRefusal(failure, t))
+    } finally {
+      onSettled?.()
     }
-  }, [face, key, t, onRows])
+  }, [face, key, t, onRows, onSettled, onZone])
   useEffect(() => { void load() }, [load])
   // « en cours » goes away by itself; nothing is read again while nothing runs.
   useEffect(() => {
@@ -334,10 +349,10 @@ export function ScheduleList(props: {
   }
   if (rows === undefined && error === undefined) return undefined
   if (rows !== undefined && rows.length === 0 && error === undefined) return undefined
-  return (
-    // A section of its own, so that no title shows over an empty list.
-    <section className="mw-ctx-section" aria-label={t('ctxTasks')} data-testid="schedule-list">
-      <h3 className="mw-ctx-title">{t('ctxTasks')}</h3>
+  // A row's zone on screen: the page's own when inline (named apart from the module's zoneOf, which load reads).
+  const rowZone = (r: ScheduleRow): string | undefined => (props.inline === undefined ? r.timeZone : props.inline.zone ?? r.timeZone)
+  const items = (
+    <>
       {(rows ?? []).map((r) => {
         const agent = props.agents.find(a => a.id === r.agentId)
         return (
@@ -351,8 +366,8 @@ export function ScheduleList(props: {
               {r.running ? <span className="mw-chip mw-chip-strong" data-testid="schedule-running">{t('scheduleRunning')}</span> : undefined}
             </p>
             <p className="mw-ctx-small mw-ctx-muted">
-              {r.nextRuns[0] === undefined || r.state === 'paused' ? '' : t('scheduleNextOne', { at: runTime(r.nextRuns[0], r.timeZone) })}
-              {r.lastRunAt === undefined ? '' : ` · ${t('scheduleLast', { at: runTime(r.lastRunAt, r.timeZone) })}${r.lastEur === undefined ? '' : `, ${euros(r.lastEur)}`}`}
+              {r.nextRuns[0] === undefined || r.state === 'paused' ? '' : t('scheduleNextOne', { at: runTime(r.nextRuns[0], rowZone(r)) })}
+              {r.lastRunAt === undefined ? '' : ` · ${t('scheduleLast', { at: runTime(r.lastRunAt, rowZone(r)) })}${r.lastEur === undefined ? '' : `, ${euros(r.lastEur)}`}`}
               {r.lastStatus === 'done' ? ` · ${t('scheduleLastDone')}` : ''}
               {/* Refused before any call (the agent's month ceiling, or a model with no price: the core
                   records both alike, task-runs.ts): not a failure, nothing is published, so the task says it. */}
@@ -415,6 +430,14 @@ export function ScheduleList(props: {
         )
       })}
       {error === undefined ? undefined : <p role="alert" className="mw-ctx-error">{error}</p>}
+    </>
+  )
+  if (props.inline !== undefined) return items
+  return (
+    // A section of its own, so that no title shows over an empty list.
+    <section className="mw-ctx-section" aria-label={t('ctxTasks')} data-testid="schedule-list">
+      <h3 className="mw-ctx-title">{t('ctxTasks')}</h3>
+      {items}
     </section>
   )
 }

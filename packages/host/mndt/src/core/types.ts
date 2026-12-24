@@ -215,6 +215,12 @@ export interface Approval {
   readonly requestedBy: string
   /** The agent whose turn asked the card, when a turn did; absent for a person or a mission. */
   readonly requestedByAgent?: { readonly id: string; readonly handle: string }
+  /**
+   * Kept, never served as such: the channel and message whose turn asked a personal card
+   * filed in its person's lane (a personal note, a connection). Served to that person
+   * alone as `askedIn` (visibility.ts servedCard), while they read that message.
+   */
+  readonly askedFrom?: { readonly channelId: string; readonly messageId: string }
   readonly requestedAt: string
   readonly state: ApprovalState
   readonly decidedBy?: string
@@ -620,6 +626,14 @@ export interface Turn {
    * both: kept for the count served, never served itself.
    */
   readonly traceHidden?: { readonly help: number; readonly council: number; readonly both: number }
+  /**
+   * Served: true when its trace holds a reasoning step a reader may learn of (one of the
+   * peers' help or of the council counts once revealed); absent otherwise, and on turns
+   * kept before the fourteenth. The folded screen writes « Réflexion » or « Étapes » by it.
+   */
+  readonly traceReasoning?: true
+  /** Kept, never served: where its reasoning steps came from (traces.ts reasoningKinds). */
+  readonly traceReasoningKinds?: readonly ('plain' | 'help' | 'council' | 'both')[]
   readonly startedAt?: string
   readonly finishedAt?: string
 }

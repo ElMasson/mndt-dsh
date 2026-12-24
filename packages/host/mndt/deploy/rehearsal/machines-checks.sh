@@ -77,11 +77,31 @@ else ko pc-isolation "inside « $(echo $inside) »; public $public_ip; refusals:
 
 # 5. Acting on it goes through the Docker guard: a command (exec) that reaches a
 # public page through the egress proxy, and a browser call (exec -i, stdin).
-terminal=$(sidecar POST /pcs/act "{\"identity\":\"$owner\",\"kind\":\"terminal\",\"timeoutSeconds\":60,\"command\":\"echo pc-ok; id -u; pwd; curl -s -o /dev/null -m 30 -w web=%{http_code} https://example.org/\"}")
+# curl -sS: on a failure its error lands in the answer's stderr (the criterion reads stdout only).
+web_call="{\"identity\":\"$owner\",\"kind\":\"terminal\",\"timeoutSeconds\":60,\"command\":\"echo pc-ok; id -u; pwd; curl -sS -o /dev/null -m 30 -w web=%{http_code} https://example.org/\"}"
+egress_since=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+terminal=$(sidecar POST /pcs/act "$web_call")
 browser=$(sidecar POST /pcs/act "{\"identity\":\"$owner\",\"kind\":\"browser\",\"op\":\"status\"}")
 if echo "$terminal" | grep -q '^200 .*pc-ok\\n1000\\n/home/user' && echo "$terminal" | grep -qE 'web=(200|301|302)' && echo "$browser" | grep -qE '^200 .*"ok": *true'; then
   ok pc-act-through-proxy "a command ran as 1000 in /home/user and a public page answered through the egress proxy; the browser agent answered (stdin through docker exec -i): the Docker guard carries both"
-else ko pc-act-through-proxy "terminal « ${terminal:0:240} »; browser « ${browser:0:200} »"; fi
+else
+  ko pc-act-through-proxy "terminal « ${terminal:0:240} »; browser « ${browser:0:200} »"
+  # What failed, for the search: curl's own error, and the egress proxy's lines for this call.
+  echo "    curl's error: « $(printf '%s' "${terminal#* }" | jq -r '.stderr // empty' 2>/dev/null | tr '\n' ' ' | cut -c1-400) »"
+  echo "    the egress proxy ($space-egress) since the call:"
+  docker logs --since "$egress_since" "$space-egress" 2>&1 | tail -30 | cut -c1-300 | sed 's/^/      /'
+fi
+# For information only, never a verdict (the coordination, 24/12): the same call again, PC_WEB_TRIES times.
+if [ "${PC_WEB_TRIES:-0}" -gt 0 ]; then
+  web_ok=0 web_codes=""
+  for _ in $(seq 1 "$PC_WEB_TRIES"); do
+    again=$(sidecar POST /pcs/act "$web_call")
+    code=$(printf '%s' "$again" | grep -oE 'web=[0-9]+' | head -1)
+    web_codes="$web_codes ${code:-none}"
+    echo "$code" | grep -qE 'web=(200|301|302)' && web_ok=$((web_ok + 1))
+  done
+  echo "INFO pc-web-tries  $web_ok/$PC_WEB_TRIES through the egress proxy:$web_codes"
+fi
 
 # 6. Its space's names and labels, never another space's.
 labels=$(docker inspect -f '{{index .Config.Labels "mndt.tenant"}}' "$pc" 2>/dev/null)
@@ -109,6 +129,10 @@ state=$(as $owner "$api/me/machine")
 users=$(docker exec $project-machines sh -c 'cat /users/*/witness.txt 2>/dev/null' 2>/dev/null)
 if [ "$stopped" = 1 ] && echo "$state" | grep -q '"state":"stopped"' && [ "$users" = kept ]; then ok pc-idle "idle past its time, the computer stopped by itself; the member's files stay"
 else ko pc-idle "stopped $stopped; state « ${state:0:160} »; files « $users »"; fi
+
+# 8b. A call of a stopped turn never acts for the next turn's member (E, 14th): replayed
+# with the real engine, while the owner's computer is stopped (just above).
+node "$(dirname "$0")/machine-run-bound.mjs" $project $owner $operator || failed=1
 
 # 10. A machine service gone bad gets nothing more from Docker: from its own
 # container, with its own Docker client (DOCKER_HOST, the guard), each of these

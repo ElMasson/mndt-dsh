@@ -15,12 +15,20 @@
  *   OFFICE365_CLIENT_SECRET or the file OFFICE365_CLIENT_SECRET_FILE.
  * - `delegated` (default, the earlier single mailbox): a device-code token
  *   stored by the operator (`mcp-auth/office365.json`, mode 600), refreshed on
- *   demand; OFFICE365_OWNER refuses a human mission by someone else.
+ *   demand; OFFICE365_OWNER names the one mailbox it reads: a turn by anyone
+ *   else, an actor that is not an address, or no OFFICE365_OWNER, is refused.
+ *
+ * The run record (MNDT_ACTOR_FILE: actor, run, token) is read once when a call
+ * starts. Graph is Microsoft's, not our API, so it cannot check the run's token:
+ * before each request this connector reads the record again and goes on only if
+ * the running run is still the call's own (same token). A call left in flight
+ * after its turn ended reads no mailbox, the next turn's member's least of all.
  *
  * No send tool exists here on purpose: an email leaves only after a person
  * approves it, outside this connector. The token is never shown to the model.
  * OFFICE365_GRAPH_URL and OFFICE365_LOGIN_URL exist for tests.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 
@@ -53,19 +61,40 @@ const ADDRESS = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/
 let cached = null
 
 /**
- * Who the current call acts for, read afresh on every call: the workbench
- * publishes the author of the mention for the duration of one turn.
- * @returns the actor, or the empty string.
+ * @returns the running run's record (one read of one file, written whole then
+ * renamed by the workbench), empty fields when none is published.
  */
-async function actorNow() {
-  if (ACTOR_FILE === '') return ''
+async function readRun() {
+  const none = { actor: '', missionId: '', token: '' }
+  if (ACTOR_FILE === '') return none
   const raw = await readFile(ACTOR_FILE, 'utf8').catch(() => '')
+  if (raw.trim() === '') return none
   try {
     const record = JSON.parse(raw)
-    return typeof record.actor === 'string' ? record.actor.trim() : ''
+    const text = value => (typeof value === 'string' ? value.trim() : '')
+    return { actor: text(record.actor), missionId: text(record.missionId), token: text(record.token) }
   } catch {
-    return ''
+    return none
   }
+}
+
+/** The record of the tool call being served (readRun, once per call). */
+const callRun = new AsyncLocalStorage()
+
+/** @returns who the call being served acts for: the record read when it started. */
+function actorNow() {
+  return callRun.getStore()?.actor ?? ''
+}
+
+/**
+ * Before each request to Microsoft: the run the call started in must still be
+ * the running one (its token published), else the call stops here.
+ */
+async function stillItsRun() {
+  const own = callRun.getStore()
+  if (own === undefined || own.token === '') throw new ToolRefusal('no turn is running, so no mailbox can be read')
+  const now = await readRun()
+  if (now.token !== own.token) throw new ToolRefusal('this turn has ended: it reads no mailbox any more')
 }
 
 /**
@@ -74,10 +103,15 @@ async function actorNow() {
  *   throws a readable refusal otherwise.
  */
 async function mailbox() {
-  const actor = await actorNow()
+  const actor = actorNow()
   if (MODE === 'delegated') {
-    if (OWNER === '' || actor === '' || !actor.includes('@')) return '/me'
-    if (actor.toLowerCase() === OWNER.toLowerCase()) return '/me'
+    // The token is the owner's: their mailbox, for a turn of theirs only. Anything
+    // else (no owner configured, no actor, not an address, someone else) is refused.
+    const address = actor.toLowerCase()
+    if (OWNER === '') throw new ToolRefusal('OFFICE365_OWNER is not configured, so no mailbox can be read')
+    if (address === '') throw new ToolRefusal('no person is behind this turn, so no mailbox can be read')
+    if (!ADDRESS.test(address)) throw new ToolRefusal(`${actor} is not a mailbox address; only the author of a mention can be read`)
+    if (address === OWNER.trim().toLowerCase()) return '/me'
     throw new ToolRefusal('the mailbox belongs to someone else: this mission cannot read it')
   }
   const address = actor.toLowerCase()
@@ -138,7 +172,9 @@ async function accessToken() {
  * @returns the parsed body.
  */
 async function graph(path, params) {
+  await stillItsRun()
   const token = await accessToken()
+  await stillItsRun()
   const url = `${GRAPH}${path}?${new URLSearchParams(params).toString()}`
   const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } })
   const text = await response.text()
@@ -259,7 +295,9 @@ lines.on('line', (line) => {
     return
   }
   if (message.method === 'tools/call') {
-    void run(message.params?.name, message.params?.arguments ?? {}).then(
+    void readRun()
+      .then(record => callRun.run(record, () => run(message.params?.name, message.params?.arguments ?? {})))
+      .then(
       text => reply({ result: { content: [{ type: 'text', text }] } }),
       error => reply({ result: { isError: true, content: [{ type: 'text', text: `office365: ${publicMessage(error, 'office365')}` }] } }),
     )

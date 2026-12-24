@@ -294,7 +294,7 @@ async function lastRunLine(over: Record<string, unknown>): Promise<string> {
 
 describe('the last run\'s outcome in words (#169)', () => {
   it('done, failed with its category, and a restart said as one, with the month\'s real cost', async () => {
-    expect(await lastRunLine({ lastStatus: 'done', lastEur: 0.08, eurThisMonth: 0.32 })).toMatch(/dernier :.*0,08.*· abouti.*ce mois : 0,32/u)
+    expect(await lastRunLine({ lastStatus: 'done', lastEur: 0.08, eurThisMonth: 0.32 })).toMatch(/dernier :.*0,08.*· terminé.*ce mois : 0,32/u)
     expect(await lastRunLine({ lastStatus: 'failed', lastReasonKind: 'refused' })).toContain('échec (refusé par l\'espace)')
     const restarted = await lastRunLine({ lastStatus: 'failed', lastReasonKind: 'restart' })
     expect(restarted).toContain('· interrompu par un redémarrage')

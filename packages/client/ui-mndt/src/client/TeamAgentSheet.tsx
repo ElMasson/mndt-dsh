@@ -18,6 +18,7 @@ import { modelLabel } from './TeamAgentForm.tsx'
 import { SkillPills } from './skills.tsx'
 import { shownName } from './TeamFeed.tsx'
 import type { Role } from './roles.tsx'
+import { connectorLabel } from './connectorLabel.ts'
 
 /** Beyond this many lines the instructions are folded. */
 const FOLD_LINES = 10
@@ -92,7 +93,7 @@ export function TeamAgentSheet(props: TeamAgentSheetProps): ReactNode {
                 const off = usable !== undefined && !usable.has(server)
                 return (
                   <span key={server} className="mw-pill mw-pill-static" data-off={off ? 'true' : undefined}>
-                    {server}{off ? <span className="mw-pill-note">{t('connOff')}</span> : undefined}
+                    {connectorLabel(server, t)}{off ? <span className="mw-pill-note">{t('connOff')}</span> : undefined}
                   </span>
                 )
               })}

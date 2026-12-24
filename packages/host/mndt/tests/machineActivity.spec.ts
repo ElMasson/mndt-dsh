@@ -14,7 +14,7 @@ import { MemoryStore, runsOf, WorkbenchService } from '../src/core/index.ts'
 import type { Message, ServedMachineEntry } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import { CAPTURE_DAYS, captureDays, capturesFolder, MAX_MACHINE_ACTIVITY, keepCapture, MAX_CAPTURE_BYTES, noteMachineAction, ownFolder, purgeCaptures, readCapture, takeMachineActivity } from '../src/machine-activity.ts'
-import { clearActor, publishActor } from '../src/machine-tools.ts'
+import { clearActor, publishActor, readActor } from '../src/machine-tools.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
@@ -77,7 +77,14 @@ async function bench(operations: readonly Record<string, unknown>[], blocked = f
   })
   const call = (method: string, path: string, who: string, body?: unknown) =>
     handler({ method, path, authorization: `Bearer ${who}`, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-  act = operation => call('POST', '/me/machine/act', actor, operation)
+  // As the machine connector does: with the token of the run published when the call started.
+  act = async (operation) => {
+    const token = (await readActor())?.token
+    return handler({
+      method: 'POST', path: '/me/machine/act', authorization: `Bearer ${actor}`, body: JSON.stringify(operation),
+      ...(token === undefined ? {} : { headers: { 'x-mndt-run-token': token } }),
+    })
+  }
   const agent = await service.createAgent({ handle: 'nav', name: 'Nav', provider: 'p', model: 'm', eurPerMonth: 5 }, owner)
   const channel = await service.createChannel({ title: 'Equipe', members: [actor, viewer], agents: [agent.id] }, owner)
   const posted = (await call('POST', `/channels/${channel.id}/messages`, actor, { text: '@nav va voir' })).body as { message: Message }

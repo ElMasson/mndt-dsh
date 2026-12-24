@@ -264,6 +264,9 @@ describe("« auteur puis vérificateur »: a host script, not a model's choice",
     expect(revisionPrompt).toContain('- le montant de mars manque')
     expect(revisionPrompt).toContain('premier brouillon')
     expect(b.engine.seen).toHaveLength(3)
+    // 14th A: the draft reasons « low »; the check and the correction do not.
+    expect(b.engine.seen.map(input => [input.turnId.split('-').at(-1)?.startsWith('trn') === true ? 'author' : input.turnId.split('-').at(-1), input.reasoning]))
+      .toEqual([['author', 'low'], ['v', undefined], ['r', undefined]])
   })
 
   it('says an unreadable verdict and keeps the draft; a mention of the verifier alone is a plain turn', async () => {

@@ -118,7 +118,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
   for (const kind of ['solo', 'team', 'direct'] as const) {
     it(`${kind}: « Réflexion · 41 s · 8 étapes » under the answer, and nothing is read before the click`, async () => {
       const channel = channelOf(kind)
-      const chat = await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 8 }), answer(channel)], { trn_1: fullTrace })
+      const chat = await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 8 }), answer(channel)], { trn_1: fullTrace })
       const read = traceSpy(chat)
       const line = within(article('msg_2')).getByTestId('turn-trace-line')
       expect(line.textContent).toContain('Réflexion · 41 s · 8 étapes')
@@ -140,10 +140,10 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
     await draw(channel, [asking(channel, { id: 'trn_1' }), answer(channel)], { trn_1: fullTrace })
     expect(screen.queryByTestId('turn-trace-line')).toBeNull()
     cleanup()
-    await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 0 }), answer(channel)], { trn_1: fullTrace })
+    await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 0 }), answer(channel)], { trn_1: fullTrace })
     expect(screen.queryByTestId('turn-trace-line')).toBeNull()
     cleanup()
-    await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 3 }), answer(channel)], undefined)
+    await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 3 }), answer(channel)], undefined)
     expect(screen.queryByTestId('turn-trace-line')).toBeNull()
   })
 
@@ -151,7 +151,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
     const channel = channelOf('team')
     const many: ChatMessage[] = []
     for (let i = 0; i < 10; i += 1) {
-      many.push({ ...asking(channel, { id: `trn_${String(i)}`, traceSteps: 2 }), id: `ask_${String(i)}`, createdAt: at(i * 100), text: `Question ${String(i)}` })
+      many.push({ ...asking(channel, { id: `trn_${String(i)}`, traceReasoning: true, traceSteps: 2 }), id: `ask_${String(i)}`, createdAt: at(i * 100), text: `Question ${String(i)}` })
       many.push({ ...answer(channel), id: `ans_${String(i)}`, replyTo: `ask_${String(i)}`, createdAt: at(i * 100 + 50), text: `Réponse ${String(i)}` })
     }
     const chat = await draw(channel, many, { trn_0: fullTrace })
@@ -163,7 +163,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
 
   it('the steps in order, each with its duration; the codes in the screen\'s words; a masked step says that and nothing else', async () => {
     const channel = channelOf('team')
-    await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 8 }), answer(channel)], { trn_1: fullTrace })
+    await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 8 }), answer(channel)], { trn_1: fullTrace })
     fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion · 41 s/u }))
     const steps = await screen.findAllByTestId('trace-step')
     expect(steps.map(s => s.textContent.replace(/^[▸▾]\s*/u, ''))).toEqual([
@@ -188,7 +188,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
 
   it('a step unfolds on its own: its text plain, never HTML nor a live link, in a box that scrolls; a cut text says so', async () => {
     const channel = channelOf('team')
-    await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 8 }), answer(channel)], { trn_1: fullTrace })
+    await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 8 }), answer(channel)], { trn_1: fullTrace })
     fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion · 41 s/u }))
     const thinking = await screen.findByRole('button', { name: /^Réflexion · 12 s$/u })
     fireEvent.click(thinking)
@@ -209,7 +209,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
   it('kept:false (none, or expired) and a 404: the line stays and says the steps are no longer kept, no error', async () => {
     const channel = channelOf('team')
     for (const traces of [{ trn_1: { turnId: 'trn_1', status: 'done', kept: false, code: 'trace-expired', steps: [] } }, {}]) {
-      await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 4 }), answer(channel)], traces)
+      await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 4 }), answer(channel)], traces)
       fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion/u }))
       expect((await screen.findByTestId('trace-gone')).textContent).toBe('Les étapes ne sont plus gardées.')
       expect(screen.getByTestId('turn-trace-line')).toBeTruthy()
@@ -221,7 +221,7 @@ describe('a turn\'s trace: one folded line under its answer, read only when unfo
 
   it('a trace that cannot be read says so in one fixed sentence, never the core\'s words', async () => {
     const channel = channelOf('team')
-    const chat = await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 4 }), answer(channel)], { trn_1: fullTrace })
+    const chat = await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 4 }), answer(channel)], { trn_1: fullTrace })
     traceSpy(chat).mockImplementation((async () => { throw new Error('ECONNRESET upstream DSH') }))
     fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion/u }))
     expect((await screen.findByRole('note')).textContent).toBe('Les étapes ne se lisent pas pour l\'instant : réessaie dans un moment.')
@@ -244,7 +244,7 @@ describe('while the turn runs', () => {
   it('the line is under the turn until its answer comes; unfolded, the step in course is said and read again every 2 s; folded, nothing more', async () => {
     const channel = channelOf('team')
     const traces: Record<string, unknown> = { trn_1: running(3) }
-    const chat = await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceSteps: 2 })], traces, 50)
+    const chat = await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceReasoning: true, traceSteps: 2 })], traces, 50)
     const read = traceSpy(chat)
     const line = within(article('msg_1')).getByTestId('turn-trace-line')
     expect(line.textContent).toContain('Réflexion en cours · 2 étapes')
@@ -262,7 +262,7 @@ describe('while the turn runs', () => {
 
   it('a done turn unfolded is read once, not every 2 s', async () => {
     const channel = channelOf('team')
-    const chat = await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 8 }), answer(channel)], { trn_1: fullTrace }, 50)
+    const chat = await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 8 }), answer(channel)], { trn_1: fullTrace }, 50)
     const read = traceSpy(chat)
     fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion/u }))
     await screen.findAllByTestId('trace-step')
@@ -274,7 +274,7 @@ describe('while the turn runs', () => {
     const channel = channelOf('team')
     const open = running(1)
     const traces: Record<string, unknown> = { trn_1: open }
-    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceSteps: 1 })], traces, 50)
+    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceReasoning: true, traceSteps: 1 })], traces, 50)
     fireEvent.click(screen.getByRole('button', { name: /Réflexion en cours/u }))
     fireEvent.click(await screen.findByRole('button', { name: /^Réflexion$/u }))
     expect(screen.getByText('Je regarde.')).toBeTruthy()
@@ -349,7 +349,7 @@ describe('the step in course: its tool named by the screen, the label only a fal
   it('on screen: the tool in course, named from its code and tool', async () => {
     const channel = channelOf('team')
     const traces = { trn_1: body({ type: 'tool-call', sinceMs: 4000, code: 'tool', label: 'core words', tool: { connector: 'dolibarr', name: 'get_invoices' } }) }
-    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceSteps: 1 })], traces)
+    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceReasoning: true, traceSteps: 1 })], traces)
     fireEvent.click(screen.getByRole('button', { name: /Réflexion en cours/u }))
     expect((await screen.findByTestId('trace-current')).textContent).toBe('En cours : Dolibarr : get_invoices · 4 s')
     expect(document.body.textContent).not.toContain('core words')
@@ -367,7 +367,7 @@ describe('the core\'s shapes after review (23/12)', () => {
         { id: 'c9d0e1f2', part: 'answer', type: 'reasoning', at: at(30), code: 'reasoning', text: 'b' },
       ],
     }
-    await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 3 }), answer(channel)], { trn_1: trace })
+    await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 3 }), answer(channel)], { trn_1: trace })
     fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion · 41 s/u }))
     const steps = await screen.findAllByTestId('trace-step')
     expect(steps.map(step => step.textContent.replace(/^[▸▾]\s*/u, ''))).toEqual(['Réflexion · 2 s', 'Étape masquée (accès restreint)', 'Réflexion'])
@@ -377,7 +377,7 @@ describe('the core\'s shapes after review (23/12)', () => {
     const channel = channelOf('team')
     for (const [truncated, said] of [['capture', 'Une partie des étapes n\'a pas pu être gardée.'], ['bytes', 'Contenu coupé, trop long.'], ['steps', 'Contenu coupé, trop long.']] as const) {
       const trace = { turnId: 'trn_1', status: 'done', kept: true, truncated, steps: [{ id: 'a1b2c3d4', part: 'answer', type: 'compaction', at: at(0), code: 'compaction' }] }
-      await draw(channel, [asking(channel, { id: 'trn_1', traceSteps: 1 }), answer(channel)], { trn_1: trace })
+      await draw(channel, [asking(channel, { id: 'trn_1', traceReasoning: true, traceSteps: 1 }), answer(channel)], { trn_1: trace })
       fireEvent.click(within(article('msg_2')).getByRole('button', { name: /Réflexion/u }))
       expect((await screen.findByTestId('trace-truncated')).textContent).toBe(said)
       cleanup()
@@ -388,7 +388,7 @@ describe('the core\'s shapes after review (23/12)', () => {
     const channel = channelOf('team')
     const step = (id: string, part: string): unknown => ({ id, part, type: 'reasoning', at: at(0), code: 'reasoning', text: id })
     const traces: Record<string, unknown> = { trn_1: { turnId: 'trn_1', status: 'running', kept: true, steps: [step('a1b2c3d4', 'answer')] } }
-    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceSteps: 4 })], traces, 50)
+    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceReasoning: true, traceSteps: 4 })], traces, 50)
     const line = within(article('msg_1')).getByTestId('turn-trace-line')
     expect(line.textContent).toContain('4 étapes')
     fireEvent.click(within(line).getByRole('button', { name: /Réflexion en cours/u }))
@@ -402,7 +402,7 @@ describe('the core\'s shapes after review (23/12)', () => {
     const channel = channelOf('team')
     const step = (id: string, text: string): unknown => ({ id, part: 'answer', type: 'reasoning', at: at(0), code: 'reasoning', text })
     const traces: Record<string, unknown> = { trn_1: { turnId: 'trn_1', status: 'running', kept: true, steps: [step('9f8e7d6c', 'Je lis.')] } }
-    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceSteps: 1 })], traces, 50)
+    await draw(channel, [asking(channel, { id: 'trn_1', status: 'running', traceReasoning: true, traceSteps: 1 })], traces, 50)
     fireEvent.click(screen.getByRole('button', { name: /Réflexion en cours/u }))
     fireEvent.click(await screen.findByRole('button', { name: /^Réflexion$/u }))
     expect(screen.getByText('Je lis.')).toBeTruthy()

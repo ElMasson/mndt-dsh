@@ -48,8 +48,13 @@ const team = await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded', timeou
 await sleep(4000)
 const teamTitle = await page.title()
 const teamLang = await page.evaluate(() => document.documentElement.lang)
+// The team page's own mark: its icons under /team-assets/, a path the engine's page never declares
+// (both pages may be titled « mndt »).
+const teamIcons = await page.evaluate(() => document.querySelectorAll('link[rel~="icon"][href^="/team-assets/"]').length)
 await page.screenshot({ path: `${shots}/team.png` })
-check('team-page', team?.ok() === true && /Équipe/.test(teamTitle) && teamLang.startsWith('fr'), `status ${team?.status()}, title « ${teamTitle} », lang « ${teamLang} »`)
+// Titled « mndt » since 483dc51ba1 (the mndt icon on the team page), told apart by its icons.
+check('team-page', team?.ok() === true && teamTitle === 'mndt' && teamIcons >= 1 && teamLang.startsWith('fr'),
+  `status ${team?.status()}, title « ${teamTitle} », ${teamIcons} icon(s) under /team-assets/, lang « ${teamLang} »`)
 check('team-no-mux', !sockets.some(s => /remote\.mux/.test(s.url)), `${sockets.length} WebSocket(s) on the team page`)
 // Messages directs and Rôles des agents (B5, B6): the screens show only once the core serves
 // GET /directs/limits and GET /roles; seen on the page, then in Réglages, and photographed.

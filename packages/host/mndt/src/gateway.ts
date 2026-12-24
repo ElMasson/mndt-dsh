@@ -26,6 +26,7 @@ import { loadTokens } from './identity.ts'
 import type { GrantSource } from './policy.ts'
 import { can, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
+import { withoutKept } from './visibility.ts'
 import { authorityGrants, fileGrants, localGrants } from './grants.ts'
 import { DshMissionRunner, DshTurnRunner, toolsReadinessOf } from './runner.ts'
 import type { ToolsReadiness } from './tools-ready.ts'
@@ -36,6 +37,7 @@ import { TaskScheduler } from './task-runs.ts'
 import { migrateBriefing, readingTools } from './briefing-task.ts'
 import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
 import { purgeTraces, tracesFolder } from './traces.ts'
+import { checkToolCopies, toolCopiesLine } from './tool-copies.ts'
 import { readModelRoles } from './model-roles.ts'
 import type { ModelRolesRead } from './model-roles.ts'
 import { existsSync, readFileSync } from 'node:fs'
@@ -316,6 +318,12 @@ export class WorkbenchGateway extends TypertRemoteService {
     // the rehearsals require it (plugin-loaded), so a failed load no longer hides behind
     // a 502 (the tenth jump's lesson). Its time lets them tell this start from an older one.
     warnOperator(ctx, `host-mndt: loaded, memory schema ${SCHEMA_VERSION ?? 'none'}, at ${new Date().toISOString()}`)
+    // The tools folder's copies, against this image's (E, 14th): a tenant updated without
+    // create-tenant.sh runs older connectors. Said once at start; never stops the load.
+    const toolsDir = process.env.MNDT_TOOLS_DIR ?? '/opt/mndt-tools'
+    void checkToolCopies(toolsDir, join(import.meta.dirname, '..', 'deploy')).then((check) => {
+      warnOperator(ctx, toolCopiesLine(check, toolsDir))
+    })
     if (memory !== undefined) {
       reconciled
         .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))
@@ -733,7 +741,8 @@ export class WorkbenchGateway extends TypertRemoteService {
         canShare: table.ok && can(table.grants, this.identity, 'sharing.write').allowed,
         missions: snapshot.missions.slice(0, 30),
         briefs: snapshot.briefs.slice(0, 30),
-        approvals: snapshot.approvals.filter(approval => approval.state === 'pending'),
+        // What a card keeps for the host alone never leaves it (withoutKept, review C of the 14th).
+        approvals: snapshot.approvals.filter(approval => approval.state === 'pending').map(withoutKept),
         memories: snapshot.memories.slice(0, 20),
         events: snapshot.events.slice(-40),
         mandates: snapshot.mandates,
@@ -877,7 +886,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     const allowed = await this.allowed('rights.write')
     if (!allowed.allowed) return JSON.stringify({ ok: false, error: allowed.reason })
     try {
-      return JSON.stringify({ ok: true, value: await this.service.decideApproval(approvalId, this.identity, decision, reason) })
+      const decided = await this.service.decideApproval(approvalId, this.identity, decision, reason)
+      return JSON.stringify({ ok: true, value: withoutKept(decided) })
     } catch (error) {
       return JSON.stringify({ ok: false, error: this.publicError(error) })
     }

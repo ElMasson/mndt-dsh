@@ -197,4 +197,17 @@ describe('mission tracking', () => {
     expect(retried.prompt).toBe('Morning')
     await expect(workbench.retryMission(retried.id, owner)).rejects.toThrow('only a failed mission')
   })
+
+  it('a retried mission keeps its name, never its automation', async () => {
+    const workbench = new WorkbenchService({ store: new MemoryStore() })
+    const mission = await workbench.createMission({ kind: 'briefing', prompt: 'Morning', createdBy: owner, title: 'Point du lundi', automationId: 'aut_1' })
+    await workbench.startMission(mission.id, 'session-1')
+    await workbench.failMission(mission.id, 'panne')
+    const retried = await workbench.retryMission(mission.id, owner)
+    expect(retried.title).toBe('Point du lundi')
+    expect(retried).not.toHaveProperty('automationId')
+    const untitled = await workbench.createMission({ kind: 'briefing', prompt: 'Soir', createdBy: owner })
+    await workbench.failMission(untitled.id, 'panne')
+    expect(await workbench.retryMission(untitled.id, owner)).not.toHaveProperty('title')
+  })
 })

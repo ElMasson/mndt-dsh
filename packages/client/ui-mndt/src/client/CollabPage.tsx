@@ -62,6 +62,18 @@ function pageRefusal(failure: unknown, t: MndtTranslate): string {
 /** How often the cards are read again while a channel is open, in milliseconds. */
 export const CARDS_MS = 10000
 
+/**
+ * @param members - the space's members as read. @param you - the reader.
+ * @returns true when the list holds the reader and nobody else (an empty list, or one without the
+ * reader, is never « alone »: `every` on nothing is true).
+ */
+export function aloneIn(members: readonly MemberRow[] | undefined, you: string): boolean {
+  const me = you.trim().toLowerCase()
+  if (members === undefined || members.length === 0 || me === '') return false
+  const subjects = members.map(m => m.subject.trim().toLowerCase())
+  return subjects.includes(me) && subjects.every(s => s === me)
+}
+
 /** What the page shows while the workspace could not be read: nothing, and no right to act. */
 const UNREAD_STATE: CollabState = {
   you: '', canWrite: false, canAdmin: false, missions: [], briefs: [], approvals: [], memories: [], mandates: [], events: [], members: [],
@@ -212,6 +224,8 @@ export { awaitsReader } from './TeamFeed.tsx'
 
 export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTrace, team, documents }: CollabPageProps) {
   const [state, setState] = useState<CollabState | undefined>(undefined)
+  // Whether the space's members were read: « seul » is said on a list read, never on one that failed.
+  const [membersRead, setMembersRead] = useState<'read' | 'failed' | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   // Why the page could not be read, apart from a refused gesture: the activity says it too (R-17),
   // a refusal stays in the one banner where the gesture was made.
@@ -256,6 +270,14 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
   const [chatAgents, setChatAgents] = useState<readonly ChatAgent[]>([])
   const [chatError, setChatError] = useState<string | undefined>(undefined)
   const [chatId, setChatId] = useState<string | undefined>(undefined)
+  // A card opened from where it was asked (« Une carte t'attend dans Ma lane »): its lane, then the card.
+  const [focusCard, setFocusCard] = useState<{ readonly id: string; readonly at: number } | undefined>(undefined)
+  const openAskedCard = (card: { readonly id: string; readonly channelId?: string }): void => {
+    if (card.channelId === undefined) return
+    setChatId(card.channelId)
+    setView('chat')
+    setFocusCard({ id: card.id, at: Date.now() })
+  }
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [openBriefs, setOpenBriefs] = useState<ReadonlySet<string>>(new Set())
   const [prompt, setPrompt] = useState('')
@@ -300,8 +322,13 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
 
   const load = useCallback(async () => {
     try {
-      const [next, members] = await Promise.all([api.state(), api.members().catch(() => [] as readonly MemberRow[])])
+      let membersFailed = false
+      const [next, members] = await Promise.all([
+        api.state(),
+        api.members().catch(() => { membersFailed = true; return [] as readonly MemberRow[] }),
+      ])
       setState({ ...next, members })
+      setMembersRead(membersFailed ? 'failed' : 'read')
       setError(undefined)
       setUnread(undefined)
     } catch (failure) {
@@ -310,6 +337,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
       // The page stays usable (rail, lane, activity): it opens on a state that holds nothing read,
       // and the banner says why. A later read replaces it.
       setState(held => held ?? UNREAD_STATE)
+      setMembersRead(held => held ?? 'failed')
     }
   }, [api, t])
 
@@ -699,7 +727,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
     return decisionRefusal(outcome.error ?? decision, tc)
   }, [api, load, loadCards, chat, tc, loadOffered, loadMounted, loadChat, loadRoles])
 
-  // Whether the instance serves computers (« Mon ordinateur »): asked once; a 503 no-machines is « no ».
+  // Whether the instance serves computers (« Ordinateur des agents »): asked once; a 503 no-machines is « no ».
   const [machinesOn, setMachinesOn] = useState(false)
   // The tile shows only where the core serves the domains (tenth jump).
   const [domainsOn, setDomainsOn] = useState(false)
@@ -1632,6 +1660,8 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   onDecide={decideCard}
                   you={state.you}
                   onSettled={settled}
+                  onAskedCard={openAskedCard}
+                  focusCard={focusCard}
                   t={tc}
                   names={team.names}
                   onPending={() => { setView('pending') }}
@@ -1717,8 +1747,12 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
                   onDecide={decideCard}
                   you={state.you}
                   onSettled={settled}
+                  onAskedCard={openAskedCard}
+                  focusCard={focusCard}
                   isOwner={state.role === 'owner'}
                   canAnswer={state.canWrite}
+                  // One way into each turn's trace, decided by turn (ChannelView): the new block for a turn
+                  // with recorded steps, this older link for one kept before them.
                   trace={{ open: openTrace }}
                   t={tc}
                 />
@@ -2169,7 +2203,7 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               {chatChannels === undefined
                 ? <p className="mw-empty">{chatError === undefined ? t('ui.chargement-de-l-espace') : `${tc('notServed')} (${chatError})`}</p>
                 : (
-                  <div className="mw-card">
+                  <div className="mw-card mw-capped">
                     <ChannelList
                       channels={chatChannels.filter(c => c.kind === 'team')}
                       selected={undefined}
@@ -2372,6 +2406,10 @@ export function CollabPage({ api, t = translate, chat, tc = chatEnglish, openTra
               // A fresh sheet for each opening: « Ajouter » on another direct starts from its own people.
               key={directDraft.preset.join(',')}
               members={(state.members ?? []).map(m => m.subject).filter(m => m.toLowerCase() !== state.you.toLowerCase())}
+              // Alone only on a list read that holds the reader and nobody else; a failed read is said as such.
+              alone={membersRead === 'read' && aloneIn(state.members, state.you)}
+              membersUnread={membersRead === 'failed'}
+              onRetryMembers={() => { void load() }}
               names={team.names}
               max={directMax}
               preset={directDraft.preset}

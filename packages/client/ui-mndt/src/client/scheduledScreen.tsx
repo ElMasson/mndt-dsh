@@ -10,7 +10,6 @@ import type { ReactNode } from 'react'
 import type { ChatAgent } from './chat.ts'
 import type { ChatTranslate } from './chatLocales.ts'
 import type { AutomationRow, MissionRow, MndtFace } from './face.ts'
-import { when } from './format.ts'
 import { ScheduleList, cadenceWords, runTime } from './schedule.tsx'
 import type { Destination, ScheduleFace, ScheduleRow } from './schedule.tsx'
 
@@ -26,10 +25,9 @@ function automationDays(row: AutomationRow, t: ChatTranslate): string {
   return words.replace(/\s\S+\s00:00$/u, '')
 }
 
-/** @param zone - the scheduler's zone, when served. @param t - the copy. @returns which hour it is. */
-function zoneWords(zone: string | undefined, t: ChatTranslate): string {
-  if (zone === 'Indian/Reunion') return t('scheduledZoneReunion')
-  return zone === undefined ? t('scheduledZoneInstance') : t('scheduledZoneNamed', { zone })
+/** @param zone - the space's zone, as served. @param t - the copy. @returns which hour it is. */
+function zoneWords(zone: string, t: ChatTranslate): string {
+  return zone === 'Indian/Reunion' ? t('scheduledZoneReunion') : t('scheduledZoneNamed', { zone })
 }
 
 /** @param row - an automation. @returns its hour in words (days: 0 is Sunday on an automation). */
@@ -45,8 +43,8 @@ function automationWhen(row: AutomationRow, t: ChatTranslate): string {
  * @param row - an automation. @returns when it last ran: lastRunAt (a manual run included) when served,
  * else lastFiredDate; undefined when neither is.
  */
-function lastRunOf(row: AutomationRow): string | undefined {
-  if (row.lastRunAt !== undefined && !Number.isNaN(Date.parse(row.lastRunAt))) return when(row.lastRunAt)
+function lastRunOf(row: AutomationRow, zone: string | undefined): string | undefined {
+  if (row.lastRunAt !== undefined && !Number.isNaN(Date.parse(row.lastRunAt))) return runTime(row.lastRunAt, zone)
   return row.lastFiredDate
 }
 
@@ -81,6 +79,11 @@ export function ScheduledScreen(props: {
   const { api, t } = props
   const owner = props.automations !== false
   const [tasks, setTasks] = useState<readonly ScheduleRow[]>([])
+  // Whether the tasks were read (or could not be): until then the space's zone may be theirs.
+  const [tasksSettled, setTasksSettled] = useState(props.tasks === undefined)
+  const settled = useCallback(() => { setTasksSettled(true) }, [])
+  // The zone GET /schedules serves beside its list, to every member (23/12).
+  const [listZone, setListZone] = useState<string | undefined>(undefined)
   const [rows, setRows] = useState<readonly AutomationRow[] | undefined>(undefined)
   const [zone, setZone] = useState<string | undefined>(undefined)
   // How long the scheduler has been silent, on the server's clock alone; undefined when unknown.
@@ -167,93 +170,116 @@ export function ScheduledScreen(props: {
   // `auto_briefing` is the contract (A1's migration removes it from the registry): this is only a
   // defence while both are served during the change, never a rule on a name the model writes.
   const shown = rows?.filter(row => !(briefed && row.id === 'auto_briefing'))
+  // The space's zone, said once for the whole page (23/12): the registry's, else the one served beside
+  // the tasks, else a task's. Still unknown, the hours are the computer's, and said so.
+  const space = zone ?? listZone ?? tasks.find(task => task.timeZone !== undefined)?.timeZone
+  const recent = owner && (props.missions?.length ?? 0) > 0
+  const hours = (shown?.length ?? 0) > 0 || tasks.length > 0 || recent
+  // No hour in the browser's zone while the space's is not known yet (23/12): a wait, then the right hours.
+  const zoneReady = zone !== undefined || tasksSettled
   return (
     <section className="mw-screen" data-testid="team-scheduled">
       <h1 className="mw-title">{props.title}</h1>
+      {zoneReady || !hours ? undefined : (
+        <p className="mw-intro" role="status" data-testid="scheduled-zone-wait">{t('scheduledZoneWait')}</p>
+      )}
+      {!zoneReady || !hours ? undefined : (
+        <p className="mw-intro" data-testid="scheduled-zone">
+          {space === undefined ? t('scheduledZoneComputer') : t('scheduledZoneOnce', { zone: zoneWords(space, t) })}
+        </p>
+      )}
       {failed ? <p className="mw-empty" role="alert">{t('scheduledUnreadable')}</p> : undefined}
       {/* A scheduler silent for over 2 minutes is said, with its last sign of life; no field, no alarm. */}
-      {schedulerAt === undefined || silentFor === undefined || silentFor <= 120_000 ? undefined : (
+      {!zoneReady || schedulerAt === undefined || silentFor === undefined || silentFor <= 120_000 ? undefined : (
         <p className="mw-decide-error" role="alert" data-testid="scheduler-stopped">
-          {t('scheduledSchedulerStopped', { at: runTime(schedulerAt, zone) })}
+          {t('scheduledSchedulerStopped', { at: runTime(schedulerAt, space) })}
         </p>
       )}
       {owner && rows === undefined && !failed ? <p className="mw-empty">{t('scheduledLoading')}</p> : undefined}
       {(shown?.length ?? 0) === 0 && tasks.length === 0 && (rows !== undefined || !owner) ? <div className="mw-empty-state"><p>{t('scheduledNone')}</p></div> : undefined}
-      {shown === undefined || shown.length === 0 ? undefined : (
-        <div className="mw-card">
-          {shown.map(row => (
-            <div key={row.id} className="mw-ctx-row" data-testid="scheduled-row" data-enabled={row.enabled ? 'true' : 'false'}>
-              <p className="mw-ctx-small">
-                <span className="mw-ctx-strong">{row.name}</span>
-                {` · ${automationDays(row, t)} `}
-                {editing?.id === row.id ? (
-                  <input
-                    type="time"
-                    className="mw-input mw-input-time"
-                    aria-label={t('scheduledHourLabel', { name: row.name })}
-                    value={editing.at}
-                    autoFocus
-                    onChange={(event) => { setEditing({ id: row.id, at: event.target.value }) }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') { event.preventDefault(); void saveHour(row, editing.at) }
-                      if (event.key === 'Escape') { event.preventDefault(); setEditing(undefined) }
-                    }}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    className="mw-text-button"
-                    data-testid="scheduled-hour"
-                    disabled={busy === row.id}
-                    aria-label={t('scheduledHourChange', { name: row.name, at: row.at })}
-                    onClick={() => { setEditing({ id: row.id, at: row.at }) }}
-                  >
-                    {CLOCK.test(row.at) ? t('scheduledAt', { at: row.at }) : automationWhen(row, t)}
-                  </button>
-                )}
-                <span className="mw-ctx-muted" data-testid="scheduled-zone">{` (${zoneWords(zone, t)})`}</span>
-                <span className="mw-chip" data-testid="scheduled-state">{t(row.enabled ? 'scheduleActive' : 'scheduledSuspended')}</span>
-              </p>
-              {!row.enabled || row.nextRunAt === undefined || Number.isNaN(Date.parse(row.nextRunAt)) ? undefined : (
-                <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-next">{t('scheduleNextOne', { at: runTime(row.nextRunAt, zone) })}</p>
-              )}
-              {lastRunOf(row) === undefined ? undefined : (
-                <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-last">
-                  {t('scheduledLastRun', { date: lastRunOf(row) ?? '' })}
-                  {row.lastOutcome === undefined ? '' : ` · ${row.lastOutcome.startsWith('failed') ? t('scheduledLastFailed') : t('scheduledLastDone')}`}
-                </p>
-              )}
-              <div className="mw-ctx-actions">
-                <button type="button" className="mw-primary" disabled={busy === row.id} onClick={() => { void run(row) }}>{t('scheduledRunNow')}</button>
-                <button type="button" className="mw-secondary" disabled={busy === row.id} onClick={() => { void toggle(row) }}>
-                  {t(row.enabled ? 'scheduledSuspend' : 'scheduledActivate')}
+      {/* One list (23/12): the registry's automations and the agents' tasks, one word, one shape. */}
+      <div className="mw-card mw-capped mw-scheduled-list" data-testid="scheduled-list">
+        {(shown ?? []).map(row => (
+          <div key={row.id} className="mw-ctx-row" data-testid="scheduled-row" data-enabled={row.enabled ? 'true' : 'false'}>
+            <p className="mw-ctx-small">
+              <span className="mw-ctx-strong">{row.name}</span>
+              {` · ${automationDays(row, t)} `}
+              {editing?.id === row.id ? (
+                <input
+                  type="time"
+                  className="mw-input mw-input-time"
+                  aria-label={t('scheduledHourLabel', { name: row.name })}
+                  value={editing.at}
+                  autoFocus
+                  onChange={(event) => { setEditing({ id: row.id, at: event.target.value }) }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') { event.preventDefault(); void saveHour(row, editing.at) }
+                    if (event.key === 'Escape') { event.preventDefault(); setEditing(undefined) }
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="mw-text-button"
+                  data-testid="scheduled-hour"
+                  disabled={busy === row.id}
+                  aria-label={t('scheduledHourChange', { name: row.name, at: row.at })}
+                  onClick={() => { setEditing({ id: row.id, at: row.at }) }}
+                >
+                  {CLOCK.test(row.at) ? t('scheduledAt', { at: row.at }) : automationWhen(row, t)}
                 </button>
-              </div>
-              {said?.id !== row.id ? undefined : 'error' in said ? <p role="alert" className="mw-ctx-error">{said.error}</p> : (
-                <p className="mw-ctx-small" role="status" data-testid="scheduled-ran">
-                  {t('scheduledRan')}
-                  {' '}<button type="button" className="mw-ctx-link" onClick={props.onLane}>{t('scheduledSeeInLane')}</button>
-                </p>
               )}
+              <span className="mw-chip" data-testid="scheduled-state">{t(row.enabled ? 'scheduleActive' : 'schedulePaused')}</span>
+            </p>
+            {!zoneReady || !row.enabled || row.nextRunAt === undefined || Number.isNaN(Date.parse(row.nextRunAt)) ? undefined : (
+              <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-next">{t('scheduleNextOne', { at: runTime(row.nextRunAt, space) })}</p>
+            )}
+            {!zoneReady || lastRunOf(row, space) === undefined ? undefined : (
+              <p className="mw-ctx-small mw-ctx-muted" data-testid="scheduled-last">
+                {t('scheduledLastRun', { date: lastRunOf(row, space) ?? '' })}
+                {row.lastOutcome === undefined ? '' : ` · ${row.lastOutcome.startsWith('failed') ? t('scheduledLastFailed') : t('scheduledLastDone')}`}
+              </p>
+            )}
+            <div className="mw-ctx-actions">
+              <button type="button" className="mw-primary" disabled={busy === row.id} onClick={() => { void run(row) }}>{t('scheduledRunNow')}</button>
+              <button type="button" className="mw-secondary" disabled={busy === row.id} onClick={() => { void toggle(row) }}>
+                {t(row.enabled ? 'schedulePause' : 'scheduleResume')}
+              </button>
             </div>
-          ))}
-        </div>
-      )}
-      {props.tasks === undefined ? undefined : (
-        <ScheduleList
-          face={props.tasks.face}
-          query={{}}
-          where={props.tasks.where}
-          agents={props.tasks.agents}
-          onRows={setTasks}
-          t={t}
-        />
-      )}
-      {!owner || props.missions === undefined || props.missions.length === 0 ? undefined : (
-        <RecentRuns missions={props.missions} api={api} onChanged={props.onMissionsChanged} t={t} />
+            {said?.id !== row.id ? undefined : 'error' in said ? <p role="alert" className="mw-ctx-error">{said.error}</p> : (
+              <p className="mw-ctx-small" role="status" data-testid="scheduled-ran">
+                {t('scheduledRan')}
+                {' '}<button type="button" className="mw-ctx-link" onClick={props.onLane}>{t('scheduledSeeInLane')}</button>
+              </p>
+            )}
+          </div>
+        ))}
+        {props.tasks === undefined ? undefined : (
+          <ScheduleList
+            face={props.tasks.face}
+            query={{}}
+            where={props.tasks.where}
+            agents={props.tasks.agents}
+            onRows={setTasks}
+            onSettled={settled}
+            onZone={setListZone}
+            inline={{ zone: space }}
+            t={t}
+          />
+        )}
+      </div>
+      {!zoneReady || !owner || props.missions === undefined || props.missions.length === 0 ? undefined : (
+        <RecentRuns missions={props.missions} api={api} onChanged={props.onMissionsChanged} zone={space} t={t} />
       )}
     </section>
   )
+}
+
+/** @param m - a mission. @returns its task's name, else the start of its instruction. */
+function nameOf(m: MissionRow): string {
+  const title = typeof m.title === 'string' ? m.title.trim() : ''
+  if (title !== '') return title
+  return m.prompt.length > 90 ? `${m.prompt.slice(0, 90)}…` : m.prompt
 }
 
 /** The newest missions shown under « Derniers passages ». */
@@ -274,6 +300,8 @@ function RecentRuns(props: {
   readonly missions: readonly MissionRow[]
   readonly api: Partial<Pick<MndtFace, 'retryMission' | 'cancelMission'>>
   readonly onChanged?: (() => void) | undefined
+  /** The space's zone: every time on the page in it. */
+  readonly zone: string | undefined
   readonly t: ChatTranslate
 }): ReactNode {
   const { t } = props
@@ -303,8 +331,9 @@ function RecentRuns(props: {
       {recent.map(m => (
         <div key={m.id} className="mw-ctx-row" data-testid="recent-run" data-status={m.status}>
           <p className="mw-ctx-small">
-            <span className="mw-ctx-strong">{m.prompt.length > 90 ? `${m.prompt.slice(0, 90)}…` : m.prompt}</span>
-            {` · ${when(m.createdAt)}`}
+            {/* Its task's name; the instruction only for a mission run by hand, with no name. */}
+            <span className="mw-ctx-strong">{nameOf(m)}</span>
+            {` · ${runTime(m.createdAt, props.zone)}`}
             <span className="mw-chip" data-testid="recent-run-status">{t(missionWord(m.status))}</span>
           </p>
           {m.error === undefined ? undefined : <p className="mw-ctx-small mw-ctx-muted">{m.error}</p>}

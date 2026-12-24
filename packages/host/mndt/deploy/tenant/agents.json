@@ -4,7 +4,7 @@
     {
       "handle": "assistant", "name": "Assistant",
       "provider": "scaleway-genapi", "model": "deepseek-v4.1-flash",
-      "connectors": ["office365", "qonto", "dolibarr", "swing"],
+      "connectors": ["office365", "qonto", "dolibarr", "swing", "machine"],
       "eurPerMonth": 5
     },
     {

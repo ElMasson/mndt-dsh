@@ -28,7 +28,7 @@ import { isRefusal, publicFailure } from './public-failure.ts'
 import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
 import { dropTraces, liveTrace, readTrace, servedTrace } from './traces.ts'
 import type { TraceAccess } from './traces.ts'
-import { noteToolRefusal, readActor } from './machine-tools.ts'
+import { noteToolRefusal, readActor, runOfToken } from './machine-tools.ts'
 import { identityOf } from './identity.ts'
 import type { Headers, IdentityOptions } from './identity.ts'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
@@ -43,7 +43,7 @@ import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, me
 import type { MemoryScopeKind } from './memory/base.ts'
 import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
-import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent } from './visibility.ts'
+import { canReadApproval, canReadEvent, canReadMandate, canReadMission, canReadSchedule, cardOrigin, scheduleChannel, servedCard, servedEvent, withoutKept } from './visibility.ts'
 import type { Reader } from './visibility.ts'
 import type { GrantSource } from './policy.ts'
 import { mandateState, missionRefusal } from './mandates.ts'
@@ -1526,7 +1526,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           .filter(schedule => channelId === undefined || scheduleChannel(schedule, snapshot) === channelId)
           .filter(schedule => agentId === undefined || schedule.agentId === agentId)
           .map(schedule => servedSchedule(schedule, reader, snapshot))
-        return respond(200, { schedules })
+        // The space's zone beside the list, even empty: the same for everyone, nothing of a task (B's screen).
+        return respond(200, { schedules, timeZone: zone })
       }
       const scheduleRoute = /^\/schedules\/([^/]+)(?:\/(pause|resume|run))?$/.exec(path)
       if (scheduleRoute !== null && ((request.method === 'POST' && scheduleRoute[2] !== undefined) || (request.method === 'DELETE' && scheduleRoute[2] === undefined))) {
@@ -1603,6 +1604,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const denied = await authorise(identity, 'workflows.write')
         if (denied !== undefined) return denied
         const run = request.headers?.['x-mndt-run']
+        if (await runEnded(request.headers)) return respond(409, RUN_ENDED)
         const turn = options.turns?.current()
         if (turn === undefined || run === undefined || run !== turn.turnId) {
           return respond(400, { error: 'a help is asked during an agent turn', code: 'not-running' })
@@ -1699,6 +1701,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // A card asked during an agent turn belongs to that turn's thread: the
         // approvals connector names the run it acts for (x-mndt-run).
         const run = request.headers?.['x-mndt-run']
+        if (await runEnded(request.headers)) return respond(409, RUN_ENDED)
         const turn = options.turns?.current()
         const thread = turn !== undefined && run !== undefined && run === turn.turnId ? turn : undefined
         // A direct holds only the cards DIRECT_CARDS allows (C on #213): refused here, and again at approval.
@@ -1840,6 +1843,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
         // A personal note's card: in its person's lane, never in a team channel where others would read its text.
         const personalLane = memoryProposal?.scope.kind === 'person' ? (await service.laneOf(memoryProposal.scope.id)).id : undefined
+        // Filed in a lane from a channel's turn: where it was asked, from the running turn, for its person alone.
+        const lane = connectionLane ?? personalLane
+        const askedFrom = thread !== undefined && lane !== undefined && thread.channelId !== lane
+          ? { channelId: thread.channelId, messageId: thread.messageId }
+          : undefined
+        // Where the card waits, said to the agent that asked it (14th D): a personal card asked
+        // from a channel waits in its person's lane, and the agent tells them so.
+        const filed = thread === undefined ? undefined : askedFrom !== undefined ? 'person-lane' : 'this-channel'
         const asked = service.requestApproval({
           kind,
           title: typeof input.title === 'string' && input.title.trim() !== ''
@@ -1864,10 +1875,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           ...(memoryProposal === undefined ? {} : { memoryProposal }),
           ...(memoryScopeProposal === undefined ? {} : { memoryScopeProposal }),
           ...(connectionProposal === undefined ? {} : { connectionProposal }),
+          ...(askedFrom === undefined ? {} : { askedFrom }),
         })
         // A card refused as asked (an invalid proposal, no title) is the caller's mistake.
         try {
-          return respond(201, { approval: await asked })
+          return respond(201, { approval: withoutKept(await asked), ...(filed === undefined ? {} : { filed }) })
         } catch (error) {
           return respond(400, { error: failure(error, 'the card could not be asked', 'a card failed'), ...(error instanceof ContextRefusal ? { code: error.code } : {}) })
         }
@@ -1896,7 +1908,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
           try {
             const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason : undefined
-            return respond(200, { approval: await service.decideApproval(id, identity, 'rejected', reason) })
+            return respond(200, { approval: withoutKept(await service.decideApproval(id, identity, 'rejected', reason)) })
           } catch (error) {
             const decided = isRefusal(error) && /already/.test(error.message)
             if (decided) return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
@@ -1949,9 +1961,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             // A decider rejecting someone's abandoned note-moving card learns its outcome alone, never
             // who asked it nor which note (C on the integration).
             if (input.decision === 'rejected' && abandoned) return respond(200, { approval: { id: decided.id, kind: decided.kind, state: decided.state } })
-            if (input.decision === 'rejected') return respond(200, { approval: decided })
+            if (input.decision === 'rejected') return respond(200, { approval: withoutKept(decided) })
             const ended = await finishMemoryCard(decided)
-            return ended.refused ?? respond(200, { approval: ended.approval })
+            return ended.refused ?? respond(200, { approval: ended.approval === undefined ? undefined : withoutKept(ended.approval) })
           })()
           if (memoryAnswer.status === 403 || memoryAnswer.status === 409 || memoryAnswer.status === 503) {
             const code = (memoryAnswer.body as { code?: unknown } | undefined)?.code
@@ -2009,7 +2021,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           try {
             const created = await service.approveScheduleProposal(id, identity, readable)
             const served = servedSchedule(created.schedule, await readerOf(identity), await service.snapshot())
-            return respond(200, { approval: created.approval, schedule: served })
+            return respond(200, { approval: withoutKept(created.approval), schedule: served })
           } catch (error) {
             if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
             return respond(400, { error: failure(error, 'the task could not be created', 'a task proposal failed') })
@@ -2041,7 +2053,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const readable = (state: WorkbenchState, approval: Approval): boolean => canReadApproval(readerIn(state, table, identity), approval)
         try {
           const approval = await service.decideApproval(id, identity, decision, typeof input.reason === 'string' ? input.reason : undefined, readable)
-          return respond(200, { approval })
+          return respond(200, { approval: withoutKept(approval) })
         } catch (error) {
           if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
           throw error
@@ -2294,8 +2306,15 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       if (request.method === 'POST' && path === '/me/machine/act') {
         const machines = options.machines
         if (machines === undefined) return respond(503, { error: 'this deployment has no machine service', code: 'no-machines' })
-        const running = await readActor()
-        if (running === undefined || running.actor.trim().toLowerCase() !== identity.trim().toLowerCase()) {
+        // Each action carries the token of the run its tool call started in (read once by
+        // the connector, x-mndt-run-token): only the running run's token is served, so a
+        // call left in flight after its turn ended starts no computer and notes nothing,
+        // whoever runs next. Checked here, before the sidecar, at every action.
+        const running = await runOfToken(request.headers?.['x-mndt-run-token'])
+        if (running === undefined) {
+          return respond(403, { error: 'ce tour est terminé : il n’agit plus sur aucun ordinateur', code: 'machine-run-ended' })
+        }
+        if (running.actor.trim().toLowerCase() !== identity.trim().toLowerCase()) {
           return respond(403, { error: 'seul un tour agit sur un ordinateur, celui de la personne pour qui il agit', code: 'machine-not-yours' })
         }
         const input = parseBody(request.body)
@@ -3168,6 +3187,27 @@ function parseBody(body?: string): Record<string, unknown> {
 export interface MndtListenOptions extends MndtApiOptions {
   readonly port: number
   readonly host?: string
+}
+
+/** A request of a run that ended (a connector's call left in flight): refused, never filed. */
+const RUN_ENDED = { error: 'ce tour est terminé : sa demande n’est plus reçue', code: 'run-ended' } as const
+
+/**
+ * @param headers - a request's headers.
+ * @returns whether it names a run token (x-mndt-run-token, sent by the connectors with
+ * the run they read once per call) that is not the running run's, or that belongs to
+ * another run than the one it names (x-mndt-run); or that names a run without a token
+ * while a run is published. Neither named (a screen: the gateway drops both): false.
+ */
+async function runEnded(headers: Headers | undefined): Promise<boolean> {
+  const token = headers?.['x-mndt-run-token']
+  // A connector names a run (x-mndt-run) without its token while a run runs: an older
+  // copy of the approvals connector (create-tenant.sh not run). Refused, never filed.
+  if (token === undefined) return headers?.['x-mndt-run'] !== undefined && (await readActor()) !== undefined
+  const running = await runOfToken(token)
+  if (running === undefined) return true
+  const run = headers?.['x-mndt-run']
+  return run !== undefined && run !== running.missionId
 }
 
 /** What a body too long is answered (413), here and by the message route. */

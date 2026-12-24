@@ -265,6 +265,12 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-message-time { font-size: 12px; color: var(--mw-slate); }
 :where(.mw-app) .mw-message-actions { position: absolute; top: 6px; right: 8px; display: inline-flex; gap: 8px; opacity: 0; transition: opacity 160ms var(--mw-ease); }
 :where(.mw-app) .mw-message:hover .mw-message-actions, :where(.mw-app) .mw-message-actions:focus-within { opacity: 1; }
+/* A screen without hover (a phone): the gesture is never revealed by one, so it shows. */
+@media (hover: none) { :where(.mw-app) .mw-message-actions { opacity: 1; } }
+/* A list card at a reading width: its gestures (the « + » of Canaux, a task's buttons) stay near its text. */
+:where(.mw-app) .mw-card.mw-capped { max-width: 768px; }
+/* Tâches planifiées: one list; nothing drawn while it holds nothing. */
+:where(.mw-app) .mw-scheduled-list:empty { display: none; }
 .mw-app .mw-text-button {
   padding: 0; border: 0; background: none; color: var(--mw-slate); font-size: 12px; text-decoration: underline; cursor: pointer;
 }
@@ -365,13 +371,18 @@ export const TEAM_CSS = `
 /* A note's « … », visible without hover (C on the recipe of 22/12: it was found by keyboard alone). */
 /* A row of gestures (Partager, Effacer, Annuler…): apart, never read as one word. */
 :where(.mw-app) .mw-ctx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-:where(.mw-app) .mw-note-menu { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+/* Notes read at a reading width, as the cards of « À traiter » (Stéphane, 23/12: at 1 900 px a note ran
+   the whole width and its « … » sat 1 000 px from its text). */
+:where(.mw-app) .mw-memory-screen > * { max-width: 768px; }
+:where(.mw-app) .mw-note-menu { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+/* Under the text: the usual gesture in clear, then the « … » of the rare ones, right next to it. */
+:where(.mw-app) .mw-note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.mw-app .mw-note-share { font-size: 13px; color: var(--mw-charcoal); }
 :where(.mw-app) .mw-note-more {
-  position: absolute; top: 6px; right: 8px; min-width: 28px; height: 28px; padding: 0 6px; border: 1px solid var(--mw-line);
-  border-radius: 6px; background: var(--mw-card); color: var(--mw-charcoal); font-size: 16px; line-height: 1; cursor: pointer;
+  min-width: 32px; height: 28px; padding: 0 8px; border: 1px solid var(--mw-slate);
+  border-radius: 6px; background: var(--mw-surface); color: var(--mw-charcoal); font-size: 16px; font-weight: 700; line-height: 1; cursor: pointer;
 }
-:where(.mw-app) .mw-note-more:hover, :where(.mw-app) .mw-note-more[aria-expanded="true"] { background: var(--mw-surface); }
-:where(.mw-app) .mw-memory-card > .mw-memory-text { padding-right: 40px; }
+:where(.mw-app) .mw-note-more:hover, :where(.mw-app) .mw-note-more[aria-expanded="true"] { background: var(--mw-line); }
 /* The note's panel (its gestures, « Partager avec un canal », the erase): one fixed width, the list never moves
    as the sentence grows; a long sentence wraps. */
 :where(.mw-app) .mw-note-panel { width: 360px; max-width: 100%; display: flex; flex-direction: column; gap: 8px; }
@@ -447,7 +458,7 @@ export const TEAM_CSS = `
 :where(.mw-app) .mw-trace-toggle:focus-visible { outline: 2px solid var(--mw-accent-text); outline-offset: 2px; border-radius: 4px; }
 :where(.mw-app) .mw-trace-panel { margin: 4px 0 0; padding: 8px 12px; border-left: 2px solid var(--mw-line); }
 :where(.mw-app) .mw-trace-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
-:where(.mw-app) .mw-trace-step[data-sub="true"] { margin-left: 16px; }
+/* A step's depth under its call and sub-agents: set on the step (16 px a level). */
 :where(.mw-app) .mw-trace-step[data-masked="true"] { color: var(--mw-slate); font-style: italic; }
 :where(.mw-app) .mw-trace-body { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
 /* A long text stays folded in its own box: it scrolls inside, the thread does not grow with it. */

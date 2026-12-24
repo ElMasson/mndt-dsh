@@ -194,13 +194,122 @@ measure_rollback() {
   # The turns' traces the new version wrote (drive.mjs ran on it): the way back leaves
   # the folder on the disk, untouched, and the old image, which knows nothing of it,
   # starts and serves beside it.
-  traced=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
   direct=$(measure_api POST /directs "{\"members\":[\"$viewer\"]}" | cut -d' ' -f2- | jq -r '.channel.id // empty')
   general=$(measure_api GET /channels | cut -d' ' -f2- | jq -r '[.channels[]? | select(.kind == "team")][0].id // empty')
+  # The 14th's two fields the 13th would serve as they are (review C of the 14th), really written
+  # by the new version: a personal card asked from a team channel (askedFrom), the turns'
+  # reflections (traceReasoningKinds). Then the guide's step, the workbench stopped:
+  # rollback-fourteenth.mjs --apply, as the owner of state.json, on the new image.
+  local probe uid on_disk fields_before fields_after fields_backup rest_before rest_after stripped dry leaks
+  local ids_before ids_after missing stopped running_after tenant_back seed_back posted_back
+  local kept_before kept_after backup_mode backup_uid
+  # What seed-team.sh of the old version must leave as it is: the agents, channels, skills and tasks
+  # of state.json, and the space's settings files (grants, roles, models).
+  kept_of() {
+    on_disk 'cat /state/state.json' | jq -S '{agents, channels, skills, schedules}' 2>/dev/null | sha256sum | cut -c1-16
+    on_disk 'for f in grants.json roles.json model.env; do if [ -f "/state/$f" ]; then sha256sum < "/state/$f"; else echo "$f absent"; fi; done' | cut -c1-16
+  }
+  probe="rb$(date +%s)"
+  local probe_post probe_channel probe_in assistant_id
+  # A team channel where @assistant is a member: the first team channel may be one it was taken out
+  # of (A4: « onzieme-taches »), where the mention is ignored and no turn runs. Without a coordination
+  # (a council or a synthesis would answer otherwise): one turn of @assistant.
+  assistant_id=$(docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -r '[.agents[]? | select(.handle == "assistant")][0].id // empty')
+  probe_in=$(measure_api GET /channels | cut -d' ' -f2- | jq -r --arg a "$assistant_id" '[.channels[]? | select(.kind == "team" and .coordination == null and ((.agents // []) | index($a)))][0].id // empty')
+  probe_channel=$(measure_api GET /channels | cut -d' ' -f2- | jq -c --arg id "$probe_in" '[.channels[]? | select(.id == $id)][0] | {id, kind, name, agents}' 2>/dev/null)
+  probe_post=$(measure_api POST "/channels/$probe_in/messages" "{\"text\":\"@assistant sonde-memoire-perso-$probe retiens que je préfère les points du lundi à 9 h\"}" | cut -c1-200)
+  for _ in $(seq 1 60); do
+    docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e '[.approvals[]? | select(has("askedFrom"))] | length > 0' >/dev/null 2>&1 && break
+    sleep 2
+  done
+  # The probe's turn ended (its trace written) before the traces are counted: it is the new
+  # version's last turn before the way back.
+  for _ in $(seq 1 60); do
+    docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -e --arg p "sonde-memoire-perso-$probe" \
+      '[.messages[]? | select((.text // "") | contains($p)) | .turns[]? | select(.status == "queued" or .status == "running")] | length == 0' >/dev/null 2>&1 && break
+    sleep 2
+  done
+  traced=$(docker exec $project-workbench sh -c 'find /state/traces -type f -name "trn_*.json" 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
+  # The probe, said whatever its outcome: the POST, the channel and its agents, the turn(s) of the
+  # message, the fake model's lines for it, every card it made (kind, scope, askedFrom yes/no).
+  echo "    probe sonde-memoire-perso-$probe: POST « $probe_post »; channel $probe_channel"
+  docker exec $project-workbench cat /state/state.json 2>/dev/null | jq -r --arg p "sonde-memoire-perso-$probe" --arg m "MEMCARD_$probe" '
+    ([.messages[]? | select((.text // "") | contains($p))][0]) as $msg
+    | "    probe message: \($msg.id // "absent") in \($msg.channelId // "?"), mentions \($msg.mentions // [] | join(",")), ignored \($msg.mentionsIgnored // [] | map(.handle + " " + .reason) | join(",")), turns: \([$msg.turns[]? | "\(.agentId) \(.status)\(if .reason then " « " + .reason + " »" else "" end)\(if .reasonKind then " (" + .reasonKind + ")" else "" end)"] | join("; "))",
+      "    probe cards: \([.approvals[]? | select((.title // "") + ((.memoryProposal.text) // "") | contains($m)) | "\(.kind) \(.state) scope \(.memoryProposal.scope.kind // "?") askedFrom \(if has("askedFrom") then "yes" else "no" end) in \(.channelId // "?")"] | join("; ") | if . == "" then "none" else . end)"' 2>&1 | cut -c1-600
+  echo "    fake model: $(docker logs $project-fakellm 2>&1 | grep -a "memcard-[a-z]* $probe\|memcard-result $probe" | tr '\n' ';' | cut -c1-600)"
+  on_disk() { docker run --rm -u 0 -v "$data:/state:ro" --entrypoint sh "$new_image" -c "$1" 2>/dev/null; }
+  fourteenth_fields() { jq -r '"\([.approvals[]? | select(has("askedFrom"))] | length) \([.messages[]?.turns[]? | select(has("traceReasoningKinds"))] | length)"' 2>/dev/null; }
+  rest_of() { jq -S 'del(.approvals[]?.askedFrom) | del(.messages[]?.turns[]?.traceReasoningKinds)' 2>/dev/null | sha256sum | cut -c1-16; }
+  # What the members had before the way back, as the API served it (owner): channels, the general
+  # channel's messages, notes, cards. After it, the old image must serve every one of them again.
+  served_ids() {
+    { measure_api GET /channels | cut -d' ' -f2- | jq -r '.channels[]?.id | "channel \(.)"'
+      measure_api GET "/channels/$general/messages" | cut -d' ' -f2- | jq -r '(.messages // .)[]?.id | "message \(.)"'
+      measure_api GET /memory | cut -d' ' -f2- | jq -r '.notes[]?.id | "note \(.)"'
+      measure_api GET '/approvals?state=all' | cut -d' ' -f2- | jq -r '(.approvals // .)[]?.id | "card \(.)"'
+    } 2>/dev/null | grep -v ' null$' | sort -u
+  }
+  ids_before=$(served_ids)
+  # DEPLOYMENT.md: services stopped (`docker compose stop`, never `down`): every container of the
+  # project stopped, none removed.
+  docker ps -q --filter "name=^$project-" | xargs -r docker stop >/dev/null 2>&1
+  stopped=$(docker ps -q --filter "name=^$project-" | wc -l | tr -d ' ')
+  fields_before=$(on_disk 'cat /state/state.json' | fourteenth_fields)
+  rest_before=$(on_disk 'cat /state/state.json' | rest_of)
+  uid=$(on_disk 'stat -c %u /state/state.json')
+  # The guide's two lines, in its order: the count, then --apply; as the owner of state.json.
+  dry=$(docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint node "$new_image" /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state 2>&1 | tr '\n' ';')
+  stripped=$(docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint node "$new_image" /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state --apply 2>&1 | tr '\n' ';')
+  # The guide's next line: the backup just written, readable by its owner alone.
+  docker run --rm -u "${uid:-0}" -v "$data:/state" --entrypoint sh "$new_image" -c 'chmod 600 "$(ls -t /state/state.json.before-rollback-* | head -1)"' 2>/dev/null
+  fields_after=$(on_disk 'cat /state/state.json' | fourteenth_fields)
+  rest_after=$(on_disk 'cat /state/state.json' | rest_of)
+  fields_backup=$(on_disk 'cat "$(ls -t /state/state.json.before-rollback-* | head -1)"' | fourteenth_fields)
+  # The backup: there, the owner's, readable by the owner alone (no group nor other bit).
+  read -r backup_mode backup_uid <<< "$(on_disk 'stat -c "%a %u" "$(ls -t /state/state.json.before-rollback-* | head -1)"')"
+  # Then, as DEPLOYMENT.md says, in its order: the old version's create-tenant.sh (same arguments,
+  # its routes as phase A wrote them), up -d on its image, its seed-team.sh.
+  tenant_back=1 seed_back=1
+  { tenant "$old" && MNDT_HOME=$data python3 "$old/llm/render-llm-routes.py" --env-file "$data/model.env"; } > "$root/rollback-tenant.log" 2>&1 && tenant_back=0
+  for routes in $(grep -rl "id: agent-default-model" "$data" 2>/dev/null); do
+    sed -i "s#config: {provider: scaleway-genapi, model: deepseek-v4.1-flash}#config: {provider: vllm-qwen, model: fake-qwen}#" "$routes"
+  done
+  sed -i 's#baseURL: https://api.scaleway.ai/[^ ]*#baseURL: http://fakellm:8000/v1#' "$data/home/cordis.patch.yml"
   compose_for "$old_image"
   signed_override
+  find "$root" \( -path "$data/home" -o -path "$root/backup" \) -prune -o -exec chmod a+rX {} + 2>/dev/null
   node "$here/up-run.mjs" "$root/compose.yml" "$root/compose.override.yml" $project > "$root/rollback-up.log" 2>&1
+  own
+  # Just before the old version's seed-team.sh: what it must leave as it is.
+  kept_before=$(kept_of | tr '\n' ' ')
+  seed "$old" > "$root/rollback-seed.log" 2>&1 && seed_back=0
   back=fails; health 80 && back=answers
+  kept_after=$(kept_of | tr '\n' ' ')
+  running_after=$(docker inspect -f '{{.Config.Image}}' $project-workbench 2>/dev/null)
+  ids_after=$(served_ids)
+  missing=$(comm -23 <(printf '%s\n' "$ids_before") <(printf '%s\n' "$ids_after") | grep -c . || true)
+  posted_back=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière, avant tout"}' | cut -d' ' -f1)
+  # What the old version serves of them now: nothing, on the routes that serve cards and turns.
+  leaks=0
+  for path in '/approvals?state=all' '/channels' "/channels/$general/messages" '/events' '/journal'; do
+    leaks=$((leaks + $(measure_api GET "$path" | grep -o 'askedFrom\|traceReasoningKinds' | wc -l)))
+  done
+  local askedBefore kindsBefore
+  read -r askedBefore kindsBefore <<< "${fields_before:-0 0}"
+  local owner_uid counted
+  owner_uid=$(on_disk 'stat -c %u /state/state.json')
+  counted=$(lines_of "$ids_before")
+  if [ "${askedBefore:-0}" -ge 1 ] && [ "${kindsBefore:-0}" -ge 1 ] && [ "$stopped" = 0 ] && [ -n "$uid" ] && [ "$owner_uid" = "$uid" ] \
+    && [ "$fields_after" = "0 0" ] && [ "$fields_backup" = "$fields_before" ] && [ -n "$rest_before" ] && [ "$rest_before" = "$rest_after" ] \
+    && [ "$backup_uid" = "$uid" ] && [ "$backup_mode" = 600 ] \
+    && [ -n "$kept_before" ] && [ "$kept_before" = "$kept_after" ] \
+    && [ "$tenant_back" = 0 ] && [ "$seed_back" = 0 ] && [ "$running_after" = "$old_image" ] && [ "$back" = answers ] \
+    && [ "${counted:-0}" -ge 4 ] && [ "$missing" = 0 ] && [ "$posted_back" = 201 ] && [ "$leaks" = 0 ]; then
+    echo "OK  update-rollback-fourteenth-fields  written by the new version: $askedBefore card(s) with askedFrom, $kindsBefore turn(s) with traceReasoningKinds; all $project containers stopped (running: $stopped); as uid $uid (owner of state.json), count « $dry », --apply « $stripped »; after: $fields_after, the backup $fields_backup (mode $backup_mode, uid $backup_uid), the rest of state.json unchanged ($rest_after); then create-tenant.sh of the old version exit $tenant_back, up -d on $running_after, its seed-team.sh exit $seed_back, agents, channels, skills, tasks and settings unchanged by it ($kept_after); the old image $back, serves the $counted channel(s), message(s), note(s) and card(s) of before ($missing missing), takes a new message ($posted_back), serves the two fields $leaks time(s)"
+  else
+    echo "KO  update-rollback-fourteenth-fields  written by the new version (askedFrom, traceReasoningKinds): ${fields_before:-unreadable}; containers still running $stopped; uid ${uid:-none} (owner ${owner_uid:-?}); count « ${dry:-not run} », --apply « ${stripped:-not run} »; after: ${fields_after:-unreadable}, the backup ${fields_backup:-absent} (mode ${backup_mode:-?}, uid ${backup_uid:-?}), the rest $rest_before → $rest_after; create-tenant.sh exit $tenant_back, up -d on ${running_after:-nothing}, seed-team.sh exit $seed_back, agents/channels/skills/tasks/settings ${kept_before:-?} → ${kept_after:-?}; the old image $back, $missing of ${counted:-0} object(s) of before missing, a new message $posted_back; the two fields served $leaks time(s)"
+  fi
   listed=$(measure_api GET /channels | cut -d' ' -f1)
   posted=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière"}' | cut -d' ' -f1)
   restarts=$(docker inspect -f '{{.RestartCount}}' $project-workbench 2>/dev/null)

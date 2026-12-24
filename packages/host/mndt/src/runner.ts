@@ -153,6 +153,26 @@ interface WorkflowEngineLike {
 }
 
 /**
+ * Publish a run's actor, its agent already created; a run stopped before its record is out
+ * (during the hand-over), or after but before its body's own release is set up, is
+ * released here: its record removed, its agent disposed, its policy lifted; then thrown.
+ * @param ctx - the host context. @param actor - who it acts for. @param runId - its id.
+ * @param signal - the run's, when it has one. @param created - its agent. @param unscope - lifts its policy.
+ */
+async function publishOrRelease(
+  ctx: Context, actor: string, runId: string, signal: AbortSignal | undefined,
+  created: { dispose: () => unknown }, unscope: () => void,
+): Promise<void> {
+  try {
+    await publishActor(actor, runId, signal)
+    if (signal?.aborted === true) throw new Error('turn stopped')
+  } catch (error) {
+    await endRun(ctx, [clearActor, () => created.dispose()], unscope)
+    throw error
+  }
+}
+
+/**
  * End a run: each release runs on its own, and the run's tool policy is lifted
  * only once every release succeeded. A child or an agent that could not be
  * released keeps its guard (a run that cannot end cleanly fails closed); the
@@ -314,7 +334,10 @@ export class DshMissionRunner {
       sessionId: mission.id as never,
       ...(selection === undefined ? {} : { agentOptions: { provider: selection.provider, model: selection.model } }),
     }))
-    await publishActor(mission.createdBy, mission.id)
+    const limits: { readonly outputCap: number; readonly window?: number } = selection === undefined
+      ? { outputCap: RESERVED_OUTPUT_TOKENS }
+      : await modelLimits(this.#ctx, selection)
+    await publishOrRelease(this.#ctx, mission.createdBy, mission.id, undefined, created, unscope)
     const childSessionId = created.agent.session.header.id
     const failures: string[] = []
     // Usage arrives on `assistant/message` events, one per model step; the
@@ -323,7 +346,6 @@ export class DshMissionRunner {
     let overBudget = false
     // Its route could not be reached, by the engine's own code (after its retries).
     let routeDown = false
-    const limits = selection === undefined ? { outputCap: RESERVED_OUTPUT_TOKENS } : await modelLimits(this.#ctx, selection)
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = FRAME_TOKENS
@@ -534,14 +556,20 @@ export class DshTurnRunner implements TurnEngine {
         ? noCardsPolicy(input.servers)
         : input.read === undefined ? channelPolicy(input.servers) : readingPolicy(input.read)
     assertInProcessChildren(this.#ctx, engine)
+    // Read before the agent exists: nothing to release if it fails (modelLimits never throws).
+    const limits = await modelLimits(this.#ctx, input.agent)
+    // A drafting call reasons « low » where its model offers that effort; any other, and a
+    // model without it, sends none (the routes' off -> none).
+    const effort = input.reasoning === 'low' && limits.efforts.includes('low') ? { reasoningEffort: 'low' as never } : {}
     const { created, unscope } = await createUnderPolicy(this.#ctx, policy, input.turnId, () => this.#ctx.agents.create({
       sessionId: input.turnId as never,
       meta: { cwd: input.cwd },
       // The agent's own model, never the workstation default.
-      agentOptions: { provider: input.agent.provider, model: input.agent.model },
+      agentOptions: { provider: input.agent.provider, model: input.agent.model, ...effort },
     }))
-    // The cards of a step are filed in the thread of the turn it belongs to.
-    await publishActor(input.actor, input.runId ?? input.turnId)
+    // The cards of a step are filed in the thread of the turn it belongs to. Stopped during
+    // the hand-over (or failing to publish): nothing published, the agent released, thrown.
+    await publishOrRelease(this.#ctx, input.actor, input.runId ?? input.turnId, input.signal, created, unscope)
     const sessionId = created.agent.session.header.id
     const failures: string[] = []
     // Set by the session listener below: an object, so the check after the run reads its value.
@@ -555,19 +583,29 @@ export class DshTurnRunner implements TurnEngine {
     // RESERVED_TOOL_RESULT_TOKENS by spill-policy); it writes up to the model's
     // own output cap (the routes' maxTokens, sent as max_completion_tokens).
     let overBudget = false
-    const limits = await modelLimits(this.#ctx, input.agent)
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS
     // Set once the trace's capture threw: the rest of the turn runs without it.
     let traceFailed = false
+    // The turn's session, the engine's calls under it (the workflow's children), and any agent
+    // a call delegated to, at any depth: its trace tells the calls from real sub-agents.
+    const lineage = new Set<string>([sessionId])
     const stopEvents = this.#ctx.on('session/event', (session, event) => {
-      if (session.header.id !== sessionId && session.header.parentSession !== sessionId) return
+      const id = session.header.id
+      const parent = session.header.parentSession
+      if (!lineage.has(id)) {
+        if (parent === undefined || !lineage.has(parent)) return
+        lineage.add(id)
+      }
       // The turn's trace (traces.ts): a capture that fails never fails the turn, and is said without content.
       if (input.trace !== undefined && !traceFailed) {
         try {
           const data = (event as unknown as { data?: unknown }).data
-          input.trace({ type: event.type, data }, { id: session.header.id, child: session.header.id !== sessionId })
+          input.trace({ type: event.type, data }, {
+            id, child: id !== sessionId,
+            ...(id !== sessionId && parent !== undefined && parent !== sessionId ? { parent } : {}),
+          })
         } catch (error) {
           traceFailed = true
           warnOperator(this.#ctx, `mndt: trace of turn ${input.turnId} not kept past this point (${error instanceof Error ? error.name : 'unknown'})`)
@@ -789,8 +827,12 @@ export function sessionIdFor(): string {
  */
 async function modelLimits(
   ctx: Context, route: { readonly provider: string; readonly model: string },
-): Promise<{ readonly outputCap: number; readonly window?: number }> {
-  type ModelInfo = { defaultMaxTokens?: number; context?: { contextWindow?: number } }
+): Promise<{ readonly outputCap: number; readonly window?: number; readonly efforts: readonly string[] }> {
+  type ModelInfo = {
+    defaultMaxTokens?: number
+    context?: { contextWindow?: number }
+    reasoning?: { efforts?: readonly { id?: unknown }[] }
+  }
   type ModelInfoReader = { resolveModelInfo?: (provider: string, model: string) => Promise<ModelInfo> }
   const positive = (value: number | undefined): value is number => value !== undefined && Number.isSafeInteger(value) && value > 0
   try {
@@ -798,9 +840,10 @@ async function modelLimits(
     const cap = info?.defaultMaxTokens
     const window = info?.context?.contextWindow
     const outputCap = positive(cap) ? Math.min(cap, RESERVED_OUTPUT_TOKENS) : RESERVED_OUTPUT_TOKENS
-    return { outputCap, ...(positive(window) ? { window } : {}) }
+    const efforts = (info?.reasoning?.efforts ?? []).map(effort => effort.id).filter((id): id is string => typeof id === 'string')
+    return { outputCap, efforts, ...(positive(window) ? { window } : {}) }
   } catch {
-    return { outputCap: RESERVED_OUTPUT_TOKENS }
+    return { outputCap: RESERVED_OUTPUT_TOKENS, efforts: [] }
   }
 }
 

@@ -102,6 +102,8 @@ describe('ask_peers: two peers, alone and without tools, then the asker reads th
     // Peers: no tool, no server, no discussion of the channel, not the other advice.
     const peers = b.engine.seen.filter(input => /-h1[ab]$/.test(input.turnId))
     expect(peers).toHaveLength(2)
+    // 14th A: every call of this turn drafts (the asker's answer, the advices, the reading): « low ».
+    expect(b.engine.seen.map(input => input.reasoning).every(effort => effort === 'low')).toBe(true)
     expect(peers.every(input => input.servers.length === 0 && input.tools === 'none')).toBe(true)
     expect(peers.every(input => !input.prompt.includes('fil secret 7731') && !input.prompt.includes('avis de'))).toBe(true)
     expect(peers.every(input => input.prompt.includes('Blocage : HT ou TTC ?'))).toBe(true)

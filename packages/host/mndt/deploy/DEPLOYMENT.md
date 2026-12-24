@@ -822,3 +822,39 @@ Si Secret Manager ne répond pas, les connexions restent enregistrées mais inut
   - Après la révocation, Secret Manager répond `unauthorized`. Le workbench oublie alors les clés déjà lues dans les 5 minutes, à sa lecture suivante.
 - Le fichier doit appartenir à l'utilisateur qui lance `create-tenant.sh`, donc à root en production. Lancé en root, `create-tenant.sh` refuse un fichier qui n'appartient pas à root, avec ce message : `is not owned by root (chown root:root it)`. Rien n'est écrit dans ce cas. Le fichier ne doit contenir que les trois lignes ci-dessus. Une ligne `MNDT_VAULT_API` le fait refuser par `create-tenant.sh`, avant toute écriture, quelle que soit sa forme (`NOM=`, `NOM:`, `NOM` seul). Au démarrage, le workbench la refuse aussi, mais seulement sous la forme `NOM=` : l'adresse de Secret Manager est figée, https://api.scaleway.com.
 - `model.env` ne doit poser ni `NODE_TLS_REJECT_UNAUTHORIZED` (sauf `1`), ni `NODE_EXTRA_CA_CERTS`, ni de `NODE_OPTIONS` autre que celui de l'image. `create-tenant.sh` les refuse ; s'ils sont ajoutés après coup, le workbench refuse d'ouvrir le coffre et le journal nomme la variable (`vault reader refused: …`).
+
+## Ordinateur et cartes liés au tour qui les demande (quatorzième, sujet E)
+
+Chaque tour publie un jeton qui lui est propre, avec son acteur, dans `/state/actor/mission-actor.json`. Le fichier est écrit en entier puis renommé, en mode 600, propriété de l'uid du workbench (root), qui est aussi celui des connecteurs. Les connecteurs `machine`, `approvals` et `office365` lisent ce fichier une seule fois par appel d'outil. L'API n'accepte une action sur l'ordinateur, une carte ou une demande d'aide qu'avec le jeton du tour en cours.
+
+**Ordre de mise à jour, obligatoire.** Les connecteurs que le workbench exécute sont des copies, rangées dans `live/tools` et installées par `create-tenant.sh`. L'image ne les remplace pas.
+
+1. Relancer `create-tenant.sh` de cette version avec les mêmes arguments. Il renouvelle les copies `approvals-mcp.mjs`, `office365-mcp.mjs`, `machine-mcp.mjs`, `mcp-proxy.mjs`, `facts-mcp.mjs`, `mcp-check.mjs` et `workbench-entrypoint.sh`, ainsi que l'empreinte `MNDT_TOOLS_CODE`.
+2. `docker compose up -d` sur la nouvelle image.
+3. `seed-team.sh`, comme d'habitude.
+4. Contrôle : dans le journal du workbench, la dernière ligne qui commence par `host-mndt: the connector copies in /opt/mndt-tools` doit se terminer par `are this image's`. Si elle nomme des fichiers (`… are not this image's: machine-mcp.mjs, …`), la version est incomplète : relancer `create-tenant.sh` de cette version.
+   Si elle dit `could not be checked: this image lacks …`, l'image ne contient pas ses propres sources de connecteurs : rien n'a été comparé, et la version n'est pas validée.
+
+   Ce contrôle porte sur les sept fichiers du dossier d'outils : approvals-mcp.mjs, mcp-proxy.mjs, office365-mcp.mjs, facts-mcp.mjs, mcp-check.mjs, machine-mcp.mjs et workbench-entrypoint.sh. Il ne couvre pas :
+   - `render-connectors.py`, `catalog.json` et `patchfile.py`, que create-tenant.sh copie dans le dossier de la passerelle, que le workbench ne monte pas ;
+   - les descripteurs de `/state/connectors`, qui sont des données du tenant, rendus par `seed-team.sh` et `mount-connector.sh`.
+   Pour ceux-là, l'ordre de mise à jour reste la seule garantie : `create-tenant.sh`, puis `seed-team.sh`.
+
+Si l'image est mise à jour sans `create-tenant.sh` :
+- l'ancien connecteur `machine` n'envoie pas de jeton, donc toute action sur l'ordinateur est refusée (403 `machine-run-ended`) ;
+- l'ancien connecteur `approvals`, pendant un tour, nomme le tour sans jeton, donc ses cartes et ses demandes d'aide sont refusées (409 `run-ended`).
+
+Rien n'agit au nom d'un autre membre, mais l'ordinateur et les cartes ne marchent plus.
+
+**Retour arrière.** Relancer `create-tenant.sh` de la version précédente, puis `up -d` sur son image. Les anciennes copies et l'ancienne API vont ensemble. Le fichier d'acteur est remis à zéro à chaque démarrage : l'entrée du workbench supprime l'enregistrement et les `.tmp` laissés par un arrêt brutal.
+
+**Retour arrière de la 14e vers la 13e (32b163d380) : une étape de plus, avant l'ancienne image.** La 13e servirait telles quelles deux informations que la 14e écrit dans `state.json` : le canal d'origine d'une carte personnelle (`askedFrom`) et la présence des réflexions masquées d'un tour (`traceReasoningKinds`). Services arrêtés (`docker compose stop`, jamais `down`), image de la 14e encore présente :
+
+```
+U=$(stat -c %u $L/state.json)
+docker run --rm -u $U -v $L:/state --entrypoint node mndt-workbench:<14e> /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state
+docker run --rm -u $U -v $L:/state --entrypoint node mndt-workbench:<14e> /app/packages/host/mndt/deploy/rollback-fourteenth.mjs /state --apply
+chmod 600 "$(ls -t $L/state.json.before-rollback-* | head -1)"
+```
+
+La première ligne compte seulement. La deuxième sauvegarde `state.json` en `state.json.before-rollback-<date>` (même mode), puis retire ces deux champs et rien d'autre. La troisième rend cette sauvegarde lisible par son propriétaire seul. Ensuite seulement, dans cet ordre : `create-tenant.sh` de la 13e avec les mêmes arguments, `docker compose up -d` sur son image, puis le `seed-team.sh` de la 13e. La répétition de mise à jour joue ces commandes dans cet ordre et vérifie que la 13e sert à nouveau les canaux, les messages, les notes et les cartes d'avant, et accepte un nouveau message (`update-rollback-fourteenth-fields`).

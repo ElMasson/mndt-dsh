@@ -26,10 +26,10 @@ function face(state: string, over: Partial<Face> = {}): Face & { calls: string[]
 }
 
 const draw = (f: Face, canSeeMembers = false): void => {
-  render(<MachineScreen face={f} canSeeMembers={canSeeMembers} names={{ 'smarion@datanalysis.re': 'Sophie Marion' }} title="Mon ordinateur" t={chatFrench} />)
+  render(<MachineScreen face={f} canSeeMembers={canSeeMembers} names={{ 'smarion@datanalysis.re': 'Sophie Marion' }} title="Ordinateur des agents" t={chatFrench} />)
 }
 
-describe('« Mon ordinateur »', () => {
+describe('« Ordinateur des agents »', () => {
   it('stopped: says so, and Démarrer starts it in one click', async () => {
     const f = face('stopped')
     draw(f)
@@ -59,7 +59,7 @@ describe('« Mon ordinateur »', () => {
     draw(face('stopped', { startMachine: async () => { throw new TypeError('Failed to fetch https://10.0.0.4') } }))
     fireEvent.click(await screen.findByRole('button', { name: 'Démarrer' }))
     const said = await screen.findByTestId('machine-error')
-    expect(said.textContent).toBe('Ton ordinateur ne répond pas pour l\'instant : réessaie dans un moment.')
+    expect(said.textContent).toBe('L\'ordinateur des agents ne répond pas pour l\'instant : réessaie dans un moment.')
   })
 
   it('two clicks make one call', async () => {
@@ -97,7 +97,7 @@ describe('« Mon ordinateur »', () => {
 
   it('a member without a served name reads as a name, never the raw address', async () => {
     const f = face('stopped', { machineMembers: async () => ({ machines: [{ member: 'paul.grondin@datanalysis.re', state: 'running' }], capacity: { used: 1, max: 4 } }) })
-    render(<MachineScreen face={f} canSeeMembers names={{}} title="Mon ordinateur" t={chatFrench} />)
+    render(<MachineScreen face={f} canSeeMembers names={{}} title="Ordinateur des agents" t={chatFrench} />)
     const row = await screen.findByTestId('machine-member')
     expect(row.textContent).not.toContain('@datanalysis.re')
     expect(row.textContent).toContain('paul.grondin')

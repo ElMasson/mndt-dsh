@@ -50,6 +50,9 @@ function fakeTools(names: readonly string[]): FakeTools {
   return face
 }
 
+// The runs here follow each other at once: no hand-over wait between them (machine-tools.ts).
+process.env.MNDT_ACTOR_HANDOVER_MS = '0'
+
 describe('the allow-list of the agents of the team', () => {
   it('names no tool outside MCP, and only the approvals server for everyone', () => {
     expect(ALLOWED_TOOLS).toEqual([])
@@ -226,6 +229,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     readonly outputCap?: number
     /** The context window it reports (with an output cap). */
     readonly window?: number
+    /** The reasoning efforts the model's info offers (14th A). */
+    readonly efforts?: readonly string[]
     /** The workstation's default model, the one a mission runs on. */
     readonly defaultModel?: { readonly provider: string; readonly model: string }
     /** What the run settles with (« Réponse. » when absent). */
@@ -251,7 +256,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       /** The actor record the tools read while it ran. */
       published?: unknown
       /** The model the agent was created on. */
-      agentOptions?: { provider: string; model: string }
+      agentOptions?: { provider: string; model: string; reasoningEffort?: string }
     }
     const seen: Seen = {}
     let runDisposed = false
@@ -303,14 +308,18 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       get tools(): never { throw new Error('cannot get property "tools" without inject') },
       get: (name: string) => ({
         tools: host.tools, workflowEngine: engine, subagents,
-        ...(options.outputCap === undefined ? {} : { llm: {
-          resolveModelInfo: async () => ({ defaultMaxTokens: options.outputCap, context: { contextWindow: options.window } }),
+        ...(options.outputCap === undefined && options.efforts === undefined ? {} : { llm: {
+          resolveModelInfo: async () => ({
+            defaultMaxTokens: options.outputCap,
+            context: { contextWindow: options.window },
+            ...(options.efforts === undefined ? {} : { reasoning: { efforts: options.efforts.map(id => ({ id, name: id })) } }),
+          }),
         } }),
         ...(options.defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => options.defaultModel } }),
       } as Record<string, unknown>)[name],
       agents: {
         get: host.agents.get,
-        create: async (create: { sessionId: string; agentOptions?: { provider: string; model: string } }) => {
+        create: async (create: { sessionId: string; agentOptions?: { provider: string; model: string; reasoningEffort?: string } }) => {
           seen.guardsAtCreate = guards.size
           if (create.agentOptions !== undefined) seen.agentOptions = create.agentOptions
           const root = agentOf(options.createdAs ?? create.sessionId)
@@ -412,7 +421,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
   it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
     const { ctx, seen } = fakeCtx()
     await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
-    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1' })
+    expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1', token: expect.stringMatching(/^[0-9a-f]{48}$/) })
   })
 
   it('a mission or a turn made of thought alone is refused, and its error carries the form of the run, never a word of it', async () => {
@@ -632,6 +641,28 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(seen.root).toBeUndefined()
   })
 
+  it('a turn stopped during the hand-over publishes nothing, and its agent and policy are released', async () => {
+    // A run just ended: the next one waits the hand-over before publishing.
+    await new DshTurnRunner(fakeCtx().ctx).run(turn())
+    process.env.MNDT_ACTOR_HANDOVER_MS = '400'
+    try {
+      const { ctx, seen, guards } = fakeCtx()
+      const controller = new AbortController()
+      const running = new DshTurnRunner(ctx).run({ ...turn(), turnId: 'trn_2', signal: controller.signal })
+      setTimeout(() => { controller.abort() }, 50)
+      await expect(running).rejects.toThrow('turn stopped')
+      // Published later neither: the record stays absent past the hand-over.
+      await new Promise(resolve => setTimeout(resolve, 450))
+      expect(existsSync(actorFilePath())).toBe(false)
+      expect(seen.root).toBeDefined()
+      expect(seen.messagesAtAgentDispose).toBe(0)
+      expect(seen.script).toBeUndefined()
+      expect(guards.size).toBe(0)
+    } finally {
+      process.env.MNDT_ACTOR_HANDOVER_MS = '0'
+    }
+  })
+
   it('a reading step (no server) waits for nothing', async () => {
     const { ctx } = fakeCtx()
     const started = Date.now()
@@ -747,5 +778,22 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(soloWorkstation(undefined, { DSH_MNDT_SOLO_WORKSTATION: 'true' })).toBe(false)
     expect(soloWorkstation(undefined, { DSH_MNDT_SOLO_WORKSTATION: '1' })).toBe(true)
     expect(soloWorkstation('x-forwarded-email', { DSH_MNDT_SOLO_WORKSTATION: '1' })).toBe(false)
+  })
+
+  it('a drafting call reasons « low » where its model offers it; any other call, and a model without it, sends none (14th A)', async () => {
+    const scw = ['none', 'low', 'high', 'max']
+    const drafting = fakeCtx({ efforts: scw })
+    await new DshTurnRunner(drafting.ctx).run({ ...turn(), reasoning: 'low' })
+    expect(drafting.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model, reasoningEffort: 'low' })
+    const check = fakeCtx({ efforts: scw })
+    await new DshTurnRunner(check.ctx).run(turn())
+    expect(check.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
+    // vLLM's Qwen: off and high only; no info at all: none either.
+    const qwen = fakeCtx({ efforts: ['high'] })
+    await new DshTurnRunner(qwen.ctx).run({ ...turn(), reasoning: 'low' })
+    expect(qwen.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
+    const unknown = fakeCtx({})
+    await new DshTurnRunner(unknown.ctx).run({ ...turn(), reasoning: 'low' })
+    expect(unknown.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
   })
 })

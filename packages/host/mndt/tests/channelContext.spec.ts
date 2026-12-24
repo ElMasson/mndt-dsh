@@ -221,6 +221,14 @@ describe('the context for the verifier and the synthesizer', () => {
     return { mark, inside: start >= 0 && end > start ? prompt.slice(start, end) : '' }
   }
 
+  it('the verifier keeps a short, right answer complete, and still flags any false, invented, doubtful or silent gap (review C)', () => {
+    const prompt = verifierPrompt(checker, author, channel, asked, 'Le brouillon.', 'turnmk')
+    expect(prompt).toContain('Une réponse courte et juste est complète')
+    expect(prompt).toContain('La brièveté n’excuse rien : un fait faux ou inventé, un fait douteux présenté comme sûr, ou une information demandée qui manque sans que la réponse le dise, tu le signales toujours.')
+    // Both rules before the data: what the draft says never comes first.
+    expect(prompt.indexOf('La brièveté n’excuse rien')).toBeLessThan(prompt.indexOf('Réponse de @'))
+  })
+
   it('the verifier reads it between a mark of its own, as conventions that do not replace the request', () => {
     const prompt = verifierPrompt(checker, author, channel, asked, 'Le brouillon.', 'turnmk')
     const { mark, inside } = blockOf(prompt)
