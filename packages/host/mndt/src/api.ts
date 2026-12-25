@@ -35,10 +35,11 @@ import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
 import { asRole } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
+import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
 import { agentReader } from './memory/agent-reader.ts'
-import { addDomain, DOMAINS_SENTENCES, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
+import { addDomain, DOMAINS_SENTENCES, DomainsRefusal, forgetMemberDomains, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
 import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, REFUSED_SENTENCES, writerFor } from './memory/cards.ts'
 import type { MemoryScopeKind } from './memory/base.ts'
@@ -168,7 +169,7 @@ export interface MndtApiOptions {
    * that carries each member's (grants.json). Absent (a remote authority, or no
    * role file): the domains are not this deployment's to keep, said (no-domains).
    */
-  readonly domainsFiles?: { readonly catalog: string; readonly grants: string }
+  readonly domainsFiles?: { readonly catalog: string; readonly members: string }
   readonly identity: IdentityOptions
   readonly grants: GrantSource
   /** Mounted connectors, when the host can enumerate them. */
@@ -186,6 +187,10 @@ export interface MndtApiOptions {
   readonly tasks?: Pick<TaskScheduler, 'launch'>
   /** The organisation the top bar names: its name, its slug and, when declared, its environment (prod, preprod). */
   readonly org?: { readonly name: string; readonly slug: string; readonly env?: string }
+  /** The instance's owner (create-tenant.sh --owner): never removed nor demoted from the screen. */
+  readonly instanceOwner?: string
+  /** The sign-on proxy's list of who may sign in, read-only (members service): each member's `canSignIn`. */
+  readonly signInFile?: string
 }
 
 /** Where the standalone team page was built (vite, ui-mndt standalone): index.html and team-assets/. */
@@ -344,10 +349,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * The memory base's reader for a person: their role, the channels they are a
    * member of. @param memory - the base. @param identity - the person.
    */
-  /** @param person - someone of the team. @returns their domains (grants.json), none when the space keeps none. */
+  /** @param person - someone of the team. @returns their domains (member-domains.json), none when the space keeps none. */
   const domainsOfMembers = async (): Promise<(person: string) => readonly string[]> => {
     if (options.domainsFiles === undefined) return () => []
-    const held = await membersDomains(options.domainsFiles.grants).catch(() => new Map<string, MemberDomains>())
+    const held = await membersDomains(options.domainsFiles.members).catch(() => new Map<string, MemberDomains>())
     return person => held.get(person.trim().toLowerCase())?.domains ?? []
   }
   const memoryReaderOf = async (memory: TeamMemory, identity: string) => {
@@ -1114,7 +1119,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     if (teamInstance && path !== '/me' && path !== '/org') {
       const table = await rightsOf(request)
       if (!table.ok) return unreadableGrants(table.reason)
-      if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team: ask its owner' })
+      if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team: ask its owner', code: 'no-role' })
     }
 
     try {
@@ -2755,13 +2760,38 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const table = await grants.grants()
         if (!table.ok) return unreadableGrants(table.reason)
         const canAdmin = can(table.grants, identity, 'rights.write').allowed
-        if (options.domainsFiles === undefined) return respond(200, { members: table.grants, canAdmin })
-        // Each line with its domains and the version a change must name (memory PR 3).
-        const held = await membersDomains(options.domainsFiles.grants).catch(() => new Map<string, MemberDomains>())
+        // What the reader may do to each line, decided here with the rules the writer applies:
+        // nothing when the roles cannot be written from the page.
+        const writable = options.authority !== undefined || options.rolesFrom === 'members'
+        const instanceOwner = options.instanceOwner?.trim().toLowerCase()
+        const canOn = (subject: string): { role: Role[]; revoke: boolean } => {
+          if (!writable) return { role: [], revoke: false }
+          const now = roleOf(table.grants, subject)
+          const role = (['viewer', 'operator', 'admin', 'owner'] as const).filter(next => next !== now
+            && (subject !== instanceOwner || next === 'owner') && roleChangeRefusal(table.grants, identity, subject, next) === undefined)
+          return { role, revoke: subject !== instanceOwner && roleChangeRefusal(table.grants, identity, subject, undefined) === undefined }
+        }
+        const names = (await grants.names?.()) ?? {}
+        // Who the proxy lets in now (members service): read, never written, here.
+        const signIn = options.signInFile === undefined ? undefined : await readFile(options.signInFile, 'utf8')
+          .then(text => new Set(text.split('\n').map(line => line.trim().toLowerCase()).filter(line => line !== '' && !line.startsWith('#'))))
+          .catch(() => undefined)
+        const held = options.domainsFiles === undefined
+          ? undefined
+          : await membersDomains(options.domainsFiles.members).catch(() => new Map<string, MemberDomains>())
+        // One line per person, at their highest role.
+        const subjects = [...new Set(table.grants.map(grant => grant.subject))]
         return respond(200, {
-          members: table.grants.map((grant) => {
-            const mine = held.get(grant.subject.trim().toLowerCase())
-            return { ...grant, domains: mine?.domains ?? [], domainsVersion: mine?.version ?? 0 }
+          members: subjects.map((subject) => {
+            const mine = held?.get(subject)
+            return {
+              subject,
+              role: roleOf(table.grants, subject),
+              ...(names[subject] === undefined ? {} : { name: names[subject] }),
+              ...(held === undefined ? {} : { domains: mine?.domains ?? [], domainsVersion: mine?.version ?? 0 }),
+              ...(options.signInFile === undefined ? {} : { canSignIn: signIn === undefined ? null : signIn.has(subject) }),
+              can: canOn(subject),
+            }
           }),
           canAdmin,
         })
@@ -2777,7 +2807,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         try {
           if (reading) {
             const catalog = await readCatalog(files.catalog)
-            const held = await membersDomains(files.grants)
+            const held = await membersDomains(files.members)
             return respond(200, {
               domains: catalog.map(domain => ({
                 ...domain, members: [...held].filter(([, mine]) => mine.domains.includes(domain.id)).map(([subject]) => subject).sort(),
@@ -2803,7 +2833,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           }
           const removed = /^\/domains\/([^/]+)$/.exec(path)
           if (request.method === 'DELETE' && removed !== null) {
-            return (await removeDomain(files.catalog, files.grants, removed[1] ?? ''))
+            return (await removeDomain(files.catalog, files.members, removed[1] ?? ''))
               ? respond(200, { removed: removed[1] })
               : respond(404, { error: `no domain ${removed[1] ?? ''}`, code: 'not-found' })
           }
@@ -2816,7 +2846,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             } catch {
               return respond(400, { error: DOMAINS_SENTENCES.invalid, code: 'invalid' })
             }
-            const set = await setMemberDomains(files.grants, files.catalog, subject, input.domains, input.version)
+            const set = await setMemberDomains(files.members, files.catalog, subject, input.domains, input.version, async (who) => {
+              const now = await grants.grants()
+              return now.ok && roleOf(now.grants, who) !== undefined
+            })
             return respond(200, { domains: set.domains, domainsVersion: set.version })
           }
           return respond(404, { error: `no route ${request.method} ${path}` })
@@ -2843,6 +2876,18 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           return respond(409, { error: 'the role table does not say so: nothing journalled', code: 'not-applied' })
         }
         await service.recordRoleChange(identity, subject, { before, after, outcome: 'applied' })
+        // A person who leaves keeps no domain, and one who comes back starts with none:
+        // never given back in silence. Said when it could not be done.
+        let domainsCleared: boolean | undefined
+        if ((after === undefined || before === undefined) && options.domainsFiles !== undefined) {
+          try {
+            await forgetMemberDomains(options.domainsFiles.members, subject)
+            domainsCleared = true
+          } catch (error) {
+            warnInternal(`mndt: the domains of ${subject} could not be cleared (${error instanceof DomainsRefusal ? error.code : 'error'}): clear them by hand in member-domains.json`)
+            domainsCleared = false
+          }
+        }
         if (after === undefined && options.connections !== undefined) {
           try {
             const removed = await options.connections.vault.removeMember(subject)
@@ -2853,7 +2898,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             await service.recordConnection(subject, '*', 'removal-failed')
           }
         }
-        return respond(200, { recorded: true })
+        return respond(200, { recorded: true, ...(domainsCleared === undefined ? {} : { domainsCleared }) })
       }
 
       if (request.method === 'POST' && (path === '/members/grant' || path === '/members/revoke')) {

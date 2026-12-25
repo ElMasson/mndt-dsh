@@ -51,12 +51,17 @@ measure_objects() { # <file>
   notes_owner=$(measure_api GET /memory | cut -d' ' -f2-)
   notes_admin=$(measure_api GET /memory '' "$admin" | cut -d' ' -f2-)
   local roles=null; [ -f "$data/roles.json" ] && roles=$(cat "$data/roles.json")
-  jq -n --argjson s "${state:-null}" --argjson no "${notes_owner:-null}" --argjson na "${notes_admin:-null}" --argjson r "$roles" --slurpfile g "$data/grants.json" '
+  # The role table the running workbench reads: in the members service's folder from the version
+  # that brings it (read there by the workbench, mounted read-only), in the state before. The file
+  # a tenant kept in the state is no longer read once moved: measuring it would be green for nothing.
+  local grants
+  grants=$(docker exec $project-workbench sh -c 'cat "${DSH_MNDT_GRANTS_FILE:-/state/grants.json}"' 2>/dev/null) || grants=null
+  jq -n --argjson s "${state:-null}" --argjson no "${notes_owner:-null}" --argjson na "${notes_admin:-null}" --argjson r "$roles" --argjson g0 "${grants:-null}" '
     def keyed($kind; $list): [($list // [])[] | {key: "\($kind):\(.id)", value: .}];
     (keyed("channel"; $s.channels) + keyed("message"; $s.messages) + keyed("card"; $s.approvals)
       + keyed("task"; $s.schedules) + keyed("agent"; $s.agents)
       + keyed("note-owner"; $no.notes) + keyed("note-admin"; $na.notes)
-      + [{key: "grants:file", value: $g[0]}] + (if $r == null then [] else [{key: "roles:file", value: $r}] end)) | from_entries' > "$1"
+      + [{key: "grants:file", value: $g0}] + (if $r == null then [] else [{key: "roles:file", value: $r}] end)) | from_entries' > "$1"
 }
 # Right after the update (B3), before the checks that write: the objects as the update left them.
 measure_snapshot() {

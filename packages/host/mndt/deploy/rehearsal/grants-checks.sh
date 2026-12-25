@@ -2,13 +2,14 @@
 # The role file row by row (#75), on the running rehearsal stack, through the
 # gateway and the signing proxy as a browser reaches them:
 #   grants-checks.sh <data folder> <compose project> <owner> <viewer>
-# Rewrites grants.json and state.json for each case, restores grants.json at
+# Rewrites the role table (the members service's folder beside the data folder,
+# where the workbench reads it) and state.json for each case, restores both at
 # the end. Prints one OK/KO line per check; exits with the number of KO.
 set -uo pipefail
 data=${1:?data folder}; project=${2:?project}; owner=${3:?owner}; viewer=${4:?viewer}
 base=http://127.0.0.1:18080/mndt-api
 ko=0; okc=0
-saved=$(mktemp); cp "$data/grants.json" "$saved"
+members=$(dirname "$data")/members
 state_saved=$(mktemp); cp "$data/state.json" "$state_saved"
 # What the restore must give back: the content, the owner and the mode.
 state_was="$(stat -c '%u:%g %a' "$data/state.json") $(sha256sum < "$data/state.json" | cut -c1-16)"
@@ -17,6 +18,15 @@ state_was="$(stat -c '%u:%g %a' "$data/state.json") $(sha256sum < "$data/state.j
 # from a throwaway container of the same image, as root on the data folder,
 # and keeps its owner and mode. Usage: state_py [args] <<'PY' ... PY
 image=$(docker inspect -f '{{.Config.Image}}' $project-workbench)
+# The role table belongs to the members service's uid (65532, mode 600): read and
+# written from a throwaway root container too, keeping its owner and mode.
+# Usage: grants_put <<<'text'; grants_cat.
+grants_put() {
+  docker run --rm -i --user 0 --network none -v "$members:/m" --entrypoint sh "$image" -c \
+    'cat > /m/.grants.json.new && chown 65532:65532 /m/.grants.json.new && chmod 600 /m/.grants.json.new && mv /m/.grants.json.new /m/grants.json'
+}
+grants_cat() { docker run --rm --user 0 --network none -v "$members:/m:ro" --entrypoint cat "$image" /m/grants.json; }
+saved=$(mktemp); grants_cat > "$saved" || { echo "KO  grants-saved  the role table could not be read in $members"; exit 1; }
 state_py() {
   docker run --rm -i --user 0 --network none -v "$data:/state" -v "$state_saved:/saved:ro" \
     --entrypoint python3 "$image" - /state/state.json "$@"
@@ -24,7 +34,7 @@ state_py() {
 # The role file and the state are put back as they were, whatever happens.
 # The state is put back with the workbench stopped, for the same reason as in 7.
 restore() {
-  cp "$saved" "$data/grants.json"
+  grants_put < "$saved"
   docker stop $project-workbench >/dev/null
   state_py <<'PY'
 import os, shutil, sys
@@ -43,7 +53,7 @@ check() { if [ "$2" = 1 ]; then echo "OK  $1  $3"; okc=$((okc + 1)); else echo "
 # GET as a person; extra headers as forged by a browser. Prints "<status> <body>".
 get() { local who=$1 path=$2; shift 2; curl -s -w '\n%{http_code}' -H "x-forwarded-email: $who" "$@" "$base$path" | { body=$(cat); echo "$(echo "$body" | tail -1) $(echo "$body" | sed '$d' | tr -d '\n')"; }; }
 status() { get "$@" | cut -d' ' -f1; }
-grants() { printf '%s\n' "$1" > "$data/grants.json"; }
+grants() { printf '%s\n' "$1" | grants_put; }
 # What the workbench said: dsh writes to its web log (DSH_MNDT_WEB_LOG on a team
 # tenant, /state/web.log otherwise), not to the container's output.
 # Never « … | grep -q » here: under pipefail, grep -q closes the pipe at its
@@ -76,7 +86,7 @@ me_owner=$(get $owner /me)
 check grants-owner-row "$(grep -q '"shell":true' <<<"$me_owner" && grep -q '"grantsSkipped"' <<<"$me_owner" && [ "$(status $owner /channels)" = 403 ] && echo 1)" "owner /me: shell and grantsSkipped, /channels $(status $owner /channels)"
 
 # 3. A broken file: 503 everywhere, the reason told to the owner only.
-printf '{ "grants": [ ' > "$data/grants.json"
+printf '{ "grants": [ ' | grants_put
 c_owner=$(status $owner /channels); c_viewer=$(status $viewer /channels)
 me_owner=$(get $owner /me); me_viewer=$(get $viewer /me)
 check grants-broken "$([ "$c_owner" = 503 ] && [ "$c_viewer" = 503 ] && grep -q '"grantsError"' <<<"$me_owner" && grep -vq grantsError <<<"$me_viewer" && echo 1)" "/channels $c_owner/$c_viewer, the reason in the owner's /me only"

@@ -87,6 +87,8 @@ done
 # Plain ASCII only: the gateway and the API never take another spelling for the owner.
 LC_ALL=C; [[ $owner =~ ^[!-~]+$ ]] || { echo "--owner must be a plain ASCII e-mail address" >&2; exit 1; }; unset LC_ALL
 [ -n "$email_domains" ] || email_domains=${domain#*.}
+# Rendered into the compose (the members service's domains): lower-case domains, commas between.
+[[ $email_domains =~ ^[a-z0-9.-]+(,[a-z0-9.-]+)*$ ]] || { echo "--email-domains: lower-case domains separated by commas: $email_domains" >&2; exit 1; }
 [ -n "$org_name" ] || org_name=$(printf '%s' "$slug" | tr '[:lower:]' '[:upper:]')
 # Rendered by sed into a Compose file: a sed or Compose special character would
 # corrupt it (& repeats the match, $ interpolates), a control character breaks the line.
@@ -101,6 +103,9 @@ done
 root=${MNDT_ROOT:-}
 here=$(cd "$(dirname "$0")" && pwd)
 app="/opt/mndt/$slug"; conf="/etc/mndt/$slug"; data="/data/mndt/$slug/live"
+# The role table: the members service's folder, beside the state and never under
+# it (the workbench mounts it read-only; it writes /state).
+members="/data/mndt/$slug/members"
 # The memory base's data: beside the state, never under it (the workbench mounts the state).
 memory_data="/data/mndt/$slug/memory-db"
 # The memory's daily backups (memory-backup): outside /state and outside the base's own folder.
@@ -269,6 +274,11 @@ if [ "$(id -u)" = 0 ]; then chown 999:999 "$root$memory_backups" && chmod 700 "$
 backup_days=$( { sed -n 's/^MNDT_MEMORY_BACKUP_DAYS=\([0-9]*\)$/\1/p' "$root$data/model.env" 2>/dev/null || true; } | tail -1)
 case ${backup_days:-x} in ''|x|*[!0-9]*) backup_days=7 ;; esac
 if [ "$backup_days" -lt 1 ] || [ "$backup_days" -gt 30 ]; then backup_days=7; fi
+# The members service's key, shared with the gateway alone (never the workbench):
+# with it a role change is believed. Kept across reruns; read by the service (65532).
+[ -f "$root$conf/members_key" ] || ( umask 077 && openssl rand -hex 32 > "$root$conf/members_key" )
+chmod 400 "$root$conf/members_key"
+if [ "$(id -u)" = 0 ]; then chown 65532:65532 "$root$conf/members_key"; fi
 # The sign-on proxy's signing key: oauth2-proxy signs each request it relays
 # (GAP-Signature), and the gateway serves nothing else. One value, two files:
 # the gateway reads the key, the proxy its env file; neither is in the compose.
@@ -314,7 +324,7 @@ vault_lines() {
 }
 render() {
   sed -e "s|__SLUG__|$slug|g" -e "s|__DOMAIN__|$domain|g" -e "s|__OWNER__|$owner|g" \
-      -e "s|__APP__|$app|g" -e "s|__CONF__|$conf|g" -e "s|__DATA__|$data|g" \
+      -e "s|__APP__|$app|g" -e "s|__CONF__|$conf|g" -e "s|__DATA__|$data|g" -e "s|__MEMBERS__|$members|g" -e "s|__EMAIL_DOMAINS__|$email_domains|g" \
       -e "s|__TRAEFIK_NETWORK__|$traefik_network|g" -e "s|__TRUSTED_PROXY__|$trusted_proxy|g" \
       -e "s|__IMAGE__|$image|g" -e "s|__ENTRA_TENANT__|$entra_tenant|g" \
       -e "s|__CLIENT_ID__|$client_id|g" \
@@ -323,15 +333,27 @@ render() {
       -e "s|__MEMORY_IMAGE__|$memory_image|g" -e "s|__MEMORY_DATA__|$memory_data|g" -e "s|__MEMORY_BACKUPS__|$memory_backups|g" -e "s|__MEMORY_BACKUP_DAYS__|$backup_days|g" \
       -e "s|__EGRESS_DENY__|$egress_deny|g" -e "s|__EGRESS_CODE__|$egress_code|g" -e "s|__DOCKER_GID__|$docker_gid|g" "$1"
 }
-# The tenant's role table: the owner first; the team is added by hand. A change
-# applies to the API on the next request; to the sign-in list only once
-# tenant/render-authenticated-emails.py is run again (as root, reloaded hot by
-# the proxy), the command printed at the end. Kept when it exists.
-mkdir -p "$root$data"
-if [ ! -f "$root$data/grants.json" ]; then
-  ( umask 077 && printf '{\n  "grants": [\n    { "subject": "%s", "role": "owner" }\n  ]\n}\n' "$owner" > "$root$data/grants.json" )
-  chmod 600 "$root$data/grants.json"
+# The tenant's role table, in the members service's folder: the owner first; the
+# team is added from the page (Réglages > Membres), the members service writing
+# the table and the sign-in list together. Kept when it exists. An older tenant's
+# table (in the state) is copied there once, checked byte for byte. The old file
+# is left where it is, never read again: the workbench still running reads it
+# until `up -d` replaces it, and a rollback copies the new table back over it.
+mkdir -p "$root$data" "$root$members" "$root$conf/signin"
+if [ ! -f "$root$members/grants.json" ]; then
+  if [ -f "$root$data/grants.json" ]; then
+    ( umask 077 && cp "$root$data/grants.json" "$root$members/.grants.json.new" ) \
+      && cmp -s "$root$data/grants.json" "$root$members/.grants.json.new" \
+      && mv "$root$members/.grants.json.new" "$root$members/grants.json" \
+      || { rm -f "$root$members/.grants.json.new"; echo "refused: $data/grants.json could not be copied to $members; the proxy and the compose are unchanged" >&2; exit 1; }
+    echo "  the role table copied: $data/grants.json -> $members/grants.json (the old file is no longer read)"
+  else
+    ( umask 077 && printf '{\n  "grants": [\n    { "subject": "%s", "role": "owner" }\n  ]\n}\n' "$owner" > "$root$members/grants.json" )
+  fi
 fi
+chmod 600 "$root$members/grants.json"; chmod 700 "$root$members"; chmod 755 "$root$conf/signin"
+# The members service (65532, the proxy's user) writes both; the workbench (root) reads the table.
+if [ "$(id -u)" = 0 ]; then chown 65532:65532 "$root$members" "$root$members/grants.json" "$root$conf/signin"; fi
 mkdir -p "$root$app/gateway"
 # Every file a container reads, replaced atomically (shared/install-file.sh): the
 # gateway runs server.mjs, and a partial file at its restart would make it fall
@@ -436,7 +458,7 @@ fi
 # A tenant rendered into a test root (MNDT_ROOT) by an unprivileged user cannot
 # hand the list to the proxy's 65532: that run alone writes it without.
 if [ -n "$root" ] && [ "$(id -u)" != 0 ]; then export MNDT_EMAILS_UNPRIVILEGED=1; fi
-python3 "$here/tenant/render-authenticated-emails.py" "$root$data/grants.json" "$root$conf/authenticated_emails" "$email_domains" --owner "$owner" || exit 1
+python3 "$here/tenant/render-authenticated-emails.py" "$root$members/grants.json" "$root$conf/signin/authenticated_emails" "$email_domains" --owner "$owner" || exit 1
 trap 'rm -f "$root$conf/oauth2.cfg.new"' EXIT
 if ! render "$here/tenant/oauth2.cfg.template" > "$root$conf/oauth2.cfg.new" || ! chmod 644 "$root$conf/oauth2.cfg.new" \
    || ! mv -f "$root$conf/oauth2.cfg.new" "$root$conf/oauth2.cfg"; then
@@ -444,15 +466,16 @@ if ! render "$here/tenant/oauth2.cfg.template" > "$root$conf/oauth2.cfg.new" || 
   exit 1
 fi
 # The proxy reads oauth2.cfg once, at start, and watches the list. The
-# fingerprint of BOTH in the compose makes `up -d` recreate it when either
-# changed (as the gateway's code, #53).
-proxy_conf=$(cat "$root$conf/oauth2.cfg" "$root$conf/authenticated_emails" | sha256sum | cut -c1-16)
+# fingerprint of the configuration alone in the compose makes `up -d` recreate
+# it when it changed (as the gateway's code, #53); never for the list, which the
+# members service changes at each addition or removal.
+proxy_conf=$(sha256sum < "$root$conf/oauth2.cfg" | cut -c1-16)
 render_with_proxy "$here/tenant/docker-compose.yml.template" > "$root$app/.docker-compose.yml.new" \
   && mv -f "$root$app/.docker-compose.yml.new" "$root$app/docker-compose.yml" \
   || { rm -f "$root$app/.docker-compose.yml.new"; echo "refused: the compose could not be written; the previous one stays" >&2; exit 1; }
 printf '%s\n' "$options_now" > "$options_file"
 
-echo "tenant $slug rendered: https://$domain (owner $owner, sign-in for the addresses of grants.json within $email_domains)"
+echo "tenant $slug rendered: https://$domain (owner $owner, sign-in for the addresses of $members/grants.json within $email_domains)"
 echo "  the members' computers: $machines_image starts $pc_image under gVisor (build-machines.sh); never reached: $egress_deny"
 echo "  register the redirect URI https://$domain/oauth2/callback on the Entra application"
 if [ "$vault" = 1 ]; then
@@ -466,8 +489,7 @@ else
 fi
 echo "  fill in $data/model.env before the first agent turn"
 echo "  then, once the stack runs: tenant/seed-team.sh $slug --owner $owner"
-echo "  after each change of grants.json, as root (the proxy reloads the list without a restart):"
-echo "    python3 $here/tenant/render-authenticated-emails.py $data/grants.json $conf/authenticated_emails $email_domains --owner $owner"
+echo "  members are added and removed from the page (Réglages > Membres): the members service writes $members/grants.json and the sign-in list"
 if [ "$docker" = 1 ]; then
   cd "$root$app"
   docker compose up -d

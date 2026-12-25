@@ -120,7 +120,7 @@ function logSkipped(source: string, skipped: readonly SkippedGrant[], warn: (mes
  * no subject, a subject not in plain ASCII, a bad name) grants nothing and is
  * set aside, named in `skipped` and logged: one mistyped line must not cut the
  * whole team off (#75 review). Nothing is granted that nobody wrote.
- * @param path - the file, `/state/grants.json` in a tenant.
+ * @param path - the file, `/run/mndt-members/grants.json` in a tenant (the members service writes it).
  * @param warn - where a set-aside row is said, once per change of the file.
  * @returns the grant source.
  */

@@ -217,11 +217,12 @@ tenant_render() {
 }
 # The rendered compose, at the rehearsal's paths and images (again at step 10).
 rehearsal_compose() {
-  sed -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+  sed -e "s#/data/mndt/datanalysis/members#$root/data/mndt/datanalysis/members#g" -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
       -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
       -e "s#image: mndt-workbench:local#image: $image#" \
       -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
       -e "s#TRUSTED_HOST: equipe.datanalysis.re#TRUSTED_HOST: 127.0.0.1:18080#" \
+      -e "s#PUBLIC_ORIGIN: \"https://equipe.datanalysis.re\"#PUBLIC_ORIGIN: \"http://127.0.0.1:18080\"#" \
       "$app/docker-compose.yml" > "$root/compose.yml"
   machines_rehearsal_compose "$root/compose.yml"
 }
@@ -258,7 +259,17 @@ python3 "$deploy/llm/check-roles.py" --default "$deploy/llm/roles.json" "$data/p
 MNDT_HOME=$data python3 "$deploy/llm/render-llm-routes.py" --env-file "$data/model.env" || die routes "the LLM routes were not written"
 fake_scaleway
 # An admin who is not the owner: missions and automations stay closed to them.
-printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$data/grants.json"
+members=$root/data/mndt/datanalysis/members
+printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "role": "viewer" }, { "subject": "%s", "role": "admin" }, { "subject": "%s", "role": "operator" } ] }\n' $owner $viewer $admin operateur@datanalysis.re > "$members/grants.json"
+# As create-tenant.sh does as root on the instance (chown 65532): the members service's
+# folder, the sign-in list's and its key, to the service's uid, from a root container.
+members_owner() { # <workbench image>
+  local conf=$root/etc/mndt/datanalysis
+  python3 "$deploy/tenant/render-authenticated-emails.py" "$members/grants.json" "$conf/signin/authenticated_emails" datanalysis.re --owner $owner >/dev/null || return 1
+  docker run --rm --user 0 --network none -v "$members:/m" -v "$conf:/c" --entrypoint sh "$1" -c \
+    'chown 65532:65532 /m /m/grants.json /c/signin /c/signin/authenticated_emails /c/members_key && chmod 700 /m && chmod 600 /m/grants.json' >/dev/null
+}
+MNDT_EMAILS_UNPRIVILEGED=1 members_owner "$image" || die members-owner "the members service's folders could not be given to its uid"
 rehearsal_compose
 # Nothing of the rehearsal on the host's own /data: every mount of the space is under the rehearsal's root.
 leak=$(grep -nE '^\s*- /data/' "$root/compose.yml" | head -3)
@@ -651,6 +662,8 @@ fi
 
 step "8. the role file row by row (#75), through the gateway"
 bash "$here/grants-checks.sh" "$data" $project $owner $viewer; granted=$?
+step "8 bis. the members service: add, change, remove from the page; the refusals"
+bash "$here/members-checks.sh" "$data" $project $owner $viewer; membered=$?
 
 step "9. the members' computers (runtime $REHEARSAL_RUNTIME): the sidecar, its proxies, through the gateway"
 PC_WEB_TRIES=${PC_WEB_TRIES:-0} bash "$here/machines-checks.sh" $project $owner operateur@datanalysis.re "$machines_space"; machined=$?
@@ -662,7 +675,7 @@ vault_checks; vaulted=$?
 # Every step whose exit decides the verdict, said as one check: a step that failed without
 # printing a KO (the 13a deposit, 23/12) no longer turns the run red in silence.
 steps_failed=""
-for step_var in vaulted granted machined proved page attacked deposited seeded checked connectors driven imaged live; do [ "${!step_var:-1}" = 0 ] || steps_failed="$steps_failed $step_var"; done
+for step_var in vaulted granted membered machined proved page attacked deposited seeded checked connectors driven imaged live; do [ "${!step_var:-1}" = 0 ] || steps_failed="$steps_failed $step_var"; done
 steps_exit_verdict "$steps_failed" 13
-[ "$vaulted" = 0 ] && [ "$granted" = 0 ] && [ "$machined" = 0 ] && [ "$proved" = 0 ] && [ "$page" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$seeded" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$imaged" = 0 ] && [ "$live" = 0 ]
+[ "$vaulted" = 0 ] && [ "$granted" = 0 ] && [ "$membered" = 0 ] && [ "$machined" = 0 ] && [ "$proved" = 0 ] && [ "$page" = 0 ] && [ "$attacked" = 0 ] && [ "$deposited" = 0 ] && [ "$seeded" = 0 ] && [ "$checked" = 0 ] && [ "$connectors" = 0 ] && [ "$driven" = 0 ] && [ "$imaged" = 0 ] && [ "$live" = 0 ]
 verdict=$?

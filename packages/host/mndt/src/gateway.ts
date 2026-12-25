@@ -48,7 +48,7 @@ import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
 import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memory.ts'
-import { membersDomains } from './memory/domains.ts'
+import { membersDomains, seedMemberDomains } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
@@ -295,13 +295,23 @@ export class WorkbenchGateway extends TypertRemoteService {
       : grantsFile !== undefined && grantsFile !== ''
         ? fileGrants(grantsFile, (message) => { warnOperator(ctx, message) })
         : localGrants(config.localOwner ?? process.env.DSH_MNDT_LOCAL_OWNER ?? this.identity)
+    // Each member's domains, beside the state (the role table is read here, written by the members service).
+    const memberDomainsFile = join(dirname(this.statePath), 'member-domains.json')
 
     this.#scheduleAutomations(ctx)
     // What a previous process left unfinished is settled BEFORE the API opens,
     // and only what predates this start: a mention posted in the first seconds
     // is never cancelled as if it were left over.
-    const reconciled = reconcileInterrupted(this.service, this.#startedAt,
+    const interrupted = reconcileInterrupted(this.service, this.#startedAt,
       (message) => { warnOperator(ctx, message) }, (message) => { warnOperator(ctx, message) })
+    // The domains the role table still carried, taken over once before the API opens.
+    const reconciled = grantsFile === undefined || grantsFile === '' ? interrupted : interrupted.then(async () => {
+      try {
+        if (await seedMemberDomains(memberDomainsFile, grantsFile)) warnOperator(ctx, `host-mndt: the members' domains now live in ${memberDomainsFile}`)
+      } catch (error: unknown) {
+        warnOperator(ctx, `host-mndt: the members' domains could not be taken over (${error instanceof Error ? error.name : 'error'}); none is held until ${memberDomainsFile} is written`)
+      }
+    })
     // The space's memory base (memory phase 1), when it has one. Started in the
     // background, its base waited for with growing delays: until it is ready its
     // routes say it is unavailable, never empty, and the rest of the space runs.
@@ -351,7 +361,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       const table = await this.grants.grants()
       // The members' domains as they are now, from the role file (none when the roles are not a file).
       const held = (this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''
-        ? await membersDomains(grantsFile).catch(() => new Map<string, MemberDomains>())
+        ? await membersDomains(memberDomainsFile).catch(() => new Map<string, MemberDomains>())
         : new Map<string, MemberDomains>()
       return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined),
         person => held.get(person.trim().toLowerCase())?.domains ?? [])
@@ -440,7 +450,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
         // The domains are kept beside the roles when the roles are the tenant's own file (memory PR 3).
         ...((this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''
-          ? { domainsFiles: { grants: grantsFile, catalog: join(dirname(this.statePath), 'domains.json') } }
+          ? { domainsFiles: { members: memberDomainsFile, catalog: join(dirname(this.statePath), 'domains.json') } }
           : {}),
         identity: {
           tokens,
@@ -448,6 +458,11 @@ export class WorkbenchGateway extends TypertRemoteService {
           ...(gatewaySecret === undefined ? {} : { gatewaySecret }),
         },
         grants: this.grants,
+        // The instance's owner (DSH_MNDT_IDENTITY on a team instance) and the proxy's list, for the members screen.
+        ...(this.proxyUserHeader === undefined || this.proxyUserHeader === '' ? {} : { instanceOwner: this.identity }),
+        ...(process.env.DSH_MNDT_SIGN_IN_FILE === undefined || process.env.DSH_MNDT_SIGN_IN_FILE === ''
+          ? {}
+          : { signInFile: process.env.DSH_MNDT_SIGN_IN_FILE }),
         connections: { vault },
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },

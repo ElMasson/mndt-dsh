@@ -602,7 +602,7 @@ Trois scripts vivent dans `deploy/` et sont installes dans `/data/mndt/bin/` sur
 
 | Script | Role | Planification |
 |---|---|---|
-| `backup-state.sh` | copie validee de `state.json` et `automations.json`, retention 14 jours | tous les jours a 02:17 UTC |
+| `backup-state.sh` | copie validee, en mode 600, de `state.json`, `automations.json`, de la table des roles (`members/grants.json`) et des domaines (`domains.json`, `member-domains.json`), retention 14 jours ; pour un tenant : `MNDT_LIVE_DIR=/data/mndt/<slug>/live` (les roles sont lus dans `/data/mndt/<slug>/members`) | tous les jours a 02:17 UTC |
 | `restore-state.sh` | valide une copie, restaure avec `--apply` uniquement | a la main |
 | `watch-mndt.sh` | sante, metriques, disque, approbations trop vieilles | toutes les 10 minutes |
 
@@ -858,3 +858,36 @@ chmod 600 "$(ls -t $L/state.json.before-rollback-* | head -1)"
 ```
 
 La première ligne compte seulement. La deuxième sauvegarde `state.json` en `state.json.before-rollback-<date>` (même mode), puis retire ces deux champs et rien d'autre. La troisième rend cette sauvegarde lisible par son propriétaire seul. Ensuite seulement, dans cet ordre : `create-tenant.sh` de la 13e avec les mêmes arguments, `docker compose up -d` sur son image, puis le `seed-team.sh` de la 13e. La répétition de mise à jour joue ces commandes dans cet ordre et vérifie que la 13e sert à nouveau les canaux, les messages, les notes et les cartes d'avant, et accepte un nouveau message (`update-rollback-fourteenth-fields`).
+
+## Membres ajoutés et retirés depuis l'écran (service des membres)
+
+Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en écrivant un fichier. Un service dédié, `members`, écrit désormais seul la table des rôles et la liste de connexion du proxy. Le workbench lit l'une et l'autre, en lecture seule. La décision et son analyse sont dans `contrat-membres.md`.
+
+| Quoi | Où | Écrit par | Lu par |
+|---|---|---|---|
+| table des rôles | `/data/mndt/<slug>/members/grants.json` (600, dossier 700, uid 65532) | service `members` | workbench (`/run/mndt-members`, lecture seule) |
+| liste de connexion | `/etc/mndt/<slug>/signin/authenticated_emails` (640, uid 65532) | service `members` ; `create-tenant.sh` à l'installation | proxy (`/etc/mndt-front/signin`), workbench (`/run/mndt-signin`, lecture seule) |
+| clé du service | `/etc/mndt/<slug>/members_key` (400, uid 65532) | `create-tenant.sh` | service `members`, passerelle ; jamais le workbench |
+| domaines de chaque membre | `/data/mndt/<slug>/live/member-domains.json` | workbench (API) | workbench |
+
+**Mise à jour depuis une version sans service des membres.**
+1. Relancer `create-tenant.sh` de cette version, avec les mêmes arguments.
+   - Il copie `live/grants.json` dans `members/grants.json`, une seule fois, et vérifie la copie octet par octet. L'ancien fichier reste en place, mais n'est plus lu.
+   - Il crée la clé, le dossier `signin/` et la liste, puis réécrit `oauth2.cfg` sur le nouveau chemin.
+2. `docker compose up -d` sur la nouvelle image. Le proxy est recréé une fois, parce que sa configuration change. Ensuite, un ajout ou un retrait ne le recrée plus : l'empreinte ne porte plus que sur `oauth2.cfg`.
+3. Au premier démarrage, le workbench recopie dans `member-domains.json` les domaines que portait encore la table des rôles.
+4. Le service écrit `mndt members: started, the sign-in list is in step with the role table`.
+5. La commande `render-authenticated-emails.py` à lancer à la main après chaque changement disparaît.
+
+**Un retrait.**
+- L'API refuse la personne dès la requête suivante.
+- Le proxy relit la liste et refuse son cookie dans les secondes qui suivent. Le délai sera mesuré en répétition.
+- Si la liste ne s'écrit pas, le retrait n'est pas défait pour autant : la réponse dit `sessions: 'still-open'`, et le service réessaie toutes les 5 s.
+- Ses domaines sont effacés, et une personne qui revient repart sans domaine.
+
+**Retour arrière vers la version précédente.** Les services sont arrêtés (`docker compose stop`, jamais `down`).
+1. Recopier `members/grants.json` sur `live/grants.json`, en mode 600, pour garder les rôles changés depuis l'écran.
+2. Relancer `create-tenant.sh` de la version précédente : il réécrit `authenticated_emails` à son ancien chemin et `oauth2.cfg`.
+3. `up -d` sur son image, puis `seed-team.sh`.
+
+Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.
