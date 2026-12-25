@@ -2802,6 +2802,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           canAdmin,
           // The roles the reader may give to someone new: none when the roles cannot be written here.
           grantable: writable ? grantableRoles(table.grants, identity) : [],
+          // The people without a role whose connections are not erased: the page offers to
+          // remove them again (POST /members/revoke with `erase: true`), which records the removal.
+          unerased: writable && canAdmin && options.memberChanges !== undefined ? await options.memberChanges.unerased() : [],
         })
       }
 

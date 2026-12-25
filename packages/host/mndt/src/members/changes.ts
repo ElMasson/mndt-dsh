@@ -43,11 +43,17 @@ interface Progress {
   readonly stopped?: readonly string[]
 }
 
-/** Whether a removal may erase now; if not, whether the person came back, and why. */
-type Gone = { readonly gone: true } | { readonly gone: false; readonly back: boolean; readonly why: string }
+/**
+ * Whether a removal may erase now: gone; back (a later addition applied, or the table
+ * names them: the removal is closed); unsure (cannot tell now: asked again, never closed).
+ */
+export type Verdict = 'gone' | 'back' | 'unsure'
 
-/** Whether a person may have their things erased, read again just before. */
-export type StillGone = () => Promise<boolean>
+/** A verdict, with why when it is no erasing. */
+type Gone = { readonly verdict: 'gone' } | { readonly verdict: 'back' | 'unsure'; readonly why: string }
+
+/** Asked again under the vault's lock, just before erasing. */
+export type StillGone = () => Promise<Verdict>
 
 export interface MemberChangesOptions {
   /** changes.jsonl, in the members' folder (read-only here). */
@@ -69,10 +75,13 @@ export interface MemberChangesOptions {
   /** Clear a person's domains (member-domains.json). */
   readonly clearDomains?: (subject: string) => Promise<void>
   /**
-   * Erase what a person who left holds (connections, and what members/leave.ts stops),
-   * checking `stillGone` again under its own lock. Throws when it could not: tried again.
+   * Erase what a person who left holds (their connections), asking `stillGone` again under
+   * its own lock. Throws when it could not: tried again.
+   * @returns erased, back (closed without erasing), or unsure (asked again at the next pass).
    */
-  readonly erase?: (subject: string, stillGone: StillGone) => Promise<void>
+  readonly erase?: (subject: string, stillGone: StillGone) => Promise<'erased' | 'back' | 'unsure'>
+  /** Whether a person still has connections (the vault), for `unerased`. */
+  readonly holds?: (subject: string) => Promise<boolean>
   readonly warn: (line: string) => void
 }
 
@@ -86,6 +95,12 @@ export interface MemberChanges {
    * @returns where that person's last change stands, when given.
    */
   follow(said?: { readonly subject: string }): Promise<Followed>
+  /**
+   * The people without a role whose things are not erased: an absence without removal
+   * already said, a removal not yet followed, or connections still held. The page offers
+   * to remove them again (the members service then records the removal).
+   */
+  unerased(): Promise<readonly string[]>
 }
 
 /** @returns the last applied change of a person, if any. */
@@ -129,17 +144,19 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
    */
   const gone = async (change: LedgerChange): Promise<Gone> => {
     const ledger = await readLedger(options.ledgerFile)
-    if (!ledger.ok) return { gone: false, back: false, why: `the ledger cannot be read (${ledger.reason})` }
-    if (ledger.damaged > 0) return { gone: false, back: false, why: `${ledger.damaged} line(s) of the ledger cannot be read` }
+    if (!ledger.ok) return { verdict: 'unsure', why: `the ledger cannot be read (${ledger.reason})` }
+    if (ledger.damaged > 0) return { verdict: 'unsure', why: `${ledger.damaged} line(s) of the ledger cannot be read` }
     const index = ledger.changes.findIndex(candidate => candidate.id === change.id)
-    if (index < 0) return { gone: false, back: false, why: 'the removal is no longer in the ledger' }
-    // A later change of theirs, even one still « intended » (an addition under way), keeps everything.
-    const later = ledger.changes.slice(index + 1).some(candidate => candidate.subject === change.subject && candidate.state !== 'abandoned')
-    if (later) return { gone: false, back: true, why: 'a later change names them' }
+    if (index < 0) return { verdict: 'unsure', why: 'the removal is no longer in the ledger' }
+    const later = ledger.changes.slice(index + 1).filter(candidate => candidate.subject === change.subject)
+    // A later change applied closes this removal (its own removal, if any, is followed in its turn);
+    // one still « intended » only suspends it: it may yet end « abandoned ».
+    if (later.some(candidate => candidate.state === 'applied')) return { verdict: 'back', why: 'a later change of theirs was applied' }
+    if (later.some(candidate => candidate.state === 'intended')) return { verdict: 'unsure', why: 'a later change of theirs is under way' }
     const presence = presenceIn(await readFile(options.grantsFile, 'utf8').catch(() => undefined), change.subject)
-    if (presence.kind === 'present') return { gone: false, back: true, why: 'the role table names them' }
-    if (presence.kind === 'unsure') return { gone: false, back: false, why: presence.reason }
-    return { gone: true }
+    if (presence.kind === 'present') return { verdict: 'back', why: 'the role table names them' }
+    if (presence.kind === 'unsure') return { verdict: 'unsure', why: presence.reason }
+    return { verdict: 'gone' }
   }
 
   const pass = async (said?: { readonly subject: string }): Promise<Followed> => {
@@ -182,13 +199,18 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
         await options.journal(change)
         if (change.after === null) {
           const check = await gone(change)
-          if (!check.gone && !check.back) {
+          if (check.verdict === 'unsure') {
             options.warn(`mndt members: the removal of ${change.subject} (${change.id}) waits: ${check.why}; nothing erased`)
             continue
           }
-          if (check.gone) {
+          if (check.verdict === 'gone') {
             await options.clearDomains?.(change.subject)
-            await options.erase?.(change.subject, async () => (await gone(change)).gone)
+            const erased = await options.erase?.(change.subject, async () => (await gone(change)).verdict)
+            // Unsure under the vault's lock: asked again at the next pass, never taken as done.
+            if (erased === 'unsure') {
+              options.warn(`mndt members: the removal of ${change.subject} (${change.id}) waits: unsure under the vault's lock; nothing erased`)
+              continue
+            }
           }
         } else if (change.before === null && !recovering) {
           await options.clearDomains?.(change.subject)
@@ -208,7 +230,12 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
       for (const subject of fresh) {
         options.warn(`mndt members: ${subject} holds no role any more, without a removal from the page (an invalid row? a table edited by hand?): no access, nothing of theirs erased`)
       }
-      state = { ...state, said: [...state.said.filter(subject => !now.has(subject)), ...fresh], seen: [...now] }
+      // Said until back, or until a removal of theirs is followed (then nothing of theirs is left).
+      const followed = (subject: string): boolean => {
+        const last = lastApplied(ledger.changes, subject)
+        return last?.after === null && done.has(last.id)
+      }
+      state = { ...state, said: [...state.said.filter(subject => !now.has(subject) && !followed(subject)), ...fresh], seen: [...now] }
       await write(state).catch((error: unknown) => { options.warn(`mndt members: ${options.file} could not be written (${error instanceof Error ? error.name : 'error'})`) })
     }
     if (said === undefined) return 'none'
@@ -218,9 +245,34 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
     return done.has(last.id) ? 'done' : 'pending'
   }
 
+  const unerased = async (): Promise<readonly string[]> => {
+    const table = await options.grants.grants()
+    if (!table.ok) return []
+    const now = new Set(table.grants.map(grant => grant.subject.trim().toLowerCase()))
+    const text = await readFile(options.file, 'utf8').catch(() => undefined)
+    let progress: Progress | undefined
+    try { progress = text === undefined ? undefined : progressOf(JSON.parse(text)) } catch { progress = undefined }
+    const done = new Set(progress?.done ?? [])
+    const ledger = await readLedger(options.ledgerFile)
+    const changes = ledger.ok ? ledger.changes : []
+    const known = new Set([...(progress?.said ?? []), ...(progress?.seen ?? []), ...changes.map(change => change.subject)])
+    const found: string[] = []
+    for (const subject of known) {
+      if (now.has(subject)) continue
+      const last = lastApplied(changes, subject)
+      const notFollowed = last?.after === null && !done.has(last.id)
+      const saidOnce = (progress?.said ?? []).includes(subject)
+      if (notFollowed || saidOnce || (await options.holds?.(subject).catch(() => false)) === true) found.push(subject)
+    }
+    return found.sort()
+  }
+
   return {
     follow(said) {
       return serial(() => pass(said))
+    },
+    unerased() {
+      return serial(unerased)
     },
   }
 }
@@ -232,9 +284,12 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
  */
 export function workbenchTidying(options: {
   readonly domainsFile?: string
-  readonly vault?: { removeMember(subject: string, stillGone?: StillGone): Promise<number> }
+  readonly vault?: {
+    eraseMember(subject: string, check: StillGone): Promise<{ readonly outcome: 'erased'; readonly files: number } | { readonly outcome: 'back' | 'unsure' }>
+    holdsAny(subject: string): Promise<boolean>
+  }
   readonly connectionsRemoved?: (subject: string) => Promise<void>
-}): Pick<MemberChangesOptions, 'clearDomains' | 'erase'> {
+}): Pick<MemberChangesOptions, 'clearDomains' | 'erase' | 'holds'> {
   const { domainsFile, vault } = options
   return {
     ...(domainsFile === undefined ? {} : { clearDomains: async (subject: string) => { await forgetMemberDomains(domainsFile, subject) } }),
@@ -242,9 +297,12 @@ export function workbenchTidying(options: {
       ? {}
       : {
         erase: async (subject: string, stillGone: StillGone) => {
-          const removed = await vault.removeMember(subject, stillGone)
-          if (removed > 0) await options.connectionsRemoved?.(subject)
+          const erased = await vault.eraseMember(subject, stillGone)
+          if (erased.outcome !== 'erased') return erased.outcome
+          if (erased.files > 0) await options.connectionsRemoved?.(subject)
+          return 'erased' as const
         },
+        holds: (subject: string) => vault.holdsAny(subject),
       }),
   }
 }

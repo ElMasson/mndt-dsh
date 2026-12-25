@@ -193,7 +193,7 @@ describe('the members service: removing someone', () => {
   it('removes the row, then the address from the list, and says the sessions are closing', async () => {
     const s = space(team)
     const answer = await s.service.handle(s.signed('/revoke', { subject: viewer }, admin))
-    expect(answer).toEqual({ status: 200, body: { member: { subject: viewer, role: null }, before: 'viewer', sessions: 'closing' } })
+    expect(answer).toEqual({ status: 200, body: { member: { subject: viewer, role: null }, before: 'viewer', sessions: 'closing', erasure: 'recorded' } })
     expect(s.table()).toEqual(team.slice(0, 2))
     expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
   })
@@ -217,7 +217,7 @@ describe('the members service: removing someone', () => {
     })
     await s.service.reconcile()
     const answer = await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))
-    expect(answer).toEqual({ status: 202, body: { member: { subject: viewer, role: null }, before: 'viewer', sessions: 'still-open', reason: 'list-unwritable', retrying: true } })
+    expect(answer).toEqual({ status: 202, body: { member: { subject: viewer, role: null }, before: 'viewer', sessions: 'still-open', reason: 'list-unwritable', retrying: true, erasure: 'recorded' } })
     expect(s.table()).toEqual(team.slice(0, 2))
     expect(s.list()).toContain(viewer)
     for (let attempt = 0; attempt < 50 && s.list().includes(viewer); attempt += 1) {
@@ -306,10 +306,54 @@ describe('the members service: its ledger, whatever stops it (C on #233, second 
     expect(read.ok && read.changes[0]?.actor).toBe(owner)
   })
 
-  it('stopped before « intended » is written: refused, the table unchanged', async () => {
-    const s = space(team, { appendLedger: async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }) } })
-    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))).body).toMatchObject({ code: 'ledger-unwritable' })
-    expect(s.table()).toEqual(team)
+  it('C: the ledger cannot be written: a removal cuts access all the same, says the erasing is not recorded, and writes it later', async () => {
+    let failing = true
+    const s = space(team, { retryMs: 10, appendLedger: async (file, entry) => { if (failing) throw Object.assign(new Error('disk'), { code: 'EIO' }); await appendLedger(file, entry) } })
+    const answer = await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))
+    expect(answer).toMatchObject({ status: 200, body: { sessions: 'closing', erasure: 'not-recorded' } })
+    expect(s.table().map(row => row.subject)).not.toContain(viewer)
+    expect(s.list()).not.toContain(viewer)
+    // An addition waits for the ledger.
+    expect((await s.service.handle(s.signed('/grant', { subject: second, role: 'viewer' }, owner))).body).toMatchObject({ code: 'ledger-unwritable' })
+    // D: written again by itself, without a restart.
+    failing = false
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none applied`])
+  })
+
+  it('C: after a restart nothing is deduced from the table; removing the absent person again records the removal', async () => {
+    const s = space(team, { appendLedger: async () => { throw new Error('disk') } })
+    await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))
+    s.service.close()
+    const restarted = createMembersService({ grantsFile: s.grantsFile, listFile: s.listFile, emailDomains: ['datanalysis.re'], owner, key: KEY, warn: () => undefined })
+    services.push(restarted)
+    await restarted.reconcile()
+    expect(await ledgerOf(s)).toEqual([])
+    const again = (body: unknown) => {
+      const bytes = Buffer.from(JSON.stringify(body))
+      const time = String(Date.now())
+      const nonce = `again-${Math.random()}`
+      return restarted.handle({
+        method: 'POST', path: '/revoke', body: bytes,
+        headers: { [MEMBERS_HEADERS.identity]: owner, [MEMBERS_HEADERS.time]: time, [MEMBERS_HEADERS.nonce]: nonce,
+          [MEMBERS_HEADERS.signature]: membersSignature(KEY, { method: 'POST', path: '/revoke', identity: owner, time, nonce }, bytes) },
+      })
+    }
+    expect((await again({ subject: viewer })).body).toMatchObject({ code: 'not-member' })
+    expect((await again({ subject: viewer, erase: true })).body).toMatchObject({ member: { subject: viewer, role: null }, erasure: 'recorded' })
+    expect(await ledgerOf(s)).toEqual([`${viewer} none->none applied`])
+    expect((await again({ subject: owner, erase: true })).status).toBe(403)
+  })
+
+  it('D: an « intended » left pending is settled by the retry, without a restart, once the table can say', async () => {
+    const s = space(team, { retryMs: 10 })
+    await appendLedger(join(s.dir, 'changes.jsonl'), { id: newChangeId(1), state: 'intended', subject: viewer, actor: owner, at: 'x', before: 'viewer', after: null })
+    writeFileSync(s.grantsFile, '{"grants":[]}')
+    await s.service.reconcile()
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none intended`])
+    writeFileSync(s.grantsFile, JSON.stringify({ grants: [{ subject: owner, role: 'owner' }] }))
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none applied`])
   })
 
   it('stopped after « intended », before the table: the next start says « abandoned »', async () => {

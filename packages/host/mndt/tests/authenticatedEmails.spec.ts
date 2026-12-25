@@ -213,6 +213,8 @@ describe('create-tenant.sh and the proxy', { timeout: 60_000 }, () => {
     const run = create(root)
     expect(run.status).toBe(1)
     expect(run.stderr).toContain('as after a way back')
+    expect(run.stderr).toContain('are not erased')
+    expect(run.stderr).toContain('remove them again from Réglages > Membres')
     expect(run.stderr).toContain('mv /data/mndt/datanalysis/live/grants.json /data/mndt/datanalysis/live/grants.json.moved-to-members')
     expect(readFileSync(members, 'utf8')).toBe(before)
     expect(existsSync(live)).toBe(true)

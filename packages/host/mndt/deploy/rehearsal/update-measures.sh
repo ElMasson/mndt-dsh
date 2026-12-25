@@ -330,6 +330,16 @@ measure_rollback() {
   else
     echo "KO  update-rollback-removed-stays-out  removal $removed_status, table copied back exit $copied_back, the old version answers them $removed_after (403 expected), old image $back"
   fi
+  # E: going up again after the way back, the new create-tenant.sh stops on live/grants.json and
+  # says that the connections of people removed meanwhile are not erased, and how to erase them.
+  local up_again up_said
+  up_said=$(MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
+    --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker 2>&1 >/dev/null); up_again=$?
+  if [ "$up_again" = 1 ] && grep -q 'are not erased' <<<"$up_said" && grep -q 'remove them again' <<<"$up_said"; then
+    echo "OK  update-up-again-says-unerased  create-tenant.sh of the new version after the way back: exit $up_again, says what to copy and that the removed people's connections are to be erased by removing them again"
+  else
+    echo "KO  update-up-again-says-unerased  exit $up_again: $(tr '\n' ' ' <<<"$up_said" | cut -c1-300)"
+  fi
   listed=$(measure_api GET /channels | cut -d' ' -f1)
   posted=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière"}' | cut -d' ' -f1)
   restarts=$(docker inspect -f '{{.RestartCount}}' $project-workbench 2>/dev/null)
