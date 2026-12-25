@@ -438,14 +438,15 @@ export class TurnScheduler {
     for (const wait of this.#options.endRetryMs ?? END_RETRY_MS) {
       if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
       try {
-        const message = ((await this.#options.service.snapshot()).messages ?? []).find(candidate => candidate.id === messageId)
-        const status = message?.turns?.find(candidate => candidate.id === turnId)?.status
-        if (status !== 'queued' && status !== 'running') return
+        // Conditional in the write itself (updateTurn changes a queued or running turn only): a stop
+        // or an end written meanwhile is never overwritten.
         await this.#options.service.updateTurn(messageId, turnId, {
           status: 'failed', reason: failed.reason, reasonKind: failed.kind, finishedAt: new Date().toISOString(),
         })
         return
       } catch (again: unknown) {
+        // Its message or its turn is gone: nothing to end.
+        if (again instanceof Refusal) return
         this.#log(`mndt: turn ${turnId}: its end could not be written again (${again instanceof Error ? again.name : 'error'})`)
       }
     }

@@ -1581,8 +1581,10 @@ export class WorkbenchService {
 
   /**
    * A slot's run starts waiting (another request of its agent in flight, roles unreadable):
-   * written once. Already waiting: nothing written, unless its reason changed (its slot kept:
-   * several slots due make one catch-up). A paused or deleted task never waits.
+   * written once. Already waiting for this slot: nothing written, unless its reason changed.
+   * A later slot comes and waits too (C on 2013b1977d): the earlier one is noted not run, once
+   * (`notRun`, counted missed), and the later one waits in its place with its own `since`: only
+   * the last slot due is caught up. A paused or deleted task never waits.
    * @param id - the task. @param slotAt - the slot due. @param reason - why it waits.
    * @returns the task as it now is, or undefined when it cannot wait.
    */
@@ -1590,12 +1592,17 @@ export class WorkbenchService {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
       if (schedule === undefined || schedule.state !== 'active') return { state, event: [], value: undefined }
-      if (schedule.waiting?.reason === reason && schedule.runningSince === undefined) return { state, event: [], value: schedule }
+      const earlier = schedule.waiting
+      const same = earlier?.slotAt === slotAt
+      if (same && earlier.reason === reason && schedule.runningSince === undefined) return { state, event: [], value: schedule }
       const at = this.#at()
       // Its mark of a run reserved goes in the same write: one write when it starts waiting.
       const { runningSince: _never, ...rest } = schedule
-      const waiting = { slotAt: schedule.waiting?.slotAt ?? slotAt, reason, since: schedule.waiting?.since ?? at }
-      const next: Schedule = { ...rest, waiting }
+      const waiting = { slotAt, reason, since: same ? earlier.since : at }
+      const passed = earlier === undefined || same
+        ? {}
+        : { notRun: { slotAt: earlier.slotAt, reason: earlier.reason, at }, missed: (schedule.missed ?? 0) + 1 }
+      const next: Schedule = { ...rest, ...passed, waiting }
       return {
         state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
         event: { at, actor: 'mndt', action: 'schedule.waiting', subject: id, detail: reason },
@@ -1767,9 +1774,9 @@ export class WorkbenchService {
       }
       events.push({ at, actor: 'mndt', action: 'message.posted', subject: message.id, detail: channelId })
       const failures = run.status === 'done' ? (run.counts === false ? (schedule.failures ?? 0) : 0) : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
-      // A slot's run published ends its wait and the last « not run »; a run by hand does not.
+      // A slot's run published ends its wait; a run by hand does not. The last « not run » stays, dated.
       const { lastReasonKind: _was, runningSince: _running, ...kept } = schedule
-      const { waiting: _wait, notRun: _notRun, ...slotRun } = kept
+      const { waiting: _wait, ...slotRun } = kept
       const rest = run.counts === false ? kept : slotRun
       const next: Schedule = {
         ...rest,
@@ -2249,7 +2256,9 @@ export class WorkbenchService {
       const schedules = (state.schedules ?? []).map((schedule) => {
         if (schedule.agentId !== id || schedule.deletedAt !== undefined || schedule.state !== 'active') return schedule
         paused.push(schedule.id)
-        return { ...schedule, state: 'paused' as const, pausedBecause: 'agent-retired' as const }
+        // Its slot's run waiting goes with it: a retired agent's task is never caught up.
+        const { waiting: _wait, ...rest } = schedule
+        return { ...rest, state: 'paused' as const, pausedBecause: 'agent-retired' as const }
       })
       return {
         state: { ...state, agents: (state.agents ?? []).map(candidate => (candidate.id === id ? next : candidate)), schedules },

@@ -78,7 +78,10 @@ export interface Schedule extends ScheduleProposal {
    * the run is published or refused, when the task is paused or deleted.
    */
   readonly waiting?: { readonly slotAt: string; readonly reason: ScheduleWaitReason; readonly since: string }
-  /** The last slot that waited past its bound (MAX_SCHEDULE_WAIT_MS, or the next slot came): never run, and why. */
+  /**
+   * The last slot that waited and was never run, and why: past its bound (MAX_SCHEDULE_WAIT_MS,
+   * or the next slot came and went), or a later slot took its place. Kept, dated, until another.
+   */
   readonly notRun?: { readonly slotAt: string; readonly reason: ScheduleWaitReason; readonly at: string }
   readonly missed?: number
   readonly failures?: number
