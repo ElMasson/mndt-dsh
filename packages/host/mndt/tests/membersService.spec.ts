@@ -1,0 +1,264 @@
+/**
+ * The members service (src/members/service.ts): the only writer of grants.json
+ * and of the sign-in list. Signed requests only; one change at a time; an
+ * addition never said done while the person cannot sign in; a removal never undone.
+ */
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createMembersService, MAX_MEMBERS_BODY, MEMBERS_HEADERS, MEMBERS_WINDOW_MS, membersSignature, replaceFileAtomically } from '../src/members/service.ts'
+import type { MembersRequest, MembersService, MembersServiceOptions } from '../src/members/service.ts'
+import { SIGN_IN_HEADER, signInList } from '../src/members/signInList.ts'
+
+const KEY = 'members-key-for-tests-0123456789abcdef'
+const owner = 'duke@datanalysis.re'
+const admin = 'admin@datanalysis.re'
+const viewer = 'viewer@datanalysis.re'
+const second = 'second@datanalysis.re'
+const services: MembersService[] = []
+afterEach(() => { for (const service of services.splice(0)) service.close() })
+
+/** A space: its folder, its role table and its list. */
+function space(rows: readonly unknown[], extra: Partial<MembersServiceOptions> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'members-'))
+  const grantsFile = join(dir, 'grants.json')
+  const listFile = join(dir, 'authenticated_emails')
+  writeFileSync(grantsFile, JSON.stringify({ grants: rows }))
+  let clock = 1_800_000_000_000
+  const service = createMembersService({
+    grantsFile, listFile, emailDomains: ['datanalysis.re'], owner, key: KEY, now: () => clock, warn: () => undefined, ...extra,
+  })
+  services.push(service)
+  let counter = 0
+  /** A request as the gateway signs it. */
+  type Change = Partial<{ time: string; nonce: string; key: string; signedPath: string; sentBody: Buffer }>
+  const signed = (path: string, body: unknown, who: string, change: Change = {}): MembersRequest => {
+    const bytes = Buffer.from(JSON.stringify(body))
+    const time = change.time ?? String(clock)
+    const nonce = change.nonce ?? `nonce-${counter += 1}`
+    const signature = membersSignature(change.key ?? KEY, { method: 'POST', path: change.signedPath ?? path, identity: who, time, nonce }, bytes)
+    return {
+      method: 'POST', path,
+      headers: {
+        [MEMBERS_HEADERS.identity]: who, [MEMBERS_HEADERS.time]: time,
+        [MEMBERS_HEADERS.nonce]: nonce, [MEMBERS_HEADERS.signature]: signature,
+      },
+      body: change.sentBody ?? bytes,
+    }
+  }
+  const table = (): { subject: string; role: string; name?: string }[] => (JSON.parse(readFileSync(grantsFile, 'utf8')) as { grants: { subject: string; role: string; name?: string }[] }).grants
+  const list = (): string => readFileSync(listFile, 'utf8')
+  return { dir, grantsFile, listFile, service, signed, table, list, advance: (ms: number) => { clock += ms } }
+}
+
+const team = [{ subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: viewer, role: 'viewer' }]
+
+describe('the members service: who it answers', () => {
+  it('refuses a request without the gateway signature, signed with another key, or whose body or path changed', async () => {
+    const s = space(team)
+    const unsigned = { method: 'POST', path: '/grant', headers: {}, body: Buffer.from('{}') }
+    expect((await s.service.handle(unsigned)).body).toMatchObject({ code: 'unsigned' })
+    expect((await s.service.handle(s.signed('/grant', { subject: second, role: 'viewer' }, owner, { key: 'another-key' }))).body).toMatchObject({ code: 'unsigned' })
+    const tampered = s.signed('/grant', { subject: second, role: 'viewer' }, owner, { sentBody: Buffer.from(JSON.stringify({ subject: second, role: 'owner' })) })
+    expect((await s.service.handle(tampered)).status).toBe(401)
+    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, owner, { signedPath: '/grant' }))).body).toMatchObject({ code: 'unsigned' })
+    // The identity is signed: a request signed for the owner and sent as someone else is refused.
+    const asOther = s.signed('/grant', { subject: second, role: 'viewer' }, owner)
+    expect((await s.service.handle({ ...asOther, headers: { ...asOther.headers, [MEMBERS_HEADERS.identity]: admin } })).body).toMatchObject({ code: 'unsigned' })
+    expect(s.table()).toEqual(team)
+  })
+
+  it('refuses a request too old or from the future, and the same request twice', async () => {
+    const s = space(team)
+    const old = s.signed('/grant', { subject: second, role: 'viewer' }, owner, { time: String(1_800_000_000_000 - MEMBERS_WINDOW_MS - 1) })
+    expect((await s.service.handle(old)).body).toMatchObject({ code: 'stale' })
+    const ahead = s.signed('/grant', { subject: second, role: 'viewer' }, owner, { time: String(1_800_000_000_000 + MEMBERS_WINDOW_MS + 1) })
+    expect((await s.service.handle(ahead)).body).toMatchObject({ code: 'stale' })
+    const once = s.signed('/grant', { subject: second, role: 'viewer' }, owner)
+    expect((await s.service.handle(once)).status).toBe(200)
+    expect((await s.service.handle(once)).body).toMatchObject({ code: 'replayed' })
+  })
+
+  it('refuses a body too large, a body that is not a JSON object, and any other route', async () => {
+    const s = space(team)
+    const large = s.signed('/grant', { subject: second, role: 'viewer', name: 'x'.repeat(MAX_MEMBERS_BODY) }, owner)
+    expect((await s.service.handle(large)).body).toMatchObject({ code: 'too-large' })
+    expect((await s.service.handle(s.signed('/grant', [1, 2], owner))).body).toMatchObject({ code: 'invalid-body' })
+    expect((await s.service.handle(s.signed('/delete', {}, owner))).status).toBe(404)
+  })
+})
+
+describe('the members service: adding and changing a role', () => {
+  it('adds a person: the row with their name, then the list, and says the sign-in is ready', async () => {
+    const s = space(team)
+    const answer = await s.service.handle(s.signed('/grant', { subject: ' Second@Datanalysis.re ', role: 'operator', name: ' Sam Second ' }, owner))
+    expect(answer).toEqual({ status: 200, body: { member: { subject: second, role: 'operator', name: 'Sam Second' }, before: null, signIn: 'ready' } })
+    expect(s.table()).toEqual([...team, { subject: second, role: 'operator', name: 'Sam Second' }])
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n${viewer}\n${second}\n`)
+    expect(statSync(s.grantsFile).mode & 0o777).toBe(0o600)
+    expect(statSync(s.listFile).mode & 0o777).toBe(0o640)
+  })
+
+  it('changes a role in place, keeps the name and the other fields, and leaves one row per person', async () => {
+    const s = space([...team, { subject: second, role: 'viewer', name: 'Sam', domains: ['finance'], domainsVersion: 2 }, { subject: 'SECOND@datanalysis.re', role: 'viewer' }])
+    const answer = await s.service.handle(s.signed('/grant', { subject: second, role: 'operator' }, admin))
+    expect(answer.body).toEqual({ member: { subject: second, role: 'operator', name: 'Sam' }, before: 'viewer', signIn: 'ready' })
+    expect(s.table()).toEqual([...team, { subject: second, role: 'operator', name: 'Sam', domains: ['finance'], domainsVersion: 2 }])
+  })
+
+  it('refuses an invalid subject, an address outside the domains, an invalid role or name', async () => {
+    const s = space(team)
+    const codeOf = async (body: unknown): Promise<unknown> => (await s.service.handle(s.signed('/grant', body, owner))).body.code
+    expect(await codeOf({ subject: 'not an address', role: 'viewer' })).toBe('invalid-subject')
+    expect(await codeOf({ subject: 'ﬁ@datanalysis.re', role: 'viewer' })).toBe('invalid-subject')
+    expect(await codeOf({ role: 'viewer' })).toBe('invalid-subject')
+    expect(await codeOf({ subject: 'someone@gmail.com', role: 'viewer' })).toBe('outside-domains')
+    expect(await codeOf({ subject: second, role: 'god' })).toBe('invalid-role')
+    expect(await codeOf({ subject: second, role: 'viewer', name: 'two\nlines' })).toBe('invalid-name')
+    expect(await codeOf({ subject: second, role: 'viewer', name: 'x'.repeat(81) })).toBe('invalid-name')
+    expect(s.table()).toEqual(team)
+  })
+
+  it('applies the rules of the roles: nobody changes their own, an admin only grants below admin', async () => {
+    const s = space(team)
+    const codeOf = async (path: string, body: unknown, who: string): Promise<unknown> =>
+      (await s.service.handle(s.signed(path, body, who))).body.code
+    expect(await codeOf('/grant', { subject: admin, role: 'viewer' }, admin)).toBe('self')
+    expect(await codeOf('/grant', { subject: second, role: 'admin' }, admin)).toBe('not-allowed')
+    expect(await codeOf('/grant', { subject: second, role: 'viewer' }, viewer)).toBe('not-allowed')
+    expect(await codeOf('/grant', { subject: second, role: 'viewer' }, 'stranger@datanalysis.re')).toBe('not-allowed')
+    expect(s.table()).toEqual(team)
+  })
+
+  it('never removes nor demotes the owner of the instance', async () => {
+    const s = space([...team, { subject: second, role: 'owner' }])
+    expect((await s.service.handle(s.signed('/revoke', { subject: owner }, second))).body).toMatchObject({ code: 'instance-owner' })
+    expect((await s.service.handle(s.signed('/grant', { subject: owner, role: 'admin' }, second))).body).toMatchObject({ code: 'instance-owner' })
+  })
+
+  it('writes nothing when the table as it would be gives no list (a row of it invalid)', async () => {
+    const s = space([...team, { subject: 'broken@datanalysis.re', role: 'emperor' }])
+    const answer = await s.service.handle(s.signed('/grant', { subject: second, role: 'viewer' }, owner))
+    expect(answer).toMatchObject({ status: 409, body: { code: 'grants-invalid' } })
+    expect(s.table()).toHaveLength(4)
+  })
+
+  it('undoes an addition whose list cannot be written: the table as it was, the sign-in failed', async () => {
+    let failList = false
+    const s = space(team, {
+      replaceFile: async (path, text, mode) => {
+        if (failList && path.endsWith('authenticated_emails')) throw Object.assign(new Error('disk'), { code: 'ENOSPC' })
+        await replaceFileAtomically(path, text, mode)
+      },
+    })
+    await s.service.reconcile()
+    const before = readFileSync(s.grantsFile, 'utf8')
+    failList = true
+    const answer = await s.service.handle(s.signed('/grant', { subject: second, role: 'viewer' }, owner))
+    expect(answer).toEqual({
+      status: 503,
+      body: { code: 'sign-in-failed', error: 'the sign-in list could not be written: the role is unchanged', signIn: 'failed', reason: 'list-unwritable', restored: true },
+    })
+    expect(readFileSync(s.grantsFile, 'utf8')).toBe(before)
+    expect(s.list()).not.toContain(second)
+  })
+})
+
+describe('the members service: removing someone', () => {
+  it('removes the row, then the address from the list, and says the sessions are closing', async () => {
+    const s = space(team)
+    const answer = await s.service.handle(s.signed('/revoke', { subject: viewer }, admin))
+    expect(answer).toEqual({ status: 200, body: { member: { subject: viewer, role: null }, before: 'viewer', sessions: 'closing' } })
+    expect(s.table()).toEqual(team.slice(0, 2))
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
+  })
+
+  it('says when the person holds no role', async () => {
+    const s = space(team)
+    expect((await s.service.handle(s.signed('/revoke', { subject: second }, owner))).body).toMatchObject({ code: 'not-member' })
+  })
+
+  it('never undoes a removal whose list cannot be written: says the sign-in is still open, and writes it again alone', async () => {
+    let failures = 1
+    const s = space(team, {
+      retryMs: 20,
+      replaceFile: async (path, text, mode) => {
+        if (path.endsWith('authenticated_emails') && text.split('\n').length === 4 && failures > 0) {
+          failures -= 1
+          throw Object.assign(new Error('disk'), { code: 'EIO' })
+        }
+        await replaceFileAtomically(path, text, mode)
+      },
+    })
+    await s.service.reconcile()
+    const answer = await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))
+    expect(answer).toEqual({ status: 202, body: { member: { subject: viewer, role: null }, before: 'viewer', sessions: 'still-open', reason: 'list-unwritable', retrying: true } })
+    expect(s.table()).toEqual(team.slice(0, 2))
+    expect(s.list()).toContain(viewer)
+    for (let attempt = 0; attempt < 50 && s.list().includes(viewer); attempt += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 20) })
+    }
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
+  })
+})
+
+describe('the members service: one change at a time, and the list kept in step', () => {
+  it('two owners removing each other at once: the second finds its author gone', async () => {
+    const s = space([...team, { subject: second, role: 'owner' }, { subject: 'third@datanalysis.re', role: 'owner' }])
+    const [first, other] = await Promise.all([
+      s.service.handle(s.signed('/revoke', { subject: 'third@datanalysis.re' }, second)),
+      s.service.handle(s.signed('/revoke', { subject: second }, 'third@datanalysis.re')),
+    ])
+    expect(first.status).toBe(200)
+    expect(other).toMatchObject({ status: 403, body: { code: 'not-allowed' } })
+    expect(s.table().map(row => row.subject)).toEqual([owner, admin, viewer, second])
+  })
+
+  it('puts a list out of step back at start, and before a change', async () => {
+    const s = space(team)
+    writeFileSync(s.listFile, `${SIGN_IN_HEADER}${owner}\nformer@datanalysis.re\n`)
+    expect(await s.service.reconcile()).toEqual({ state: 'in-step' })
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n${viewer}\n`)
+    writeFileSync(s.listFile, `${SIGN_IN_HEADER}${owner}\nformer@datanalysis.re\n`)
+    await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
+  })
+
+  it('leaves the list as it is when the table gives none', async () => {
+    const s = space([{ subject: admin, role: 'owner' }])
+    writeFileSync(s.listFile, 'previous\n')
+    expect(await s.service.reconcile()).toEqual({ state: 'refused', refusal: { code: 'owner-missing' } })
+    expect(s.list()).toBe('previous\n')
+  })
+})
+
+describe('the sign-in list: the same as the installation script writes', () => {
+  /** @returns the list render-authenticated-emails.py writes from these rows, or undefined when it refuses. */
+  const byScript = (rows: readonly unknown[]): string | undefined => {
+    const dir = mkdtempSync(join(tmpdir(), 'members-py-'))
+    writeFileSync(join(dir, 'grants.json'), JSON.stringify({ grants: rows }))
+    const output = join(dir, 'authenticated_emails')
+    const script = join(import.meta.dirname, '..', 'deploy', 'tenant', 'render-authenticated-emails.py')
+    spawnSync('python3', [script, join(dir, 'grants.json'), output, 'datanalysis.re,duke-analytics.com', '--owner', owner],
+      { encoding: 'utf8', env: { ...process.env, MNDT_EMAILS_UNPRIVILEGED: '1' } })
+    return existsSync(output) ? readFileSync(output, 'utf8') : undefined
+  }
+  const byService = (rows: readonly unknown[]): string | undefined => {
+    const list = signInList(rows, ['datanalysis.re', 'duke-analytics.com'], owner)
+    return 'text' in list ? list.text : undefined
+  }
+
+  it('writes the same text, and refuses the same tables', () => {
+    for (const rows of [
+      team,
+      [{ subject: ' Duke@Datanalysis.re ', role: 'owner', name: 'Duke' }, { subject: 'x@duke-analytics.com', role: 'viewer' }, { subject: owner, role: 'admin' }],
+      [...team, { subject: 'out@gmail.com', role: 'viewer' }],
+      [...team, { subject: second, role: 'emperor' }],
+      [...team, { subject: second, role: 'viewer', name: 'two\nlines' }],
+      [{ subject: admin, role: 'owner' }],
+      [...team, { subject: 'not-an-address', role: 'viewer' }],
+    ]) expect(byService(rows), JSON.stringify(rows)).toBe(byScript(rows))
+  })
+})

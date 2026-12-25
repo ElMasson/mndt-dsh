@@ -241,7 +241,7 @@ export class WorkbenchGateway extends TypertRemoteService {
   private readonly identity: string
   private readonly grants: GrantSource
   /** Where the roles come from: see PageState.rolesFrom. */
-  private readonly rolesFrom: 'authority' | 'file' | 'local'
+  private readonly rolesFrom: 'authority' | 'file' | 'members' | 'local'
   private readonly statePath: string
   /** Where the editable briefing schedule lives; the API writes it, the poller reads it. */
   private readonly schedulePath: string
@@ -288,7 +288,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     const grantsFile = process.env.DSH_MNDT_GRANTS_FILE
     this.rolesFrom = baseUrl !== undefined && baseUrl !== '' && token !== undefined
       ? 'authority'
-      : grantsFile !== undefined && grantsFile !== '' ? 'file' : 'local'
+      // The members service writes the file (DSH_MNDT_MEMBERS_SERVICE=1, set by create-tenant.sh): the page may change roles.
+      : grantsFile !== undefined && grantsFile !== '' ? (process.env.DSH_MNDT_MEMBERS_SERVICE === '1' ? 'members' : 'file') : 'local'
     this.grants = baseUrl !== undefined && baseUrl !== '' && token !== undefined
       ? authorityGrants({ baseUrl, token }, (message) => { warnOperator(ctx, message) })
       : grantsFile !== undefined && grantsFile !== ''
@@ -349,7 +350,7 @@ export class WorkbenchGateway extends TypertRemoteService {
     const turnMemory = memory === undefined ? undefined : async (who: Agent, channel: Channel, asked: Message): Promise<TurnMemory> => {
       const table = await this.grants.grants()
       // The members' domains as they are now, from the role file (none when the roles are not a file).
-      const held = this.rolesFrom === 'file' && grantsFile !== undefined && grantsFile !== ''
+      const held = (this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''
         ? await membersDomains(grantsFile).catch(() => new Map<string, MemberDomains>())
         : new Map<string, MemberDomains>()
       return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined),
@@ -438,7 +439,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         runner,
         ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
         // The domains are kept beside the roles when the roles are the tenant's own file (memory PR 3).
-        ...(this.rolesFrom === 'file' && grantsFile !== undefined && grantsFile !== ''
+        ...((this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''
           ? { domainsFiles: { grants: grantsFile, catalog: join(dirname(this.statePath), 'domains.json') } }
           : {}),
         identity: {
@@ -461,7 +462,7 @@ export class WorkbenchGateway extends TypertRemoteService {
           : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
         ...(this.rolesFrom === 'authority' && baseUrl !== undefined && token !== undefined
           ? { authority: { baseUrl, token } }
-          : { rolesFrom: this.rolesFrom === 'file' ? 'file' as const : 'local' as const }),
+          : { rolesFrom: this.rolesFrom === 'file' || this.rolesFrom === 'members' ? this.rolesFrom : 'local' as const }),
         connectors: () => Promise.resolve(this.connectorRows()),
         models: () => Promise.resolve(modelChoices(prices, process.env.VLLM_QWEN_MODEL)),
         turns,
