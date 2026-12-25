@@ -532,6 +532,8 @@ export class WorkbenchGateway extends TypertRemoteService {
       return startMndtApi({
         service: this.service,
         runner,
+        // Read as the departures read it (members/standing.ts): the rights and the stops agree.
+        standing,
         ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
         // The domains are kept beside the roles when the roles are the tenant's own file (memory PR 3).
         ...((this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''

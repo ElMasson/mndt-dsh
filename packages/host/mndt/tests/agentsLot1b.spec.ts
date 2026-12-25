@@ -288,9 +288,9 @@ describe('an agent proposed on a card (propose_agent), created when an owner or 
     const id = ((await propose(call, { proposal: { ...proposal, handle: 'cher', eurPerMonth: 20 } })).body.approval as { id: string }).id
     // An operator neither reads nor decides it: unreadable reads as absent.
     expect((await call('POST', `/approvals/${id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(404)
+    // Refused before the service is asked (members/rights.ts), as its canDecide says (C, 25/12).
     const byAdmin = await call('POST', `/approvals/${id}/decide`, 'admin', { decision: 'approved' }, SHOWS)
-    expect(byAdmin.status).toBe(400)
-    expect(String(byAdmin.body.error)).toContain('only the owner gives an agent a ceiling above 5')
+    expect([byAdmin.status, byAdmin.body.code]).toEqual([403, 'not-yours-to-decide'])
     const pending = (await call('GET', '/approvals', 'owner')).body.approvals as { id: string; state: string }[]
     expect(pending.find(card => card.id === id)?.state).toBe('pending')
     expect(((await call('GET', '/agents', 'owner')).body.agents as unknown[]).length).toBe(0)

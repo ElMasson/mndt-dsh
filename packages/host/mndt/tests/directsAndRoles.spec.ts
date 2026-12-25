@@ -91,8 +91,10 @@ describe('messages directs (contract B5)', () => {
     expect(direct).toMatchObject({ kind: 'direct', title: '', connectors: [], createdBy: operator })
     expect([...direct.members].sort()).toEqual([operator, viewer].sort())
     // The same set, the reader named too, in another order: the same direct (200).
-    const again = await call('POST', '/directs', 'viewer', { members: [operator, viewer] })
+    const again = await call('POST', '/directs', 'operator', { members: [viewer, operator] })
     expect(again.status).toBe(200)
+    // A Lecteur opens none, not even one they already have: they read it (C, 25/12).
+    expect(await call('POST', '/directs', 'viewer', { members: [operator, viewer] })).toMatchObject({ status: 403, body: { code: 'read-only' } })
     expect((again.body.channel as Channel).id).toBe(direct.id)
     expect((await channels('viewer')).some(channel => channel.id === direct.id)).toBe(true)
   })
@@ -113,7 +115,10 @@ describe('messages directs (contract B5)', () => {
   it('is read by its people alone: an owner or an admin outside it sees neither it nor its messages', async () => {
     const { call, channels } = bench()
     const direct = (await call('POST', '/directs', 'operator', { members: [viewer] })).body.channel as Channel
-    expect((await call('POST', `/channels/${direct.id}/messages`, 'viewer', { text: 'entre nous' })).status).toBe(201)
+    expect((await call('POST', `/channels/${direct.id}/messages`, 'operator', { text: 'entre nous' })).status).toBe(201)
+    // Its Lecteur reads it, and writes nothing in it (C, 25/12).
+    expect(await call('POST', `/channels/${direct.id}/messages`, 'viewer', { text: 'moi aussi' })).toMatchObject({ status: 403, body: { code: 'read-only' } })
+    expect((await call('GET', `/channels/${direct.id}/messages`, 'viewer')).status).toBe(200)
     for (const who of ['owner', 'admin']) expect((await channels(who)).some(channel => channel.id === direct.id)).toBe(false)
     expect((await call('GET', `/channels/${direct.id}/messages`, 'owner')).status).toBe(404)
     expect((await call('GET', `/channels/${direct.id}/messages`, 'admin')).status).toBe(404)
@@ -343,11 +348,11 @@ describe('messages directs (contract B5)', () => {
     const { call, channels } = bench()
     const direct = (await call('POST', '/directs', 'owner', { members: [viewer] })).body.channel as Channel
     const served = (await channels('owner')).find(one => one.id === direct.id) as Channel & { can?: unknown }
-    expect(served.can).toEqual({ context: false, coordination: false })
-    expect(((await call('GET', `/channels/${direct.id}`, 'owner')).body.channel as { can?: unknown }).can).toEqual({ context: false, coordination: false })
+    expect(served.can).toEqual({ context: false, coordination: false, post: true })
+    expect(((await call('GET', `/channels/${direct.id}`, 'owner')).body.channel as { can?: unknown }).can).toEqual({ context: false, coordination: false, post: true })
     // A team channel keeps the owner's gestures.
     const team = (await call('POST', '/channels', 'owner', { name: 'equipe', members: [viewer] })).body.channel as Channel
-    expect(((await call('GET', `/channels/${team.id}`, 'owner')).body.channel as { can?: unknown }).can).toEqual({ context: true, coordination: true })
+    expect(((await call('GET', `/channels/${team.id}`, 'owner')).body.channel as { can?: unknown }).can).toEqual({ context: true, coordination: true, post: true })
   })
 
   it('a malformed members field says invalid-members (C on #213, S-7)', async () => {

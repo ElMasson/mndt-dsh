@@ -18,7 +18,7 @@ import { MissionStopped, usedWhenStopped } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached, TurnStopped } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
-import { actorFilePath } from '../src/machine-tools.ts'
+import { actorFilePath, readActor, runOfToken } from '../src/machine-tools.ts'
 
 /** The engine's default composition, as a turn's agent would inherit it, plus MCP servers. */
 const ENGINE_DEFAULTS = [
@@ -238,6 +238,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     readonly result?: unknown
     /** The model answers for ever: only the run's own signal ends it, never its agent's disposal. */
     readonly endless?: boolean
+    /** The run's disposal waits for this: a tool call still in flight when the run is stopped. */
+    readonly holdDispose?: Promise<void>
     /** How the agent's turn ended, when not completed: the engine's reason (an LlmFailure for an error). */
     readonly turnEnd?: { readonly kind: string; readonly error?: { readonly message: string; readonly code: string } }
   }
@@ -297,7 +299,11 @@ describe('the runners scope it before the agent exists, and lift it after', () =
               if (spec?.signal?.aborted === true) end()
               else spec?.signal?.addEventListener('abort', end, { once: true })
             }),
-          dispose: async () => { runDisposed = true; seen.guardsAtRunDispose = guards.size },
+          dispose: async () => {
+            await options.holdDispose
+            runDisposed = true
+            seen.guardsAtRunDispose = guards.size
+          },
         }
       },
     }
@@ -789,6 +795,39 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(error).toMatchObject({ message: 'turn stopped', tokens: { input: 100_000, output: 1000 } })
     expect((await next).text).toBe('Réponse.')
     expect(endless.guards.size).toBe(0)
+  })
+
+  it('a stopped turn\'s record goes at once: a tool still in flight acts for nobody (runOfToken), its computer never started again', async () => {
+    let release = (): void => undefined
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const stop = new AbortController()
+    const endless = fakeCtx({ endless: true, holdDispose: hold, messages: [{ input: 10, output: 1, toolCalls: 1 }] })
+    const running = new DshTurnRunner(endless.ctx).run({ ...turn(), signal: stop.signal }).catch((caught: unknown) => caught)
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    const record = await readActor()
+    expect(record).toBeDefined()
+    stop.abort()
+    // Before the run is released: the record is gone, the token is no one's.
+    await vi.waitFor(async () => { expect(await readActor()).toBeUndefined() })
+    expect(await runOfToken(record?.token)).toBeUndefined()
+    release()
+    expect(await running).toBeInstanceOf(TurnStopped)
+  })
+
+  it('a stopped mission\'s record goes at once too, before its run is released', async () => {
+    const custom = { id: 'msn_r', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    let release = (): void => undefined
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const running = new MissionsRunning()
+    const endless = fakeCtx({ endless: true, holdDispose: hold, messages: [{ input: 10, output: 1, toolCalls: 1 }] })
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), running }
+    const pending = new DshMissionRunner(endless.ctx, options).run(custom).then(() => undefined, (error: unknown) => error)
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    expect(await readActor()).toBeDefined()
+    expect(running.stop({ createdBy: 'stephane@datanalysis.re' })).toBe(1)
+    await vi.waitFor(async () => { expect(await readActor()).toBeUndefined() })
+    release()
+    expect(await pending).toBeInstanceOf(MissionStopped)
   })
 
   it('a model that never ends: the cost bound ends the turn, says what it used, and gives the queue back', async () => {

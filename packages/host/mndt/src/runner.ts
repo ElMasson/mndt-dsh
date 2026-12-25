@@ -387,7 +387,9 @@ export class DshMissionRunner {
     // Ends the run itself: disposing the root agent does not end a child whose model is answering.
     const halt = new AbortController()
     // Its person left: the run ends as at its bound, and says what it used.
+    // Its record goes at once: a tool still in flight acts for nobody from now (runOfToken).
     const onStop = (): void => {
+      void clearActor()
       halt.abort()
       void created.dispose()
     }
@@ -708,8 +710,13 @@ export class DshTurnRunner implements TurnEngine {
         }
       }
     })
-    // A deleted message or an agent leaving the channel stops the turn at once.
-    const abort = (): void => { void created.dispose() }
+    // A deleted message, an agent leaving the channel or its person leaving stops the turn at
+    // once, and its record goes with it: its token acts for nobody from now (runOfToken), so a
+    // computer's call still in flight cannot start the computer again.
+    const abort = (): void => {
+      void clearActor()
+      void created.dispose()
+    }
     input.signal.addEventListener('abort', abort, { once: true })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
     try {

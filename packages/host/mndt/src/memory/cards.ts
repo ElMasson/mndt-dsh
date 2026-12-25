@@ -123,7 +123,9 @@ const DECIDERS = new Set<Role | undefined>(['owner', 'admin'])
  * @param base - the memory base. @param reader - the person. @param role - their role.
  * @param card - the card's proposal.
  * @returns whether they may approve it, and why not (a stable code). A personal note: the
- * person alone; a channel's: a member; an agent's: an owner or an admin; a company note:
+ * person alone; a note an agent proposes for a channel: an owner or an admin member of it;
+ * one's own note shared into a channel: its author, an Opérateur or above (C, 25/12);
+ * an agent's: an owner or an admin; a company note:
  * an owner or an admin alone (C, 03/12: never a viewer writing what everyone reads), its
  * audience within their own role and domains. The base has the last word (writable()).
  */
@@ -135,6 +137,10 @@ export async function memoryCardRight(
   if (target === undefined) return { canApprove: false, refusedBecause: 'note-gone' }
   if (target.scope.kind === 'company' && !DECIDERS.has(role)) return { canApprove: false, refusedBecause: 'role-too-low' }
   if (target.scope.kind === 'agent' && !DECIDERS.has(role)) return { canApprove: false, refusedBecause: 'owner-or-admin' }
+  // A note an agent proposes for a channel: an owner or an admin, as for an agent's and the company's (C, 25/12).
+  if (card.memoryProposal !== undefined && target.scope.kind === 'group' && !DECIDERS.has(role)) return { canApprove: false, refusedBecause: 'owner-or-admin' }
+  // Sharing one's own note: its author, an Opérateur or above (a Lecteur writes nowhere).
+  if (card.memoryScopeProposal !== undefined && (role === undefined || role === 'viewer')) return { canApprove: false, refusedBecause: 'role-too-low' }
   const writer = writerFor(reader, role, target.scope)
   if (card.memoryScopeProposal !== undefined) {
     const note = await base.note(writer, card.memoryScopeProposal.noteId)

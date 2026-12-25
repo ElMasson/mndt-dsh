@@ -178,7 +178,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect(await field({ noteId: mine.id, scope: 'group' })).toEqual([400, 'memory-card-invalid', 'note-unreadable'])
     // A channel's note « moved » to that very channel: nothing to move.
     const group = (await propose({ kind: 'fact', text: 'Déjà dans le canal.', scope: 'group' })).body.approval as Card
-    expect((await call('POST', `/approvals/${group.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    expect((await call('POST', `/approvals/${group.id}/decide`, 'admin', { decision: 'approved' }, SHOWS)).status).toBe(200)
     const there = (await texts('operator')).find(note => note.text === 'Déjà dans le canal.') as unknown as { id: string }
     // A channel's note never moves (its audience is the channel's): not-personal (C on #215).
     expect(await field({ noteId: there.id, scope: 'group' })).toEqual([400, 'memory-card-invalid', 'not-personal'])

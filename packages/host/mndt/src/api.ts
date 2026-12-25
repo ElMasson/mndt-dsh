@@ -31,6 +31,10 @@ import type { TraceAccess } from './traces.ts'
 import { noteToolRefusal, readActor, runOfToken } from './machine-tools.ts'
 import { canonicalPath, fromGatewayItself, identityOf } from './identity.ts'
 import type { MemberChanges } from './members/changes.ts'
+import { addsConnection, cardDecision, conversationGestures, openings, startsComputer, taskAuthority, taskGestures } from './members/rights.ts'
+import type { Actor } from './members/rights.ts'
+import { ROLES_UNREADABLE, standingInTable } from './members/standing.ts'
+import type { Standing } from './members/standing.ts'
 import type { Headers, IdentityOptions } from './identity.ts'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
@@ -173,6 +177,11 @@ export interface MndtApiOptions {
   readonly domainsFiles?: { readonly catalog: string; readonly members: string }
   readonly identity: IdentityOptions
   readonly grants: GrantSource
+  /**
+   * A person's standing (members/standing.ts), read again at each call: on the raw role
+   * table when the space keeps one. Absent: read on `grants`.
+   */
+  readonly standing?: (subject: string) => Promise<Standing>
   /** Mounted connectors, when the host can enumerate them. */
   readonly connectors?: () => Promise<readonly ConnectorInfo[]>
   /** The models an agent may be given (the priced routes), for the agent form. */
@@ -343,6 +352,21 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
 
   /** A team instance: people other than the owner reach this API through the sign-on proxy. */
   const teamInstance = options.identity.proxyUserHeader !== undefined && options.identity.proxyUserHeader !== ''
+
+  /** @param subject - a person. @returns their standing now (members/standing.ts). */
+  const standingOf = async (subject: string): Promise<Standing> =>
+    (options.standing === undefined ? standingInTable(await grants.grants(), subject) : await options.standing(subject))
+  /** @param identity - the caller. @returns who acts, as the rights read them (members/rights.ts). */
+  const actorOf = async (identity: string): Promise<Actor> => {
+    const table = await grants.grants()
+    const role = table.ok ? roleOf(table.grants, identity) : undefined
+    return { identity, role, standing: await standingOf(identity), team: teamInstance }
+  }
+  /** The roles cannot be read now: nothing new is decided nor started (not a refusal of a right). */
+  const rolesUnreadable = (): MndtApiResponse => respond(503, { error: ROLES_UNREADABLE, code: 'roles-unreadable' })
+  /** @param who - the caller. @returns the refusal of a write their role does not allow, or of roles unread. */
+  const readOnly = (who: Actor): MndtApiResponse =>
+    (who.team && who.standing.kind === 'unsure' ? rolesUnreadable() : respond(403, { error: 'ton rôle permet de lire ici, pas d’écrire', code: 'read-only' }))
 
   /**
    * What one person may read, resolved once per request (see visibility.ts).
@@ -667,12 +691,13 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
    * @param schedule - a task. @param reader - who reads. @param state - the state.
    * @returns what is served.
    */
-  const servedSchedule = (schedule: Schedule, reader: Reader, state: WorkbenchState): Record<string, unknown> => {
+  const servedSchedule = (schedule: Schedule, state: WorkbenchState, who: Actor): Record<string, unknown> => {
     const { approvalId: _card, failures: _failures, lastSlotAt: _slot, runningSince, ...rest } = schedule
     const now = new Date()
     const agent = (state.agents ?? []).find(candidate => candidate.id === schedule.agentId)
     const planned = Math.round(schedule.eurPerRun * runsThisMonth(schedule.cadence, now, zone) * 100) / 100
-    const mine = schedule.requestedBy === reader.identity || reader.decider
+    // The same rule as the routes (members/rights.ts): never a gesture they refuse.
+    const gestures = taskGestures(schedule, who, state)
     return {
       ...rest,
       nextRuns: schedule.state === 'active' ? nextRuns(schedule.cadence, now, zone).map(run => run.toISOString()) : [],
@@ -684,11 +709,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // A run going on now: the screen says « en cours ».
       running: runningSince !== undefined,
       can: {
-        // By hand: its requester or a decider; a paused task, a decider alone.
-        run: options.tasks !== undefined && runningSince === undefined && (schedule.state === 'paused' ? reader.decider : mine),
-        pause: schedule.state === 'active' && mine, resume: schedule.state === 'paused' && reader.decider,
+        // By hand: its requester or a decider; a paused task, a decider or, in its own lane, its requester.
+        run: options.tasks !== undefined && runningSince === undefined && gestures.run,
+        pause: gestures.pause, resume: gestures.resume,
         // The space's briefing is paused, never deleted (briefing-task.ts).
-        delete: mine && schedule.kind !== 'briefing',
+        delete: gestures.delete,
       },
     }
   }
@@ -809,12 +834,19 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     // ---- channels
     if (request.method === 'GET' && parts.length === 1) {
       const writes = await channelWrites(identity)
+      const who = await actorOf(identity)
       const listed = await service.channelsOf(identity)
-      return respond(200, { channels: listed.map(channel => ({ ...channel, can: writesOn(channel, writes) })) })
+      return respond(200, {
+        channels: listed.map(channel => ({ ...channel, can: { ...writesOn(channel, writes), ...conversationGestures(channel, who) } })),
+        // Where they may open a conversation (members/rights.ts): the routes' own rule.
+        can: openings(who),
+      })
     }
     if (request.method === 'POST' && parts.length === 1) {
       const denied = await authorise(identity, 'workflows.write')
       if (denied !== undefined) return denied
+      const who = await actorOf(identity)
+      if (!openings(who).createChannel) return readOnly(who)
       const connectors = strings(input.connectors)
       const missing = await unmounted(connectors)
       if (missing !== undefined) return missing
@@ -835,7 +867,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     const activities = (await service.snapshot()).machineActivity
     const served = (message: Message): ServedMessage => servedMessage(message, identity, activities)
 
-    if (request.method === 'GET' && parts.length === 2) return respond(200, { channel: { ...channel, can: writesOn(channel, await channelWrites(identity)) } })
+    if (request.method === 'GET' && parts.length === 2) {
+      const gestures = conversationGestures(channel, await actorOf(identity))
+      return respond(200, { channel: { ...channel, can: { ...writesOn(channel, await channelWrites(identity)), ...gestures } } })
+    }
 
     if (request.method === 'GET' && parts.length === 3 && parts[2] === 'messages' && request.query?.before !== undefined) {
       // The history past the last 200: the messages strictly before one, read as the page reads them.
@@ -875,6 +910,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     }
 
     if (request.method === 'POST' && parts.length === 3 && parts[2] === 'messages') {
+      // A direct is closed to a Lecteur: they read the ones they have (members/rights.ts).
+      const poster = await actorOf(identity)
+      if (!conversationGestures(channel, poster).post) return readOnly(poster)
       // A key pasted in the thread is masked before it is kept and before any model reads it (decision of 04/12).
       const written = typeof input.text === 'string' ? input.text : ''
       // The masking reads a bounded text: a longer one is refused whole, never kept in part nor echoed.
@@ -1180,6 +1218,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (!table.ok) return unreadableGrants(table.reason)
         // Anyone of the team opens a direct; a person the role table does not name cannot.
         if (roleOf(table.grants, identity) === undefined) return respond(403, { error: 'no role on this team', code: 'not-allowed' })
+        // A Lecteur reads the directs they have, and opens none (members/rights.ts).
+        const opener = await actorOf(identity)
+        if (!openings(opener).openDirect) return readOnly(opener)
         const raw = parseBody(request.body)
         if (!Array.isArray(raw.members) || raw.members.some((member: unknown) => typeof member !== 'string')) {
           return respond(400, { error: 'members is a list of e-mail addresses', code: 'invalid-members' })
@@ -1530,6 +1571,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
       // a decider when their destination has none (as their card, #153).
       if (request.method === 'GET' && path === '/schedules') {
         const reader = await readerOf(identity)
+        const who = await actorOf(identity)
         const snapshot = await service.snapshot()
         const channelId = request.query?.channelId
         const agentId = request.query?.agentId
@@ -1537,7 +1579,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           .filter(schedule => canReadSchedule(reader, schedule, snapshot))
           .filter(schedule => channelId === undefined || scheduleChannel(schedule, snapshot) === channelId)
           .filter(schedule => agentId === undefined || schedule.agentId === agentId)
-          .map(schedule => servedSchedule(schedule, reader, snapshot))
+          .map(schedule => servedSchedule(schedule, snapshot, who))
         // The space's zone beside the list, even empty: the same for everyone, nothing of a task (B's screen).
         return respond(200, { schedules, timeZone: zone })
       }
@@ -1548,10 +1590,14 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const snapshot = await service.snapshot()
         const schedule = (snapshot.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
         if (schedule === undefined || !canReadSchedule(reader, schedule, snapshot)) return respond(404, { error: `no task ${id}` })
+        // One rule for the route and the screen (members/rights.ts taskGestures).
+        const who = await actorOf(identity)
+        if (who.team && who.standing.kind === 'unsure') return rolesUnreadable()
+        const gestures = taskGestures(schedule, who, snapshot)
         if (scheduleRoute[2] === 'run') {
           if (options.tasks === undefined) return respond(503, { error: 'this deployment runs no task', code: 'no-tasks' })
-          // Its requester or a decider; on a paused task, a decider alone (it spends what a person stopped).
-          if (schedule.state === 'paused' ? !reader.decider : !reader.decider && schedule.requestedBy !== identity) {
+          // Its requester or a decider; on a paused task, a decider or, in its own lane, its requester.
+          if (!gestures.run) {
             return respond(403, { error: 'only the one who asked a task, or an owner or an admin, runs it', code: 'not-allowed' })
           }
           const launched = await options.tasks.launch(id, identity)
@@ -1560,8 +1606,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           return respond(409, { error: LAUNCH_REFUSED[launched.refused], code: launched.refused })
         }
         const change = scheduleRoute[2] === 'pause' ? 'pause' : scheduleRoute[2] === 'resume' ? 'resume' : 'delete'
-        // The requester or a decider pauses and deletes; only a decider resumes (it spends again).
-        const allowed = change === 'resume' ? reader.decider : reader.decider || schedule.requestedBy === identity
+        // The requester or a decider pauses and deletes; a decider resumes (it spends again), or the
+        // requester of a task of their own lane.
+        const authority = taskAuthority(schedule, who, snapshot)
+        const allowed = change === 'resume' ? authority.restarts : authority.mine
         if (!allowed) {
           return respond(403, { error: change === 'resume' ? 'only an owner or an admin resumes a task' : 'only the one who asked a task, or an owner or an admin, does this', code: 'not-allowed' })
         }
@@ -1572,7 +1620,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (changed instanceof ScheduleRefusal) return respond(409, { error: changed.message, code: changed.code })
         return change === 'delete'
           ? respond(200, { deleted: changed.id })
-          : respond(200, { schedule: servedSchedule(changed, reader, await service.snapshot()) })
+          : respond(200, { schedule: servedSchedule(changed, await service.snapshot(), who) })
       }
 
       if (request.method === 'GET' && path === '/approvals') {
@@ -1583,22 +1631,35 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // those, pending: the « À traiter » queue.
         const reader = await readerOf(identity)
         const snapshot = await service.snapshot()
-        const visible = (await service.listApprovals(state))
-          .filter(approval => canReadApproval(reader, approval))
-          .map(approval => servedCard(reader, {
+        const who = await actorOf(identity)
+        // Each requester read once for the list, as the decision reads them (members/rights.ts).
+        const requesters = new Map<string, Promise<Standing>>()
+        const requesterOf = (subject: string): Promise<Standing> => {
+          const key = subject.trim().toLowerCase()
+          const known = requesters.get(key) ?? standingOf(key)
+          requesters.set(key, known)
+          return known
+        }
+        const readable = (await service.listApprovals(state)).filter(approval => canReadApproval(reader, approval))
+        const visible = await Promise.all(readable.map(async (approval) => {
+          const decision = cardDecision(approval, who, await requesterOf(approval.requestedBy), snapshot)
+          return servedCard(reader, {
             ...approval,
-            // A connection card is decided by its requester alone, never by a role (contract of 04/12, §4).
-            canDecide: approval.kind === 'propose_connection'
-              ? approval.state === 'pending' && approval.requestedBy.trim().toLowerCase() === identity.trim().toLowerCase()
-              : reader.decider && approval.state === 'pending',
+            // The decision route's own rule: a connection card is its requester's alone (contract of 04/12, §4),
+            // a lane's task its Opérateur's, the rest by role; never yes when the route says no.
+            canDecide: approval.kind === 'propose_connection' ? decision.reject : decision.approve,
+            requesterLeft: decision.requesterLeft,
             ...cardRuns(approval, snapshot),
-          }, snapshot))
+          }, snapshot)
+        }))
         // A memory card is decided by whoever the base lets write its note (B's canApprove), not by role.
         const memory = options.memory?.ready()
         const withMemory = memory === undefined || options.memory === undefined
           ? visible
           : await Promise.all(visible.map(async (approval) => {
             if ((approval.kind !== 'propose_memory' && approval.kind !== 'propose_memory_scope') || approval.state !== 'pending') return approval
+            // The rights first (the requester, the roles read): the base has the last word only then.
+            if (!approval.canDecide) return { ...approval, canApprove: false }
             const table = await grants.grants()
             const right = await memoryCardRight(memory, await memoryReaderOf(options.memory as TeamMemory, identity),
               table.ok ? roleOf(table.grants, identity) : undefined, approval)
@@ -1837,6 +1898,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const table = await grants.grants()
           if (!table.ok) return unreadableGrants(table.reason)
           if (roleOf(table.grants, connectionAsker) === undefined) return connectionRefusal('not-allowed')
+          // A Lecteur adds no connection: no card offers them one either.
+          const asking = await actorOf(connectionAsker)
+          if (action === 'connect' && !addsConnection(asking)) return readOnly(asking)
           // Nothing to propose: already connected (connect), or not connected (disconnect). Said to the agent.
           const state = stateOf((await connections.vault.connectionsOf(connectionAsker)).get(entry.connector), new Date())
           if (action === 'connect' && state === 'connected') return respond(409, { error: `${entry.label} est déjà connecté pour cette personne`, code: 'already-connected' })
@@ -1927,6 +1991,26 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             throw error
           }
         }
+        // The rights (members/rights.ts), the same rule as the card's canDecide: its requester read
+        // again now, and the decider's role; the memory cards' base comes on top.
+        const deciding = parseBody(request.body).decision
+        if (!abandoned && (deciding === 'approved' || deciding === 'rejected')) {
+          const snapshotNow = await service.snapshot()
+          const decision = cardDecision(card, await actorOf(identity), await standingOf(card.requestedBy), snapshotNow)
+          if (deciding === 'approved' && !decision.approve) {
+            if (decision.refused === 'roles-unreadable') return rolesUnreadable()
+            // An already decided card keeps its own answer (409 decided), below.
+            if (card.state === 'pending') {
+              return respond(403, {
+                error: decision.requesterLeft ? 'la personne qui a demandé cette carte n’a plus accès à cet espace : elle ne peut plus être validée' : 'cette carte ne relève pas de toi',
+                code: 'not-yours-to-decide', requesterLeft: decision.requesterLeft,
+              })
+            }
+          }
+          if (deciding === 'rejected' && !decision.reject && card.state === 'pending') {
+            return respond(403, { error: 'cette carte ne relève pas de toi', code: 'not-yours-to-decide', requesterLeft: decision.requesterLeft })
+          }
+        }
         // A memory card: decided by whoever the base lets write its note, in their own name (B's canApprove).
         if (card.kind === 'propose_memory' || card.kind === 'propose_memory_scope') {
           // Every refusal of a memory card's decision is said to the operator (the recipe of 11/12:
@@ -1983,8 +2067,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           }
           return memoryAnswer
         }
-        const denied = await authorise(identity, 'rights.write')
-        if (denied !== undefined) return denied
+        // Who may decide was checked above (members/rights.ts): a decider, or a lane's own Opérateur for its task.
+        const read = await grants.grants()
+        if (!read.ok) return unreadableGrants(read.reason)
         const input = parseBody(request.body)
         const decision = input.decision
         if (decision !== 'approved' && decision !== 'rejected') {
@@ -2032,7 +2117,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             canReadApproval(readerIn(state, table, identity), approval)
           try {
             const created = await service.approveScheduleProposal(id, identity, readable)
-            const served = servedSchedule(created.schedule, await readerOf(identity), await service.snapshot())
+            const served = servedSchedule(created.schedule, await service.snapshot(), await actorOf(identity))
             return respond(200, { approval: withoutKept(created.approval), schedule: served })
           } catch (error) {
             if (error instanceof UnreadableApproval) return respond(404, { error: `no approval ${id}` })
@@ -2267,6 +2352,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         const table = await grants.grants()
         if (!table.ok) return unreadableGrants(table.reason)
         if (roleOf(table.grants, identity) === undefined) return connectionRefusal('not-allowed')
+        // A Lecteur adds no connection; removing their own stays theirs (members/rights.ts).
+        const connecting = await actorOf(identity)
+        if (keyRoute && !addsConnection(connecting)) return readOnly(connecting)
         try {
           if (keyRoute) {
             if (entry.kind !== 'key') return connectionRefusal('not-allowed')
@@ -2379,6 +2467,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (path === '/me/machine/start' && request.method === 'POST') {
           const denied = await authorise(identity, 'rights.read')
           if (denied !== undefined) return denied.status === 403 ? respond(403, { ...(denied.body as Record<string, unknown>), code: 'not-allowed' }) : denied
+          // The roles unread: nothing new starts, a computer neither.
+          if (!startsComputer(await actorOf(identity))) return rolesUnreadable()
         }
         const base = machines.baseUrl.replace(/\/$/, '')
         const verb = path === '/me/machine/start' ? 'start' : path === '/me/machine/stop' ? 'stop' : undefined
@@ -2415,7 +2505,8 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           return respond(200, { machines: served, ...(capacity === undefined ? {} : { capacity }) })
         }
         const machine = { ...servedMachine(body), ...(capacity === undefined ? {} : { capacity }) }
-        return respond(200, verb === undefined ? machine : { machine })
+        // Whether they may start it: the start route's own rule (members/rights.ts).
+        return respond(200, verb === undefined ? { ...machine, can: { start: startsComputer(await actorOf(identity)) } } : { machine })
       }
 
       if (request.method === 'GET' && path === '/machines') {

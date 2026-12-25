@@ -985,7 +985,8 @@ describe('the routes, the card and the grid', () => {
 
   it('a member\'s unreadable folder marks that member on the grid; the grid still answers', async () => {
     await call('POST', '/me/connections/qonto/key', 'lea', { key: QONTO_KEY })
-    await call('POST', '/me/connections/brevo/key', 'max', { key: BREVO_KEY })
+    // Max, a Lecteur, adds none now (C, 25/12): one kept from before, in his folder.
+    await vault.put(max, 'brevo', keyShape(BREVO_KEY) as string)
     // Max's folder becomes a file: reading it fails.
     const maxFolder = join(vaultDir, createHash('sha256').update(max).digest('hex').slice(0, 32))
     rmSync(maxFolder, { recursive: true })

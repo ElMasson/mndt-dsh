@@ -369,7 +369,7 @@ describe('« Mon ordinateur » through the API', { timeout: 30_000 }, () => {
 
   it('a member reads, starts and stops their own computer: its state and times, nothing of where it runs', async () => {
     const b = await bench()
-    expect((await b.api('GET', '/me/machine', 'smarion@datanalysis.re')).body).toEqual({ state: 'stopped', capacity: { used: 0, max: 4 } })
+    expect((await b.api('GET', '/me/machine', 'smarion@datanalysis.re')).body).toEqual({ state: 'stopped', capacity: { used: 0, max: 4 }, can: { start: true } })
     const started = await b.api('POST', '/me/machine/start', 'smarion@datanalysis.re')
     expect(started.status).toBe(200)
     const machine = started.body.machine as Record<string, unknown>
