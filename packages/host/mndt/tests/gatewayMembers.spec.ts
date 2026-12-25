@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createMembersService } from '../src/members/service.ts'
+import { fromGatewayItself } from '../src/identity.ts'
 import { freePort } from './support/freePort.ts'
 import { proxyFetch, proxyKeyFile } from './support/proxySigned.ts'
 
@@ -107,6 +108,10 @@ describe('the gateway relays a role change to the members service', () => {
     expect(api.seen[0]?.headers['x-forwarded-email']).toBe(owner)
     expect(api.seen[0]?.headers['x-mndt-gateway']).toBe('secret-for-tests')
     expect(JSON.parse(api.seen[0]?.body ?? '{}')).toEqual({ subject: 'new@datanalysis.re', before: null, after: 'operator' })
+    // In its own name: a proof the API checks, which the relayed secret alone never gives.
+    const headers = Object.fromEntries(Object.entries(api.seen[0]?.headers ?? {}).map(([name, value]) => [name, String(value)]))
+    expect(fromGatewayItself({ headers, body: api.seen[0]?.body ?? '' }, 'secret-for-tests', '/members/applied', owner, Date.now())).toBe(true)
+    expect(fromGatewayItself({ headers, body: '{}' }, 'secret-for-tests', '/members/applied', owner, Date.now())).toBe(false)
     const removed = await change(base, 'revoke', JSON.stringify({ subject: 'new@datanalysis.re' }))
     expect(await removed.json()).toEqual({ member: { subject: 'new@datanalysis.re', role: null }, before: 'operator', sessions: 'closing', recorded: true })
   })
@@ -145,15 +150,49 @@ describe('the gateway relays a role change to the members service', () => {
     const base = await gateway(api.url, members.url)
     const answer = await change(base, 'applied', JSON.stringify({ subject: viewer, before: 'viewer', after: null }))
     expect(answer.status).toBe(404)
+    // Nor by another spelling of the same path: each one is refused, and none reaches the API.
+    for (const spelling of ['applied/', 'applied//', 'APPLIED', 'applied%2F', './applied', 'x/../applied', '%61pplied', '%2561pplied']) {
+      // 404, or 401 when the URL parser resolves the dots and the proxy's signature no longer matches.
+      expect([401, 404], spelling).toContain((await change(base, spelling, JSON.stringify({ subject: viewer, before: 'viewer', after: null }))).status)
+    }
+    for (const path of ['/mndt-api//members/applied', '/mndt-api/members%2Fapplied', '/mndt-api/Members/Applied/']) {
+      const sent = await proxyFetch(base, path, { method: 'POST', body: '{}', headers: { 'x-forwarded-email': owner, origin: ORIGIN, 'sec-fetch-site': 'same-origin' } })
+      expect(sent.status, path).toBe(404)
+    }
     expect(api.seen).toHaveLength(0)
+    // A browser's own proof headers are dropped: never forwarded.
+    await change(base, 'grant', JSON.stringify({ subject: 'other@datanalysis.re', role: 'viewer' }), { 'x-mndt-gateway-proof': 'forged', 'x-mndt-gateway-time': '1' })
+    expect(api.seen.every(seen => seen.headers['x-mndt-gateway-proof'] !== 'forged')).toBe(true)
+  })
+
+  it('reaches the grant and revoke routes by any spelling, never the API directly', async () => {
+    const members = await membersService()
+    const api = await apiRecorder()
+    const base = await gateway(api.url, members.url)
+    expect((await change(base, 'Grant/', JSON.stringify({ subject: 'new@datanalysis.re', role: 'viewer' }))).status).toBe(200)
+    expect(api.seen.map(seen => seen.path)).toEqual(['/members/applied'])
   })
 
   it('says the service is unreachable, and the API is never told', async () => {
     const api = await apiRecorder()
     const base = await gateway(api.url, `http://127.0.0.1:${await freePort()}`)
     const answer = await change(base, 'revoke', JSON.stringify({ subject: viewer }))
-    expect([answer.status, (await answer.json() as { code: string }).code]).toEqual([502, 'members-unreachable'])
+    expect(await answer.json()).toMatchObject({ code: 'members-unreachable', state: 'unchanged' })
+    expect(answer.status).toBe(502)
     expect(api.seen).toHaveLength(0)
+  })
+
+  it('a service that does not answer in time: the state is unknown, never « nothing changed »', async () => {
+    const silent = createServer(() => undefined)
+    const url = await listen(silent)
+    cleanup.push(() => { silent.closeAllConnections(); silent.close() })
+    const api = await apiRecorder()
+    const base = await gateway(api.url, url, { MEMBERS_TIMEOUT_MS: '300' })
+    const answer = await change(base, 'revoke', JSON.stringify({ subject: viewer }))
+    expect(answer.status).toBe(504)
+    const body = await answer.json() as { state: string; error: string }
+    expect(body.state).toBe('unknown')
+    expect(body.error).not.toContain('nothing changed')
   })
 
   it('without a members service, relays to the API as before', async () => {

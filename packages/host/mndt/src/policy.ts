@@ -105,6 +105,19 @@ export function roleChangeRefusal(
   return undefined
 }
 
+/**
+ * The roles a reader may give to a person new to the space: those the writer
+ * would accept (rights.write, then roleChangeRefusal), lowest first.
+ * @param grants - the table. @param actor - the reader.
+ * @returns the roles, empty when they may change none.
+ */
+export function grantableRoles(grants: readonly Grant[], actor: string): Role[] {
+  if (!can(grants, actor, 'rights.write').allowed) return []
+  // Someone the table does not name, never the reader.
+  const newcomer = '\u0000newcomer'
+  return (['viewer', 'operator', 'admin', 'owner'] as const).filter(next => roleChangeRefusal(grants, actor, newcomer, next) === undefined)
+}
+
 /** Why a role change is refused: its HTTP status, a stable code for the screen, and the reason in words. */
 export interface RoleChangeRefusal {
   readonly status: 403 | 409

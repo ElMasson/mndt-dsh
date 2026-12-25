@@ -36,7 +36,7 @@ services:
       - launch:/run/mndt-launch:ro
       - __CONF__/gateway_secret:/run/secrets/mndt-gateway:ro
       - __CONF__/proxy_signature_key:/run/secrets/mndt-proxy-signature:ro
-      - __CONF__/members_key:/run/secrets/mndt-members:ro
+      - __MEMBERS_KEY__:/run/secrets/mndt-members:ro
     networks:
       front: {}
       ingress:
@@ -64,7 +64,7 @@ services:
     volumes:
       - __MEMBERS__:/members
       - __CONF__/signin:/signin
-      - __CONF__/members_key:/run/secrets/mndt-members:ro
+      - __MEMBERS_KEY__:/run/secrets/mndt-members:ro
     networks:
       ingress:
         aliases: [members]

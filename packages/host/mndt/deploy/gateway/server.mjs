@@ -100,6 +100,33 @@ const MEMBERS_TIMEOUT_MS = Number(process.env.MEMBERS_TIMEOUT_MS ?? 10_000)
 const MAX_MEMBERS_BODY = 4096
 const MEMBERS_ROUTES = new Map([['/members/grant', '/grant'], ['/members/revoke', '/revoke']])
 
+/**
+ * One spelling of an API path for every comparison that decides a route, the
+ * same as the API's (src/identity.ts canonicalPath): percent escapes decoded
+ * (twice at most), lower case, backslashes as slashes, empty and « . »
+ * segments dropped, « .. » resolved.
+ * @param {string} raw - the path as received. @returns {string} its canonical form.
+ */
+function canonicalPath(raw) {
+  let path = raw
+  for (let round = 0; round < 3; round += 1) {
+    let decoded
+    try { decoded = decodeURIComponent(path) } catch { break }
+    if (decoded === path) break
+    path = decoded
+  }
+  const segments = []
+  for (const segment of path.toLowerCase().replaceAll('\\', '/').split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') { segments.pop(); continue }
+    segments.push(segment)
+  }
+  return `/${segments.join('/')}`
+}
+
+/** The headers of a call the gateway makes in its own name (src/identity.ts GATEWAY_OWN_HEADERS). */
+const GATEWAY_OWN_HEADERS = { time: 'x-mndt-gateway-time', proof: 'x-mndt-gateway-proof' }
+
 /** Sessions this gateway opened, keyed by its own cookie value. */
 const sessions = new Map()
 /** Shell targets per identity, so a page load does not ask every time. */
@@ -399,17 +426,22 @@ const server = createServer((req, res) => {
 function serve(req, res) {
   // A browser never speaks for the gateway.
   delete req.headers[GATEWAY_SECRET_HEADER]
+  delete req.headers[GATEWAY_OWN_HEADERS.time]
+  delete req.headers[GATEWAY_OWN_HEADERS.proof]
   const url = new URL(req.url ?? '/', 'http://gateway')
   if (url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`)) {
     const rest = url.pathname.slice(API_PREFIX.length) || '/'
+    // Each decision on the canonical path: a trailing slash, a doubled one, an escape or
+    // a change of case never takes a request round it.
+    const route = canonicalPath(rest)
     // Said to the API by this gateway alone, after the members service applied a change.
-    if (rest === '/members/applied') {
+    if (route === '/members/applied') {
       res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ error: 'not found' }))
       return
     }
-    if (MEMBERS_URL !== '' && req.method === 'POST' && MEMBERS_ROUTES.has(rest)) {
-      void relayMemberChange(req, res, MEMBERS_ROUTES.get(rest))
+    if (MEMBERS_URL !== '' && req.method === 'POST' && MEMBERS_ROUTES.has(route)) {
+      void relayMemberChange(req, res, MEMBERS_ROUTES.get(route))
       return
     }
     // Only the approvals connector, inside the workbench, names the agent run a
@@ -577,7 +609,7 @@ async function relayMemberChange(req, res, target) {
     answerJson(res, 401, { code: 'no-identity', error: 'no proven identity' })
     return
   }
-  const identity = raw.toLowerCase()
+  const identity = raw.trim().toLowerCase()
   const time = String(Date.now())
   const nonce = randomUUID()
   const signature = membersSignature({ method: 'POST', path: target, identity, time, nonce }, body)
@@ -600,9 +632,15 @@ async function relayMemberChange(req, res, target) {
     answer = await response.json().catch(() => ({}))
   } catch (error) {
     const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+    // Only a connection never made says nothing changed: once the request may have reached
+    // the service, the state is unknown (the workbench follows whatever it did, members/changes.ts).
+    const cause = error instanceof Error && typeof error.cause === 'object' && error.cause !== null ? error.cause.code : undefined
+    const neverSent = !timedOut && (cause === 'ECONNREFUSED' || cause === 'ENOTFOUND' || cause === 'EAI_AGAIN')
     answerJson(res, timedOut ? 504 : 502, timedOut
-      ? { code: 'members-timeout', error: 'the members service did not answer in time: read the members again to see what holds' }
-      : { code: 'members-unreachable', error: 'the members service is unreachable: nothing changed' })
+      ? { code: 'members-timeout', state: 'unknown', error: 'the members service did not answer in time: the change may be done; read the members again to see what holds' }
+      : neverSent
+        ? { code: 'members-unreachable', state: 'unchanged', error: 'the members service is unreachable: nothing changed' }
+        : { code: 'members-unreachable', state: 'unknown', error: 'the members service broke off: the change may be done; read the members again to see what holds' })
     return
   }
   if ((status === 200 || status === 202) && typeof answer === 'object' && answer !== null && typeof answer.member === 'object' && answer.member !== null) {
@@ -619,6 +657,10 @@ async function relayMemberChange(req, res, target) {
  */
 async function tellApplied(identity, applied) {
   if (GATEWAY_SECRET === '') return false
+  const body = JSON.stringify({ subject: applied.member.subject, before: applied.before ?? null, after: applied.member.role ?? null })
+  const time = String(Date.now())
+  // In its own name: the secret it adds to what it relays does not open this route.
+  const proof = createHmac('sha256', GATEWAY_SECRET).update(`mndt-gateway-own/1\n/members/applied\n${time}\n${identity}\n`).update(body).digest('hex')
   try {
     const response = await fetch(`${API.replace(/\/$/, '')}/members/applied`, {
       method: 'POST',
@@ -626,8 +668,10 @@ async function tellApplied(identity, applied) {
         'content-type': 'application/json',
         'x-forwarded-email': identity,
         [GATEWAY_SECRET_HEADER]: GATEWAY_SECRET,
+        [GATEWAY_OWN_HEADERS.time]: time,
+        [GATEWAY_OWN_HEADERS.proof]: proof,
       },
-      body: JSON.stringify({ subject: applied.member.subject, before: applied.before ?? null, after: applied.member.role ?? null }),
+      body,
       signal: AbortSignal.timeout(MEMBERS_TIMEOUT_MS),
     })
     return response.status === 200

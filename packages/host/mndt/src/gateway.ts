@@ -49,6 +49,7 @@ import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from '.
 import { publicFailure } from './public-failure.ts'
 import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memory.ts'
 import { membersDomains, seedMemberDomains } from './memory/domains.ts'
+import { createMemberChanges, workbenchTidying } from './members/changes.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
@@ -231,6 +232,27 @@ export function serveUntilUnloaded(
   }
 }
 
+/**
+ * Where the roles come from. « members » (the page may change roles, through the
+ * members service) only when the gateway that relays those changes is configured:
+ * the proxy's identity header and the gateway's secret file. Without them the
+ * page shows the roles read-only (« file »), whatever DSH_MNDT_MEMBERS_SERVICE says.
+ * @param from - what the environment configures.
+ * @returns the source of the roles.
+ */
+export function rolesSource(from: {
+  readonly authority: boolean
+  readonly grantsFile?: string | undefined
+  readonly membersService?: string | undefined
+  readonly proxyUserHeader?: string | undefined
+  readonly gatewaySecretFile?: string | undefined
+}): 'authority' | 'file' | 'members' | 'local' {
+  if (from.authority) return 'authority'
+  if (from.grantsFile === undefined || from.grantsFile === '') return 'local'
+  const gatewayConfigured = (from.proxyUserHeader ?? '') !== '' && (from.gatewaySecretFile ?? '') !== ''
+  return from.membersService === '1' && gatewayConfigured ? 'members' : 'file'
+}
+
 export class WorkbenchGateway extends TypertRemoteService {
   /** Services read here: the agent runtime and the Loader's connector entries. */
   static inject = ['agents', 'loader']
@@ -286,10 +308,13 @@ export class WorkbenchGateway extends TypertRemoteService {
     // Who holds which role: the team authority when one is configured, else the
     // tenant's own role file, else the local owner alone (solo mode).
     const grantsFile = process.env.DSH_MNDT_GRANTS_FILE
-    this.rolesFrom = baseUrl !== undefined && baseUrl !== '' && token !== undefined
-      ? 'authority'
-      // The members service writes the file (DSH_MNDT_MEMBERS_SERVICE=1, set by create-tenant.sh): the page may change roles.
-      : grantsFile !== undefined && grantsFile !== '' ? (process.env.DSH_MNDT_MEMBERS_SERVICE === '1' ? 'members' : 'file') : 'local'
+    this.rolesFrom = rolesSource({
+      authority: baseUrl !== undefined && baseUrl !== '' && token !== undefined,
+      grantsFile,
+      membersService: process.env.DSH_MNDT_MEMBERS_SERVICE,
+      proxyUserHeader: this.proxyUserHeader,
+      gatewaySecretFile: process.env.DSH_MNDT_GATEWAY_SECRET_FILE,
+    })
     this.grants = baseUrl !== undefined && baseUrl !== '' && token !== undefined
       ? authorityGrants({ baseUrl, token }, (message) => { warnOperator(ctx, message) })
       : grantsFile !== undefined && grantsFile !== ''
@@ -297,6 +322,8 @@ export class WorkbenchGateway extends TypertRemoteService {
         : localGrants(config.localOwner ?? process.env.DSH_MNDT_LOCAL_OWNER ?? this.identity)
     // Each member's domains, beside the state (the role table is read here, written by the members service).
     const memberDomainsFile = join(dirname(this.statePath), 'member-domains.json')
+    // The members' changes the workbench followed (members/changes.ts): also the mark that the domains were taken over.
+    const memberChangesFile = join(dirname(this.statePath), 'member-changes.json')
 
     this.#scheduleAutomations(ctx)
     // What a previous process left unfinished is settled BEFORE the API opens,
@@ -307,7 +334,7 @@ export class WorkbenchGateway extends TypertRemoteService {
     // The domains the role table still carried, taken over once before the API opens.
     const reconciled = grantsFile === undefined || grantsFile === '' ? interrupted : interrupted.then(async () => {
       try {
-        if (await seedMemberDomains(memberDomainsFile, grantsFile)) warnOperator(ctx, `host-mndt: the members' domains now live in ${memberDomainsFile}`)
+        if (await seedMemberDomains(memberDomainsFile, grantsFile, memberChangesFile)) warnOperator(ctx, `host-mndt: the members' domains now live in ${memberDomainsFile}`)
       } catch (error: unknown) {
         warnOperator(ctx, `host-mndt: the members' domains could not be taken over (${error instanceof Error ? error.name : 'error'}); none is held until ${memberDomainsFile} is written`)
       }
@@ -418,6 +445,31 @@ export class WorkbenchGateway extends TypertRemoteService {
       warn: (line) => { warnOperator(ctx, line) },
       ...(turnMemory === undefined ? {} : { memory: turnMemory }),
     })
+    // On a team instance whose roles the members service writes: each change journalled once
+    // and tidied until done, whether or not the gateway's word arrived (C on #233, point 2).
+    const memberChanges = this.rolesFrom === 'members'
+      ? createMemberChanges({
+        grants: this.grants,
+        file: memberChangesFile,
+        journal: (actor, change) => this.service.recordRoleChange(actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied' }),
+        tidy: workbenchTidying({
+          domainsFile: memberDomainsFile,
+          vault,
+          connectionsRemoved: subject => this.service.recordConnection(subject, '*', 'removed-with-member'),
+        }),
+        warn: (line) => { warnOperator(ctx, line) },
+      })
+      : undefined
+    if (memberChanges !== undefined) {
+      ctx.effect(() => {
+        const pass = (): void => {
+          void reconciled.then(() => memberChanges.follow()).catch((error: unknown) => { warnOperator(ctx, `mndt members: a pass failed: ${errorShape(error)}`) })
+        }
+        const handle = setInterval(pass, 30_000)
+        pass()
+        return () => { clearInterval(handle) }
+      }, 'mndt: members\' changes')
+    }
     ctx.effect(() => {
       const pass = (): void => {
         void tasks.tick().catch((error: unknown) => { warnOperator(ctx, `mndt: the tasks' pass failed: ${errorShape(error)}`) })
@@ -464,6 +516,7 @@ export class WorkbenchGateway extends TypertRemoteService {
           ? {}
           : { signInFile: process.env.DSH_MNDT_SIGN_IN_FILE }),
         connections: { vault },
+        ...(memberChanges === undefined ? {} : { memberChanges }),
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),

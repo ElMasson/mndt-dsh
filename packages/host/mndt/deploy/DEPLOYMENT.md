@@ -867,17 +867,26 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
 |---|---|---|---|
 | table des rôles | `/data/mndt/<slug>/members/grants.json` (600, dossier 700, uid 65532) | service `members` | workbench (`/run/mndt-members`, lecture seule) |
 | liste de connexion | `/etc/mndt/<slug>/signin/authenticated_emails` (640, uid 65532) | service `members` ; `create-tenant.sh` à l'installation | proxy (`/etc/mndt-front/signin`), workbench (`/run/mndt-signin`, lecture seule) |
-| clé du service | `/etc/mndt/<slug>/members_key` (400, uid 65532) | `create-tenant.sh` | service `members`, passerelle ; jamais le workbench |
+| clé du service | `/etc/mndt-members/<slug>/members_key` (400, uid 65532 ; dossier 700), hors du dossier `/etc/mndt/<slug>` que le proxy monte en entier | `create-tenant.sh` | service `members`, passerelle ; jamais le workbench ni le proxy |
 | domaines de chaque membre | `/data/mndt/<slug>/live/member-domains.json` | workbench (API) | workbench |
 
 **Mise à jour depuis une version sans service des membres.**
 1. Relancer `create-tenant.sh` de cette version, avec les mêmes arguments.
-   - Il copie `live/grants.json` dans `members/grants.json`, une seule fois, et vérifie la copie octet par octet. L'ancien fichier reste en place, mais n'est plus lu.
-   - Il crée la clé, le dossier `signin/` et la liste, puis réécrit `oauth2.cfg` sur le nouveau chemin.
+   - Il déplace `live/grants.json` vers `members/grants.json`, une seule fois. Avant la copie, il vérifie que c'est un fichier ordinaire (jamais un lien) et un JSON avec une liste `grants`. Il compare ensuite la copie octet par octet.
+   - L'ancien fichier est renommé `grants.json.moved-to-members` et n'est plus jamais lu. La marque `/data/mndt/<slug>/members-moved` dit que le déplacement est fait.
+   - Si la table manque après cela, le script s'arrête et le dit. Il ne la refait pas et ne la reprend pas de l'état : il faut la restaurer depuis une sauvegarde (`grants-*.json`).
+   - Entre ce script et `up -d`, l'ancien workbench ne trouve plus sa table et répond 503. Enchaîner les deux.
+   - Il crée la clé dans `/etc/mndt-members/<slug>/`, hors du dossier que monte le proxy. Une ancienne `members_key` laissée dans `/etc/mndt/<slug>/` est supprimée, jamais réutilisée.
+   - Il crée le dossier `signin/` et la liste, puis réécrit `oauth2.cfg` sur le nouveau chemin.
 2. `docker compose up -d` sur la nouvelle image. Le proxy est recréé une fois, parce que sa configuration change. Ensuite, un ajout ou un retrait ne le recrée plus : l'empreinte ne porte plus que sur `oauth2.cfg`.
-3. Au premier démarrage, le workbench recopie dans `member-domains.json` les domaines que portait encore la table des rôles.
+3. Au premier démarrage, le workbench recopie dans `member-domains.json` les domaines que portait encore la table des rôles. Il ouvre aussi `member-changes.json`, son relevé des rôles. Dès que ce fichier existe, la recopie ne se refait jamais, même si `member-domains.json` manque.
 4. Le service écrit `mndt members: started, the sign-in list is in step with the role table`.
 5. La commande `render-authenticated-emails.py` à lancer à la main après chaque changement disparaît.
+
+**Suivi des changements.** Le workbench compare la table à `member-changes.json` à son démarrage, toutes les 30 s et à chaque appel de la passerelle.
+- Chaque écart est d'abord noté, puis journalisé une seule fois, puis rangé : domaines effacés à un départ comme à un retour, connexions retirées à un départ.
+- Un rangement qui échoue est retenté jusqu'à réussir.
+- Une réponse 504 de la passerelle veut dire « état inconnu », jamais « rien n'a changé » : relire les membres. Le suivi rattrape ce que le service a fait.
 
 **Un retrait.**
 - L'API refuse la personne dès la requête suivante.
@@ -886,8 +895,8 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
 - Ses domaines sont effacés, et une personne qui revient repart sans domaine.
 
 **Retour arrière vers la version précédente.** Les services sont arrêtés (`docker compose stop`, jamais `down`).
-1. Recopier `members/grants.json` sur `live/grants.json`, en mode 600, pour garder les rôles changés depuis l'écran.
+1. Recopier la table actuelle `members/grants.json` sur `live/grants.json`, en mode 600. Sans cela, l'ancienne version relirait une table d'avant, et une personne retirée depuis l'écran reviendrait. La répétition le vérifie (`update-rollback-removed-stays-out`).
 2. Relancer `create-tenant.sh` de la version précédente : il réécrit `authenticated_emails` à son ancien chemin et `oauth2.cfg`.
 3. `up -d` sur son image, puis `seed-team.sh`.
 
-Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.
+Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` garde la table de `members/` et ne relit jamais `live/`. Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.

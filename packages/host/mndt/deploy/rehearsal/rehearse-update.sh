@@ -220,8 +220,8 @@ memory_secrets() { # <create-tenant.sh>
 members_owner() {
   local members=$root/data/mndt/datanalysis/members conf=$root/etc/mndt/datanalysis
   [ -d "$members" ] || return 0
-  docker run --rm --user 0 --network none -v "$members:/m" -v "$conf:/c" --entrypoint sh "$new_image" -c \
-    'chown 65532:65532 /m /m/grants.json /c/signin /c/signin/authenticated_emails /c/members_key && chmod 700 /m && chmod 600 /m/grants.json' >/dev/null
+  docker run --rm --user 0 --network none -v "$members:/m" -v "$conf:/c" -v "$root/etc/mndt-members/datanalysis:/k" --entrypoint sh "$new_image" -c \
+    'chown 65532:65532 /m /m/grants.json /c/signin /c/signin/authenticated_emails /k/members_key && chmod 700 /m && chmod 600 /m/grants.json' >/dev/null
 }
 tenant() { # <deploy dir>
   MNDT_ROOT=$root bash "$1/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
@@ -229,7 +229,7 @@ tenant() { # <deploy dir>
     && memory_secrets "$1/create-tenant.sh" && members_owner
 }
 compose_for() { # <image>
-  sed -e "s#/data/mndt/datanalysis/members#$root/data/mndt/datanalysis/members#g" -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+  sed -e "s#/data/mndt/datanalysis/members#$root/data/mndt/datanalysis/members#g" -e "s#/etc/mndt-members/datanalysis#$root/etc/mndt-members/datanalysis#g" -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
       -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
       -e "s#image: mndt-workbench:local#image: $1#" \
       -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \

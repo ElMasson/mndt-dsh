@@ -243,11 +243,15 @@ export function forgetMemberDomains(membersPath: string, subject: string): Promi
  * carries on its rows (before the members service) are taken over, once. Present,
  * the file is kept as it is; a role table that cannot be read gives none.
  * @param membersPath - member-domains.json. @param grantsPath - grants.json.
+ * @param seededMark - the file whose presence says it is too late (member-changes.json).
  * @returns whether the file was written.
  */
-export function seedMemberDomains(membersPath: string, grantsPath: string): Promise<boolean> {
+export function seedMemberDomains(membersPath: string, grantsPath: string, seededMark?: string): Promise<boolean> {
   return inLine(async () => {
     if (await readJson(membersPath) !== undefined) return false
+    // Once the members' changes are followed (members/changes.ts writes this file), never
+    // again: a missing domains file is not a reason to take them back from old rows.
+    if (seededMark !== undefined && await readFile(seededMark, 'utf8').then(() => true, () => false)) return false
     const read = await readJson(grantsPath).catch(() => null) as { grants?: unknown } | undefined | null
     // A role table that cannot be read now: nothing written, tried again at the next start.
     if (read === null) return false

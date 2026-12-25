@@ -25,8 +25,8 @@ import { asRole } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import type { Grant, Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import { isPlainAscii } from '../core/address.ts'
 import { isShownName, rowRefusal } from '../grant-rows.ts'
-import { roleChangeRefusal, roleOf } from '../policy.ts'
-import { isAddress, signInList, withinDomains } from './signInList.ts'
+import { can, roleChangeRefusal, roleOf } from '../policy.ts'
+import { isAddress, SIGN_IN_HEADER, signInList, withinDomains } from './signInList.ts'
 import type { SignInRefusal } from './signInList.ts'
 
 /** How far a signed request's time may be from the service's clock, either way (ms). */
@@ -82,7 +82,8 @@ export interface MembersAnswer {
 /** Where the list stands against the role table. */
 export type SignInState =
   | { readonly state: 'in-step' }
-  | { readonly state: 'refused'; readonly refusal: SignInRefusal }
+  /** The table gives no list: the list keeps only the addresses the table still names (`pruned` of them taken out). */
+  | { readonly state: 'refused'; readonly refusal: SignInRefusal; readonly pruned?: number }
   | { readonly state: 'failed'; readonly reason: 'grants-unreadable' | 'list-unwritable' }
 
 export interface MembersServiceOptions {
@@ -200,6 +201,8 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
   const replaceFile = options.replaceFile ?? replaceFileAtomically
   const domains = options.emailDomains.map(domain => domain.trim().toLowerCase()).filter(domain => domain !== '')
   const owner = options.owner.trim().toLowerCase()
+  /** A request signed before the service started is refused: its nonce may have been seen by the previous one. */
+  const startedAt = now()
   /** Nonces seen, with when they stop mattering (their request's time + the window). */
   const seen = new Map<string, number>()
   let line: Promise<unknown> = Promise.resolve()
@@ -237,6 +240,24 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     retry.unref()
   }
 
+  /**
+   * The list on disk less every address the table does not name. Inside the section.
+   * @param rows - the table's rows, valid or not.
+   * @returns how many addresses were taken out, or undefined when it could not be written.
+   */
+  const pruneList = async (rows: readonly unknown[]): Promise<number | undefined> => {
+    const named = new Set(rows.flatMap((row) => {
+      const subject = typeof row === 'object' && row !== null ? (row as { subject?: unknown }).subject : undefined
+      return typeof subject === 'string' ? [subject.trim().toLowerCase()] : []
+    }))
+    const text = await readFile(options.listFile, 'utf8').catch(() => undefined)
+    if (text === undefined) return 0
+    const listed = text.split('\n').map(entry => entry.trim()).filter(entry => entry !== '' && !entry.startsWith('#'))
+    const kept = listed.filter(address => named.has(address.toLowerCase()))
+    if (kept.length === listed.length) return 0
+    return await writeList(`${SIGN_IN_HEADER}${kept.map(address => `${address}\n`).join('')}`) ? listed.length - kept.length : undefined
+  }
+
   /** The list against the table, written again when it differs. Inside the section. */
   const reconcileNow = async (): Promise<SignInState> => {
     const table = await readTable(options.grantsFile)
@@ -246,8 +267,13 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     }
     const list = signInList(table.rows, domains, owner)
     if ('code' in list) {
-      warn(`mndt members: no sign-in list from ${options.grantsFile} (${list.code}); the previous list stays`)
-      return { state: 'refused', refusal: list }
+      // No list from this table: the previous one keeps whom the table still names and
+      // nobody else (a person removed never keeps access through a broken row), adding nobody.
+      const where = list.code === 'grants-invalid' ? `row ${list.row}: ${list.reason}` : list.code === 'outside-domains' ? list.subject : 'no owner'
+      const pruned = await pruneList(table.rows)
+      warn(`mndt members: no sign-in list from ${options.grantsFile} (${list.code}, ${where}); the previous list keeps only the addresses the table names`
+        + (pruned === undefined ? ', and could not be pruned' : pruned === 0 ? '' : `: ${pruned} taken out`))
+      return { state: 'refused', refusal: list, ...(pruned === undefined || pruned === 0 ? {} : { pruned }) }
     }
     if (await listIs(list.text)) return { state: 'in-step' }
     if (await writeList(list.text)) {
@@ -272,6 +298,7 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     const at = Number(time)
     const clock = now()
     if (!/^\d{1,16}$/.test(time) || Math.abs(clock - at) > MEMBERS_WINDOW_MS) return refuse(401, 'stale', 'this request is too old, or from the future')
+    if (at < startedAt) return refuse(401, 'stale', 'this request was signed before the members service started')
     for (const [known, until] of seen) if (until < clock) seen.delete(known)
     if (nonce === '' || seen.has(nonce)) return refuse(401, 'replayed', 'this request was already received')
     seen.set(nonce, at + MEMBERS_WINDOW_MS)
@@ -306,6 +333,8 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     const grants = grantsOf(table.rows)
     const was = roleOf(grants, subject)
     if (revoke && !table.rows.some(row => isRowOf(row, subject))) return refuse(404, 'not-member', `${subject} holds no role in this team`)
+    // Changing roles is rights.write (admins and owners), whatever the change.
+    if (!can(grants, actor, 'rights.write').allowed) return refuse(403, 'not-allowed', `${actor} may not change roles in this team`)
     const refusal = roleChangeRefusal(grants, actor, subject, next)
     if (refusal !== undefined) return refuse(refusal.status, refusal.code, refusal.reason)
     let rows: unknown[]
@@ -323,6 +352,13 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
         ? [...table.rows, written]
         : table.rows.flatMap(row => (row === first ? [written] : isRowOf(row, subject) ? [] : [row]))
     }
+    // The domains live in the workbench's member-domains.json: a table written here carries
+    // none, so a person removed never gets them back from an old row.
+    rows = rows.map((row) => {
+      if (typeof row !== 'object' || row === null) return row
+      const { domains: _domains, domainsVersion: _version, ...rest } = row as Record<string, unknown>
+      return rest
+    })
     const list = signInList(rows, domains, owner)
     if ('code' in list) {
       // The table as it would be gives no list: nothing is written.
