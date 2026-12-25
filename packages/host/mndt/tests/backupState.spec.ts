@@ -40,6 +40,19 @@ describe('backup-state.sh', () => {
     expect(readFileSync(join(t.backups, grants), 'utf8')).toContain('duke@datanalysis.re')
   })
 
+  it('copies the members\' ledger of changes, 600, as it is, saying its damaged lines', () => {
+    const t = tenant()
+    const ledger = '{"id":"chg_1_000000000000","state":"intended"}\nnot json\n{"id":"chg_1_000000000000","sta'
+    writeFileSync(join(t.members, 'changes.jsonl'), ledger, { mode: 0o644 })
+    const run = t.run()
+    expect(run.status).toBe(0)
+    const copy = readdirSync(t.backups).find(name => /^changes-\d{8}T\d{6}Z\.jsonl$/.test(name)) ?? ''
+    expect(copy).not.toBe('')
+    expect(statSync(join(t.backups, copy)).mode & 0o777).toBe(0o600)
+    expect(readFileSync(join(t.backups, copy), 'utf8')).toBe(ledger)
+    expect(run.stdout).toContain('1 ligne(s) illisible(s)')
+  })
+
   it('stops on a copy that is not JSON, leaving no partial file', () => {
     const t = tenant()
     writeFileSync(join(t.members, 'grants.json'), '{ broken')

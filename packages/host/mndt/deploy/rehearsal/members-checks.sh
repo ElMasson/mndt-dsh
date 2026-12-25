@@ -107,6 +107,37 @@ ledger_mode 600; sleep 8; pass
 check members-d-ledger-unwritable "$([ "${cut_off%% *}" = 200 ] && grep -q '"erasure":"not-recorded"' <<<"$cut_off" && [ "$cut_status" = 403 ] && [ "$(planted "$newcomer")" = no ] && echo 1)" \
   "removal with the ledger read-only: « $cut_off », the person answered $cut_status; the ledger writable again: their connection erased ($(planted "$newcomer") left)"
 
+unerased() { curl -s -H "x-forwarded-email: $owner" "$base/members" | jq -r '(.unerased // []) | join(",")'; }
+# C1: removed while the ledger is read-only, then put back: the addition waits for the
+# ledger; once writable, the person comes back and keeps their connection.
+change $owner grant "{\"subject\":\"$newcomer\",\"role\":\"viewer\"}" >/dev/null; plant "$newcomer"
+ledger_mode 400
+cut_off=$(change $owner revoke "{\"subject\":\"$newcomer\"}")
+back_refused=$(change $owner grant "{\"subject\":\"$newcomer\",\"role\":\"viewer\"}")
+ledger_mode 600
+back=$(change $owner grant "{\"subject\":\"$newcomer\",\"role\":\"viewer\"}"); pass
+check members-c-removed-then-back "$(grep -q '"erasure":"not-recorded"' <<<"$cut_off" && grep -q 'ledger-unwritable' <<<"$back_refused" && [ "${back%% *}" = 200 ] \
+  && [ "$(held $newcomer)" = viewer ] && [ "$(status $newcomer /channels)" = 200 ] && [ "$(planted "$newcomer")" = yes ] && echo 1)" \
+  "removal not recorded « ${cut_off:0:120} », put back while read-only: « ${back_refused:0:120} », then: ${back%% *}, role $(held $newcomer), connection kept ($(planted "$newcomer"))"
+# C2: a removal not recorded, then the members service restarts (the lines owed are lost):
+# nothing is deduced from the table; the page lists the person, and removing them again
+# with erase: true records the removal, and the workbench erases.
+ledger_mode 400
+change $owner revoke "{\"subject\":\"$newcomer\"}" >/dev/null
+docker restart $project-members >/dev/null 2>&1; sleep 5
+ledger_mode 600; pass
+kept=$(planted "$newcomer"); listed_unerased=$(unerased)
+plain_again=$(change $owner revoke "{\"subject\":\"$newcomer\"}")
+erased_again=$(change $owner revoke "{\"subject\":\"$newcomer\",\"erase\":true}"); pass
+check members-c-restart-erase-again "$([ "$kept" = yes ] && grep -q "$newcomer" <<<"$listed_unerased" && grep -q 'not-member' <<<"$plain_again" \
+  && [ "${erased_again%% *}" = 200 ] && grep -q '"erasure":"recorded"' <<<"$erased_again" && [ "$(planted "$newcomer")" = no ] && ! grep -q "$newcomer" <<<"$(unerased)" && echo 1)" \
+  "after the restart: connection $kept, unerased « $listed_unerased »; again without erase: ${plain_again%% *}; with erase: « ${erased_again:0:120} », connection left: $(planted "$newcomer")"
+# C3: erase: true on a person still present, and on the instance's owner: refused, nothing changed.
+on_present=$(change $owner revoke "{\"subject\":\"$viewer\",\"erase\":true}")
+on_owner=$(change $owner revoke "{\"subject\":\"$owner\",\"erase\":true}")
+check members-c-erase-refused "$(grep -q 'still-member' <<<"$on_present" && [ "${on_owner%% *}" = 403 ] && [ "$(held $viewer)" = viewer ] && echo 1)" \
+  "erase on the viewer: « ${on_present:0:120} », on the owner: « ${on_owner:0:120} », the viewer still $(held $viewer)"
+
 table_after=$(as_root_cat "$members" grants.json | sha256sum | cut -c1-16)
 check members-table-back "$([ "$table_before" = "$table_after" ] && echo 1)" "the role table: $table_before before, $table_after after"
 echo "members-checks: $okc OK, $ko KO"

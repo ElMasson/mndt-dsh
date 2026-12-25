@@ -398,6 +398,11 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     const was = roleOf(grants, subject)
     // Changing roles is rights.write (admins and owners), whatever the change.
     const mayWrite = can(grants, actor, 'rights.write').allowed
+    // `erase: true` is only for someone already without a row; never a way to remove a present person.
+    if (revoke && input.erase === true && table.rows.some(row => isRowOf(row, subject))) {
+      if (!mayWrite) return refuse(403, 'not-allowed', `${actor} may not change roles in this team`)
+      return refuse(409, 'still-member', `${subject} still holds a role: remove them first, without erase`)
+    }
     if (revoke && !table.rows.some(row => isRowOf(row, subject))) {
       // Already without a row: removing them again records the removal, so that their
       // connections are erased (an absence alone never erases anything). The page offers

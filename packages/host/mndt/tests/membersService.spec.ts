@@ -343,6 +343,9 @@ describe('the members service: its ledger, whatever stops it (C on #233, second 
     expect((await again({ subject: viewer, erase: true })).body).toMatchObject({ member: { subject: viewer, role: null }, erasure: 'recorded' })
     expect(await ledgerOf(s)).toEqual([`${viewer} none->none applied`])
     expect((await again({ subject: owner, erase: true })).status).toBe(403)
+    // A person still on the table: refused, nothing changed.
+    expect((await again({ subject: admin, erase: true })).body).toMatchObject({ code: 'still-member' })
+    expect(s.table().map(row => row.subject)).toContain(admin)
   })
 
   it('D: an « intended » left pending is settled by the retry, without a restart, once the table can say', async () => {

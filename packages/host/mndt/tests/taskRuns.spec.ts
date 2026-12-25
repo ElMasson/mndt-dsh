@@ -551,6 +551,26 @@ describe('the pauses the host makes', () => {
     expect((await b.schedule(task.id))?.runningSince).toBeUndefined()
   })
 
+  it('the role table unreadable just before the run: nothing starts, the task stays as it was, its mark of a run cleared, said', async () => {
+    const b = await bench()
+    const task = await b.approve()
+    let reads = 0
+    const unreadableAfterPass: GrantSource = {
+      grants: async () => {
+        reads += 1
+        return reads === 1 ? { ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }] } : { ok: false, reason: 'unreadable' }
+      },
+    }
+    const tasks = b.scheduler(unreadableAfterPass)
+    b.set(reunion(26, 8, 1))
+    await tasks.tick()
+    await tasks.settled()
+    expect(b.engine.runs).toHaveLength(0)
+    expect(await b.schedule(task.id)).toMatchObject({ state: 'active' })
+    expect((await b.schedule(task.id))?.runningSince).toBeUndefined()
+    expect(b.lines.some(line => line.includes('the role table cannot be read'))).toBe(true)
+  })
+
   it('resumed: the slots that fell while it was paused are not missed', async () => {
     const b = await bench()
     const task = await b.approve()
