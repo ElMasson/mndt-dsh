@@ -31,8 +31,13 @@ import type { TraceAccess } from './traces.ts'
 import { noteToolRefusal, readActor, runOfToken } from './machine-tools.ts'
 import { canonicalPath, fromGatewayItself, identityOf } from './identity.ts'
 import type { MemberChanges } from './members/changes.ts'
-import { VIEWER_WITHDRAWS, addsConnection, cardDecision, conversationGestures, memoryCardDecision, openings, startsComputer, taskAuthority, taskGestures } from './members/rights.ts'
+import {
+  VIEWER_WITHDRAWS, addsConnection, cardDecision, conversationGestures, memoryCardDecision, openings, sharesNote, startsComputer,
+  taskAuthority, taskGestures,
+} from './members/rights.ts'
 import type { CardDecision } from './members/rights.ts'
+import { checkDecision } from './members/decide-check.ts'
+import type { DecisionDeps, DecisionRefusal } from './members/decide-check.ts'
 import type { Actor } from './members/rights.ts'
 import { ROLES_UNREADABLE, standingInTable } from './members/standing.ts'
 import type { Standing } from './members/standing.ts'
@@ -47,7 +52,7 @@ import { MemoryRefusal } from './memory/base.ts'
 import { agentReader } from './memory/agent-reader.ts'
 import { addDomain, DOMAINS_SENTENCES, DomainsRefusal, membersDomains, readCatalog, removeDomain, setMemberDomains, SUGGESTED_DOMAINS } from './memory/domains.ts'
 import type { MemberDomains } from './memory/domains.ts'
-import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, REFUSED_SENTENCES, writerFor } from './memory/cards.ts'
+import { CARD_REFUSALS, MemoryCardRefusal, memoryCardRight, memoryProposalOf, memoryScopeProposalOf, writerFor } from './memory/cards.ts'
 import type { MemoryScopeKind } from './memory/base.ts'
 import { legacy, MEMORY_BACKUP_DAYS_DEFAULT, MEMORY_UNAVAILABLE, newNoteId, served as servedNote } from './memory/team-memory.ts'
 import type { TeamMemory } from './memory/team-memory.ts'
@@ -394,6 +399,24 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     const table = await grants.grants()
     return memory.readerFor(identity, table.ok ? roleOf(table.grants, identity) : undefined, (await service.snapshot()).channels ?? [],
       (await domainsOfMembers())(identity))
+  }
+  /** What the one check of a decision reads here (members/decide-check.ts); a memory card needs `withMemory`. */
+  const decisionDeps: DecisionDeps = { actorOf, standingOf, snapshot: () => service.snapshot() }
+  /** @param base - the memory base, ready. @returns the check's reads, the base's rule included. */
+  const withMemory = (base: NonNullable<ReturnType<TeamMemory['ready']>>): DecisionDeps => ({
+    ...decisionDeps,
+    memoryRight: async (card, identity) => {
+      const table = await grants.grants()
+      const memory = options.memory
+      if (memory === undefined) return { canApprove: false, refusedBecause: 'note-gone' }
+      return memoryCardRight(base, await memoryReaderOf(memory, identity), table.ok ? roleOf(table.grants, identity) : undefined, card)
+    },
+  })
+  /** @param refused - the check's refusal. @returns it, in the API's words. */
+  const decisionRefused = (refused: DecisionRefusal): MndtApiResponse => {
+    if (refused.code === 'roles-unreadable') return rolesUnreadable()
+    const { status, ...body } = refused
+    return respond(status, body)
   }
   /** @param error - what a change of domains answered. @returns its status and the host's sentence. */
   const domainsRefusal = (error: unknown): MndtApiResponse => {
@@ -2000,10 +2023,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (card.kind === 'propose_connection') {
           const input = parseBody(request.body)
           if (input.decision !== 'approved' && input.decision !== 'rejected') return respond(400, { error: 'decision must be approved or rejected' })
-          // Its requester; gone from the space, a decider too (members/rights.ts cardDecision).
-          const mayReject = cardDecision(card, await actorOf(identity), await standingOf(card.requestedBy), await service.snapshot()).reject
-          if (input.decision === 'approved' || (card.state === 'pending' && !mayReject)) return connectionRefusal('not-allowed')
+          // Never approved by a decision; rejected by its requester, or a decider once they left (decide-check.ts).
+          if (input.decision === 'approved') return connectionRefusal('not-allowed')
           if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
+          if (await checkDecision(decisionDeps, card, identity, 'rejected') !== undefined) return connectionRefusal('not-allowed')
           try {
             const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason : undefined
             return respond(200, { approval: withoutKept(await service.decideApproval(id, identity, 'rejected', reason)) })
@@ -2016,22 +2039,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // The rights (members/rights.ts), the same rule as the card's canDecide: its requester read
         // again now, and the decider's role; the memory cards' base comes on top.
         const deciding = parseBody(request.body).decision
-        if (!abandoned && (deciding === 'approved' || deciding === 'rejected')) {
-          const snapshotNow = await service.snapshot()
-          const decision = cardDecision(card, await actorOf(identity), await standingOf(card.requestedBy), snapshotNow)
-          if (deciding === 'approved' && !decision.approve) {
-            if (decision.refused === 'roles-unreadable') return rolesUnreadable()
-            // An already decided card keeps its own answer (409 decided), below.
-            if (card.state === 'pending') {
-              return respond(403, {
-                error: decision.requesterLeft ? 'la personne qui a demandé cette carte n’a plus accès à cet espace : elle ne peut plus être validée' : 'cette carte ne relève pas de toi',
-                code: 'not-yours-to-decide', requesterLeft: decision.requesterLeft,
-              })
-            }
-          }
-          if (deciding === 'rejected' && !decision.reject && card.state === 'pending') {
-            return respond(403, { error: 'cette carte ne relève pas de toi', code: 'not-yours-to-decide', requesterLeft: decision.requesterLeft })
-          }
+        const isMemoryCard = card.kind === 'propose_memory' || card.kind === 'propose_memory_scope'
+        // An already decided card keeps its own answer (409 decided), below; a memory card is checked
+        // whole in its branch, once its base is known to answer (decide-check.ts, the one check).
+        if (!isMemoryCard && card.state === 'pending' && (deciding === 'approved' || deciding === 'rejected')) {
+          const refused = await checkDecision(decisionDeps, card, identity, deciding, abandoned)
+          if (refused !== undefined) return decisionRefused(refused)
         }
         // A memory card: decided by whoever the base lets write its note, in their own name (B's canApprove).
         if (card.kind === 'propose_memory' || card.kind === 'propose_memory_scope') {
@@ -2047,27 +2060,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             if (card.state === 'writing') await finishMemoryCard(card)
             if (card.state !== 'pending') return respond(409, { error: 'cette carte est déjà décidée', code: 'decided' })
             const table = await grants.grants()
-            const role = table.ok ? roleOf(table.grants, identity) : undefined
-            const reader = await memoryReaderOf(memory, identity)
-            const right = await memoryCardRight(available.base, reader, role, card).catch((error: unknown) => { throw error })
-            // The list's own rule (members/rights.ts memoryCardDecision): whoever the rights and the base
-            // let approve it; rejecting, also a decider, or its requester for a note of their own.
-            const whole = abandoned
-              ? undefined
-              : memoryCardDecision(
-                cardDecision(card, await actorOf(identity), await standingOf(card.requestedBy), await service.snapshot()),
-                card, await actorOf(identity), right)
-            if (input.decision === 'rejected' && whole !== undefined && !whole.reject) {
-              return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
+            if (input.decision === 'approved' && request.headers?.['x-mndt-shows-proposal'] !== '1') {
+              return respond(409, { error: 'this card proposes a note: approve it from a screen that shows the whole proposal (x-mndt-shows-proposal)', code: 'shows-proposal-required' })
             }
-            if (input.decision === 'approved') {
-              if (request.headers?.['x-mndt-shows-proposal'] !== '1') {
-                return respond(409, { error: 'this card proposes a note: approve it from a screen that shows the whole proposal (x-mndt-shows-proposal)', code: 'shows-proposal-required' })
-              }
-              if (!right.canApprove || whole?.approve !== true) {
-                return respond(403, { error: REFUSED_SENTENCES[right.refusedBecause ?? 'person-only'], code: 'not-allowed', refusedBecause: right.refusedBecause })
-              }
-            }
+            // The one check (decide-check.ts): the rights, then the base's rule, as the list serves it.
+            const refused = await checkDecision(withMemory(available.base), card, identity, input.decision, abandoned)
+            if (refused !== undefined) return decisionRefused(refused)
             const readable = (state: WorkbenchState, approval: Approval): boolean =>
               abandoned || canReadApproval(readerIn(state, table, identity), approval)
             // The card's transition first, inside the state's own write (a card no longer pending is refused):
@@ -2227,6 +2225,9 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           // A personal note alone is shared this way: a company note's audience (minRole, domains) and a
           // channel's note stay where they are, never widened by their author alone (C on #215).
           if (note.scope.kind !== 'person') return respond(403, { error: 'seule une note personnelle se partage ainsi', code: 'not-personal' })
+          // The rule the list serves (can.share, members/rights.ts sharesNote): an Opérateur or above, the roles read.
+          const sharer = await actorOf(identity)
+          if (!sharesNote(sharer, note)) return sharer.standing.kind === 'unsure' ? rolesUnreadable() : readOnly(sharer)
           const channel = await service.channel(target.id)
           if (channel === undefined || channel.kind === 'solo') return respond(404, { error: 'ce canal n’existe pas', code: 'unknown-channel' })
           if (!channel.members.some(member => member.trim().toLowerCase() === reader.actor)) {
@@ -2297,8 +2298,10 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         // Who may erase a note: an owner, any note (the DELETE's own guard, B's canErase).
         const table = await grants.grants()
         const canErase = table.ok && roleOf(table.grants, identity) === 'owner'
+        // Whether « Partager » is theirs: the route's own rule (sharesNote), not which channel.
+        const sharer = await actorOf(identity)
         return respond(200, {
-          notes: rows.map(row => ({ ...servedNote(row), canErase })),
+          notes: rows.map(row => ({ ...servedNote(row), canErase, can: { share: sharesNote(sharer, row) } })),
           memories: legacy(rows),
           eraseRetentionDays: options.memoryBackupDays ?? MEMORY_BACKUP_DAYS_DEFAULT,
         })

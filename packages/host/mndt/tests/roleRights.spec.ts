@@ -7,7 +7,7 @@
  */
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,6 +63,10 @@ function fakeMemory() {
   const rank = (role: string | undefined) => ['viewer', 'operator', 'admin', 'owner'].indexOf(role ?? '')
   const base = {
     note: async (_reader: Reader, id: string) => notes.get(id),
+    // A person reads their own notes and their channels' (enough for « Partager »).
+    notes: async (reader: Reader) => [...notes.values()]
+      .filter(note => (note.scope.kind === 'person' && note.scope.id === reader.actor) || (note.scope.kind === 'group' && reader.groups.includes(note.scope.id)))
+      .map(note => ({ kind: 'fact', text: '', createdAt: '2026-12-25T00:00:00.000Z', ...note })),
     canWrite: async (writer: Reader, draft: { scope: { kind: string; id: string }; audience?: { minRole?: string } }) => {
       if (draft.scope.kind === 'person') return draft.scope.id === writer.actor
       if (draft.scope.kind === 'group') return writer.groups.includes(draft.scope.id)
@@ -202,39 +206,60 @@ describe('the rights of the roles: one test per line of the contract, what is se
     expect((await t.call('POST', `/channels/${direct.id}/leave`, viewer, {})).status).toBe(204)
   })
 
-  it('§1 every write route read from api.ts: a Lecteur is refused 403 read-only, but the named routes that withdraw', async () => {
+  it('§1 the gate, before any route: a Lecteur is refused 403 read-only on every write, known or not, but the named withdrawals', async () => {
     const t = await team()
-    const source = readFileSync(join(import.meta.dirname, '..', 'src', 'api.ts'), 'utf8')
-    const literals = [...source.matchAll(/path === '(\/[^']*)'/g)].map(match => match[1] ?? '')
-    const prefixes = [...source.matchAll(/path\.startsWith\('(\/[^']*)'\)/g)].map(match => `${match[1] ?? ''}x/y`)
-    const patterns = [...source.matchAll(/\/\^(\\\/[^\s$]*)\$\//g)].map(match => (match[1] ?? '')
-      .replace(/\(\?:[^()]*(\([^()]*\))?[^()]*\)\?/g, '')
-      .replace(/\(\[\^\/\]\+\)|\[\^\/\]\+/g, 'x')
-      .replace(/\(([a-z-]+)\|[^)]*\)/g, '$1')
-      .replaceAll('\\/', '/'))
-    expect(patterns.filter(path => !/^[a-z0-9/_-]+$/i.test(path))).toEqual([])
-    const conversation = ['messages', 'messages/x/delete', 'leave', 'context', 'coordination', 'members', 'agents', 'connectors', 'read']
-      .map(tail => `/channels/${t.channel.id}/${tail}`)
-    const routes = [...new Set([...literals, ...prefixes, ...patterns, ...conversation, '/agents/x/retire', '/agents/x/skills', '/channels'])]
-    expect(routes.length).toBeGreaterThan(60)
-    const withdraws = (method: string, path: string) => VIEWER_WITHDRAWS.some(route => route.method === method && route.pattern.test(path))
+    // The gate is tested itself, not a list read from api.ts: a path no route knows, and real
+    // routes, answer the same, so a route added tomorrow is covered without being listed.
+    const unknown = ['/no-such-route', '/no/such/route/at/all', `/channels/${t.channel.id}/no-such-tail`, '/approvals/x/decide/more', '/me/machine/stop/now']
+    // Near misses of each withdrawal: another method, a segment more or less (a trailing slash is the
+    // same path once canonical, identity.ts canonicalPath: the withdrawal itself).
+    const nearMisses: readonly (readonly [string, string])[] = [
+      ['DELETE', `/channels/${t.channel.id}/messages/x/delete`], ['POST', `/channels/${t.channel.id}/messages/x/delete/again`],
+      ['POST', `/channels/${t.channel.id}/messages/delete`], ['PUT', `/channels/${t.channel.id}/leave`],
+      ['POST', '/schedules/x/pause/again'], ['POST', '/schedules/x'], ['DELETE', '/schedules/x/run'],
+      ['PUT', '/approvals/x/decide'], ['POST', '/me/connections/qonto'], ['DELETE', '/me/connections/qonto/key'],
+      ['POST', '/me/machine/start'], ['DELETE', '/me/machine/stop'],
+    ]
+    const known = ['/channels', `/channels/${t.channel.id}/messages`, '/agents', '/directs', '/schedules/x/run', '/schedules/x/resume', '/missions', '/memory']
     let checked = 0
-    for (const path of routes) {
-      if (path === '/team' || path.startsWith('/team/') || path === '/health') continue
+    for (const path of [...unknown, ...known]) {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
-        if (withdraws(method, path)) continue
+        if (VIEWER_WITHDRAWS.some(route => route.method === method && route.pattern.test(path))) continue
         const answer = await t.call(method, path, viewer, { decision: 'approved', text: 'x' })
         expect([method, path, answer.status, answer.body.code]).toEqual([method, path, 403, 'read-only'])
         checked += 1
       }
     }
-    expect(checked).toBeGreaterThan(250)
+    for (const [method, path] of nearMisses) {
+      const answer = await t.call(method, path, viewer, { decision: 'rejected' })
+      expect([method, path, answer.status, answer.body.code]).toEqual([method, path, 403, 'read-only'])
+      checked += 1
+    }
+    expect(checked).toBeGreaterThan(60)
+    // The same unknown path for an Opérateur: not the gate's (a 404 of no route), so the 403 above is the gate's.
+    expect((await t.call('POST', '/no-such-route', operator, {})).body.code).not.toBe('read-only')
     // The exceptions, each named with why; a card is only rejected, never approved.
     expect(VIEWER_WITHDRAWS.map(route => route.why)).toEqual([
       'delete their own message (its turns stop)', 'leave a direct', 'pause their own request', 'delete their own request',
       'reject a card of their own (a rejection only)', 'disconnect one of their accounts', 'turn their computer off',
     ])
     expect((await t.call('POST', '/approvals/x/decide', viewer, { decision: 'approved' })).body.code).toBe('read-only')
+  })
+
+  it('§6 can.share on each listed note is the route\'s answer: its author, an Opérateur or above', async () => {
+    const t = await team()
+    for (const who of [owner, admin, operator, viewer]) {
+      const id = `mem_${who.split('@')[0] ?? ''}`
+      t.notes.set(id, { id, createdBy: who, scope: { kind: 'person', id: who } })
+      const listed = ((await t.call('GET', '/memory', who)).body.notes as { id: string; can?: { share: boolean } }[]).find(note => note.id === id)
+      const shared = await t.call('POST', `/memory/${id}/scope`, who, { scope: { kind: 'group', id: t.channel.id } })
+      expect([who, listed?.can?.share, shared.status === 200], JSON.stringify(shared.body)).toEqual([who, who !== viewer, who !== viewer])
+    }
+    // Someone else's note they read (a channel's): never theirs to share.
+    const theirs = ((await t.call('GET', '/memory', admin)).body.notes as { createdBy: string; can: { share: boolean } }[])
+      .filter(note => note.createdBy !== admin)
+    expect(theirs.length).toBeGreaterThan(0)
+    expect(theirs.every(note => !note.can.share)).toBe(true)
   })
 
   it('§3 a task: run by hand and resumed by a decider, or by its requester in their own lane; an Admin\'s team task is not its requester\'s to run', async () => {

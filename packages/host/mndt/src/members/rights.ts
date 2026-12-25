@@ -290,6 +290,15 @@ export function startsComputer(who: Actor): boolean {
   return writerNow(who)
 }
 
+/**
+ * @param who - the person. @param note - a note they read (its author, its scope).
+ * @returns whether they may propose to share it (POST /memory/:id/scope): its author, a
+ * personal note, an Opérateur or above; never while the roles cannot be read. Not which target.
+ */
+export function sharesNote(who: Actor, note: { readonly createdBy: string; readonly scope: { readonly kind: string } }): boolean {
+  return who.standing.kind !== 'unsure' && writerNow(who) && same(note.createdBy, who.identity) && note.scope.kind === 'person'
+}
+
 /** @param who - the person. @returns whether they may add a connection of their own. */
 export function addsConnection(who: Actor): boolean {
   return writerNow(who)

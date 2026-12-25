@@ -209,6 +209,38 @@ describe('a member who leaves', () => {
     expect((await t.service.snapshot()).events.filter(event => event.actor === REQUESTER_LEFT_ACTOR).length).toBe(closings)
   })
 
+  it('an absence without a removal (a row erased by mistake) closes no card: pending, requesterLeft, decidable again on their return', async () => {
+    const t = await team()
+    const lane = await t.service.laneOf(operator)
+    const connection = await t.service.requestApproval({
+      kind: 'propose_connection', title: 'carte', payload: {}, requestedBy: operator, channelId: lane.id,
+      connectionProposal: { connector: 'qonto', action: 'connect' },
+    } as never)
+    t.holding([{ subject: owner, role: 'owner' }])
+    await t.memberChanges.follow()
+    await t.memberChanges.follow()
+    const state = async () => (await t.service.snapshot()).approvals.find(card => card.id === connection.id)?.state
+    expect(await state()).toBe('pending')
+    expect((await t.service.snapshot()).events.filter(event => event.actor === REQUESTER_LEFT_ACTOR)).toEqual([])
+    // Back: their card is theirs to answer again (« Pas maintenant »).
+    t.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
+    await t.memberChanges.follow()
+    const answered = await t.call('POST', `/approvals/${connection.id}/decide`, operator, { decision: 'rejected' })
+    expect([answered.status, await state()]).toEqual([200, 'rejected'])
+  })
+
+  it('at a removal, a personal note closes only when it is for its requester', async () => {
+    const t = await team()
+    const general = (await t.service.channelsOf(owner)).find(channel => channel.name === 'general')?.id ?? ''
+    const forSomeoneElse = await t.service.requestApproval({
+      kind: 'propose_memory', title: 'carte', payload: {}, requestedBy: operator, channelId: general,
+      memoryProposal: { kind: 'fact', text: 'x', scope: { kind: 'person', id: owner } },
+    } as never)
+    await t.changed(operator, 'operator', null, [{ subject: owner, role: 'owner' }])
+    await t.applied(leaves(operator))
+    expect((await t.service.snapshot()).approvals.find(card => card.id === forSomeoneElse.id)?.state).toBe('pending')
+  })
+
   it('their tasks stop and pause, their computer is turned off, at the gateway\'s word', async () => {
     const pcs = await machines()
     const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })

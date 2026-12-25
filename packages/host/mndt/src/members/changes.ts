@@ -46,8 +46,6 @@ interface Progress {
   readonly stopped?: readonly string[]
   /** The people without a role whose computer was turned off. */
   readonly off?: readonly string[]
-  /** The people who left whose cards that engaged them alone were closed. */
-  readonly closed?: readonly string[]
 }
 
 /**
@@ -123,19 +121,10 @@ function lastApplied(changes: readonly LedgerChange[], subject: string): LedgerC
 /** @param value - parsed JSON. @returns the progress, or undefined when it is not one. */
 function progressOf(value: unknown): Progress | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { done, said, seen, stopped, off, closed } = value as {
-    done?: unknown
-    said?: unknown
-    seen?: unknown
-    stopped?: unknown
-    off?: unknown
-    closed?: unknown
-  }
+  const { done, said, seen, stopped, off } = value as { done?: unknown; said?: unknown; seen?: unknown; stopped?: unknown; off?: unknown }
   const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string')
   if (!strings(done) || !strings(said) || !strings(seen)) return undefined
-  return {
-    done, said, seen, ...(strings(stopped) ? { stopped } : {}), ...(strings(off) ? { off } : {}), ...(strings(closed) ? { closed } : {}),
-  }
+  return { done, said, seen, ...(strings(stopped) ? { stopped } : {}), ...(strings(off) ? { off } : {}) }
 }
 
 /**
@@ -194,7 +183,6 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
     if (ledger.damaged > 0) options.warn(`mndt members: ${ledger.damaged} line(s) of ${options.ledgerFile} cannot be read: nothing is erased until it is repaired`)
     let state: Progress = {
       done: [...done], said: progress?.said ?? [], seen: progress?.seen ?? [], stopped: progress?.stopped ?? [], off: progress?.off ?? [],
-      closed: progress?.closed ?? [],
     }
     // First what is reversible: whoever is gone (a sound table that does not name them)
     // stops. Unsure (members/standing.ts: unreadable, empty, no owner, an invalid row of
@@ -206,13 +194,12 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
       const standing = async (subject: string): Promise<Standing> =>
         standingInFile(await readFile(options.grantsFile, 'utf8').catch(() => undefined), subject)
       const named = new Set([
-        ...state.seen, ...(state.stopped ?? []), ...(state.off ?? []), ...(state.closed ?? []),
+        ...state.seen, ...(state.stopped ?? []), ...(state.off ?? []),
         ...ledger.changes.filter(change => change.state === 'applied').map(change => change.subject),
       ])
       if (said !== undefined) named.add(said.subject.trim().toLowerCase())
       const stopped = new Set(state.stopped ?? [])
       const off = new Set(state.off ?? [])
-      const closed = new Set(state.closed ?? [])
       const unsure = new Set<string>()
       // The work of everyone first: a slow computer never delays another person's stop.
       for (const subject of named) {
@@ -221,10 +208,10 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
         const now = await standing(subject)
         // A Lecteur writes no more (members/rights.ts): their work stops as at a departure,
         // nothing of theirs is closed nor erased. Back to Opérateur: nothing reopens.
+        // Their cards close only at an explicit removal (below), never on an absence.
         if (now.kind === 'holds' && now.role !== 'viewer') {
           stopped.delete(subject)
           off.delete(subject)
-          closed.delete(subject)
           continue
         }
         if (now.kind === 'unsure') {
@@ -239,17 +226,8 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
             options.warn(`mndt members: what ${subject} started could not all be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
           }
         }
-        // Gone (a Lecteur keeps theirs): their cards that engaged them alone close, once.
-        if (now.kind === 'gone' && stop.cards !== undefined && !closed.has(subject)) {
-          try {
-            await stop.cards(subject)
-            closed.add(subject)
-          } catch (error) {
-            options.warn(`mndt members: the cards of ${subject} could not be closed (${error instanceof Error ? error.message : 'error'}): tried again`)
-          }
-        }
       }
-      state = { ...state, stopped: [...stopped], off: [...off], closed: [...closed] }
+      state = { ...state, stopped: [...stopped], off: [...off] }
       if (unsure.size > 0) options.warn(`mndt members: the roles cannot be read: nobody is stopped (${unsure.size} person(s) left as they are)`)
       if (stop.computer !== undefined) {
         // Kept before the computers: a restart in between stops the work no more, only what is left.
@@ -269,7 +247,7 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
             options.warn(`mndt members: the computer of ${subject} could not be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
           }
         }
-        state = { ...state, stopped: [...stopped], off: [...off], closed: [...closed] }
+        state = { ...state, stopped: [...stopped], off: [...off] }
       }
     }
     for (const change of ledger.changes) {
@@ -283,6 +261,9 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
             continue
           }
           if (check.verdict === 'gone') {
+            // Removed explicitly (as for the connections, never on a mere absence from the table):
+            // their cards that engaged them alone close, once (closing twice does nothing).
+            await options.stop?.cards?.(change.subject)
             await options.clearDomains?.(change.subject)
             const erased = await options.erase?.(change.subject, async () => (await gone(change)).verdict)
             // Unsure under the vault's lock: asked again at the next pass, never taken as done.

@@ -56,14 +56,13 @@ export async function publishActor(actor: string, missionId: string, signal?: Ab
   published = token
 }
 
-/** The token of the record this process published last, until it is cleared. */
-let published: string | undefined
 /**
- * The tokens of records this process cleared: void at once, even when the file could not be
- * removed (readActor). Bounded: a token is random, never published again.
+ * The token of the run running now, as this process published it; undefined once cleared.
+ * The only token that counts (readActor): a record whose token is not this one acts for
+ * nobody here, a file left behind or written by anyone else included, and a cleared token
+ * never counts again (nothing to forget, no bound).
  */
-const voided = new Set<string>()
-const MAX_VOIDED = 64
+let published: string | undefined
 
 /** Every run that publishes an actor, missions and agent turns alike, in one line. */
 let exclusiveQueue: Promise<unknown> = Promise.resolve()
@@ -121,11 +120,7 @@ let lastCleared = 0
  * @param warn - the operator's line, when the caller has one.
  */
 export async function clearActor(warn?: (line: string) => void): Promise<void> {
-  if (published !== undefined) {
-    voided.add(published)
-    if (voided.size > MAX_VOIDED) voided.delete(voided.values().next().value as string)
-    published = undefined
-  }
+  published = undefined
   await unlink(actorFilePath()).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     warn?.(`mndt: the run's record could not be removed (${(error as NodeJS.ErrnoException).code ?? 'error'}): its token is void all the same`)
@@ -148,8 +143,8 @@ export async function readActor(): Promise<RunRecord | undefined> {
   try {
     const record = JSON.parse(raw) as { actor?: unknown; missionId?: unknown; token?: unknown }
     if (typeof record.actor !== 'string' || record.actor === '') return undefined
-    // A record this process cleared acts for nobody, the file left behind or not.
-    if (typeof record.token === 'string' && voided.has(record.token)) return undefined
+    // Only the running run's token counts: a record this process did not publish, or cleared, acts for nobody.
+    if (published === undefined || record.token !== published) return undefined
     return {
       actor: record.actor,
       missionId: typeof record.missionId === 'string' ? record.missionId : '',

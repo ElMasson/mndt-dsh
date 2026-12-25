@@ -2154,7 +2154,8 @@ export class WorkbenchService {
       const closed: Approval[] = []
       const theirsAlone = (card: Approval): boolean => card.kind === 'propose_connection'
         || card.memoryScopeProposal !== undefined
-        || card.memoryProposal?.scope.kind === 'person'
+        // A personal note: theirs alone only when it is for them (an agent proposing it for someone else stays).
+        || (card.memoryProposal?.scope.kind === 'person' && card.memoryProposal.scope.id.trim().toLowerCase() === who)
         || (card.kind === 'propose_schedule' && card.scheduleProposal?.destination.kind === 'lane'
           && card.scheduleProposal.destination.member.trim().toLowerCase() === who)
       const approvals = state.approvals.map((card) => {

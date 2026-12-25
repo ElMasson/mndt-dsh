@@ -51,7 +51,8 @@ import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memo
 import { membersDomains, seedMemberDomains } from './memory/domains.ts'
 import { createMemberChanges, workbenchTidying } from './members/changes.ts'
 import { stopWhatTheyStarted } from './members/leave.ts'
-import { authorWrites, standingReader } from './members/standing.ts'
+import { authorWrites, standingInTable, standingReader } from './members/standing.ts'
+import { checkDecision } from './members/decide-check.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
@@ -992,6 +993,22 @@ export class WorkbenchGateway extends TypertRemoteService {
     const allowed = await this.allowed('rights.write')
     if (!allowed.allowed) return JSON.stringify({ ok: false, error: allowed.reason })
     try {
+      // The one check of the API's route (members/decide-check.ts): the requester read again, a
+      // connection never approved; no memory base here, so a memory card is not decided from the shell.
+      const card = (await this.service.snapshot()).approvals.find(candidate => candidate.id === approvalId)
+      if (card !== undefined && card.state === 'pending' && (decision === 'approved' || decision === 'rejected')) {
+        const standing = async (subject: string) => standingInTable(await this.grants.grants(), subject)
+        const refused = await checkDecision({
+          actorOf: async (identity) => {
+            const table = await this.grants.grants()
+            const role = table.ok ? roleOf(table.grants, identity) : undefined
+            return { identity, role, standing: await standing(identity), team: false }
+          },
+          standingOf: standing,
+          snapshot: () => this.service.snapshot(),
+        }, card, this.identity, decision)
+        if (refused !== undefined) return JSON.stringify({ ok: false, error: refused.error, code: refused.code })
+      }
       const decided = await this.service.decideApproval(approvalId, this.identity, decision, reason)
       return JSON.stringify({ ok: true, value: withoutKept(decided) })
     } catch (error) {
