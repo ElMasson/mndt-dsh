@@ -966,11 +966,14 @@ exemple.fr        # ce site exactement ; www.exemple.fr est un autre site
 *.client.re       # client.re et tous ses sous-domaines
 ```
 
-- Une ligne par site, en minuscules, sans `https://`, chemin ni port. Une ligne mal écrite n'ouvre rien. Un changement vaut dès la page suivante, sans redémarrage.
+- Une ligne par site, en minuscules, sans `https://`, chemin ni port. Une ligne mal écrite n'ouvre rien. Un changement vaut dès la page suivante, sans redémarrage. Un site retiré perd aussi ses connexions ouvertes, en 5 secondes environ.
 - **Deux contrôles** : l'API avant de demander la page, puis `egress` à chaque connexion, avant de résoudre le nom. Une redirection, un script ou un cadre vers un site hors liste n'aboutit donc pas. Le `http` simple est refusé partout.
 - **Conséquence à connaître** : les images, polices et scripts d'une page venant d'un autre domaine ne se chargent pas, sauf si ce domaine est listé. La page peut s'afficher sans mise en forme.
-- **Ce que la liste ne protège pas** : un site listé reçoit ce que l'agent met dans l'adresse. Ne pas lister un site où n'importe qui peut lire ou publier (hébergeur de pages, raccourcisseur, réseau social, formulaire public), ni un suffixe partagé comme `*.github.io`.
+- **Ce que la liste ne protège pas** : un site listé reçoit ce que l'agent met dans l'adresse. Ne pas lister un site où n'importe qui peut lire ou publier (hébergeur de pages, raccourcisseur, réseau social, formulaire public), ni un suffixe partagé par plusieurs propriétaires, comme `*.co.uk` ou `*.github.io` : il ouvrirait aussi les sites de n'importe qui. Le programme ne le refuse pas, aucune liste de suffixes n'est tenue.
 - Chaque ouverture part d'un navigateur vide, sans cookie ni session de la page précédente. Ce n'est jamais celui du bureau de la personne.
+- **La liste vaut pour tout l'ordinateur**, pas seulement pour la page de l'agent : son bureau et tout programme qui y tourne sortent par le même `egress`. Liste vide : aucun web, pour personne, sur cet ordinateur. Aujourd'hui une personne n'y navigue pas à la main (son écran n'offre que Démarrer et Arrêter), son propre PC n'est pas concerné.
+
+**Avant de rouvrir le terminal, les clics ou le bureau aux agents** : `egress` contrôle le nom que demande `CONNECT`, pas le nom annoncé ensuite dans le chiffrement (SNI). Chromium envoie le même nom aux deux endroits. Un programme hostile dans l'ordinateur pourrait en annoncer un autre et joindre, par un hébergeur partagé (CDN), un site hors liste. Aucun agent ne peut lancer de programme aujourd'hui. Ce point est à fermer d'abord.
 
 Le navigateur vide et la phrase claire après une redirection refusée demandent de reconstruire les images `mndt-pc` et `mndt-machines` (`build-machines.sh`). Le refus lui-même est dans `egress` et n'en dépend pas.
 

@@ -352,7 +352,7 @@ services:
       - docker-guard-net
     restart: unless-stopped
 
-  # The computers' only way out: the public web over HTTP and HTTPS. The sidecar
+  # The computers' only way out: the sites the owner named, over HTTPS. The sidecar
   # attaches it to each computer's internal network (its fixed name). Refused:
   # every private, local and metadata address, and EGRESS_DENY (this host's
   # addresses, Docker's address pools), resolved once and checked.

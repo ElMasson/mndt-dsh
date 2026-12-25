@@ -441,6 +441,8 @@ if [ ! -e "$sites" ] && [ ! -L "$sites" ]; then
 # Une ligne par site, en minuscules, sans https:// ni chemin :
 #   exemple.fr      ce site exactement (www.exemple.fr est un autre site)
 #   *.exemple.fr    exemple.fr et tous ses sous-domaines
+# Jamais un suffixe partage par plusieurs proprietaires (*.co.uk, *.github.io) : il ouvrirait
+# aussi les sites de n'importe qui. Rien ne le refuse ici, c'est a vous de l'eviter.
 SITES
 fi
 chmod 644 "$sites"

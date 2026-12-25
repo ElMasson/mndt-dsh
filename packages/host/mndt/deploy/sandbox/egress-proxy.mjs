@@ -7,7 +7,8 @@
  * - HTTPS only: CONNECT to port 443. A plain HTTP request is refused.
  * - Only a site of EGRESS_SITES_FILE, the owner's list, read at each connection:
  *   « exemple.fr » is that host, « *.exemple.fr » that domain and its subdomains.
- *   No list, no way out. Checked before the name is resolved, so an unlisted name
+ *   No list, no way out. A site taken off it loses its open tunnels too, within
+ *   SITES_RECHECK_MS. Checked before the name is resolved, so an unlisted name
  *   never leaves, not even as a DNS question; and at every connection, so a
  *   redirect, a script or a frame gets no further than the address asked for.
  *   The host reads the same list before the page is asked (src/machine-sites.ts).
@@ -18,6 +19,8 @@
  *   addresses, the compose's Docker networks: addresses or CIDR ranges).
  * - It connects to the address it checked, never resolves twice: a name that
  *   answers a public address then a private one (DNS rebinding) cannot pass.
+ * - The name checked is the one CONNECT asks for. The name inside the TLS
+ *   handshake is not read: see DEPLOYMENT.md, « Avant de rouvrir le terminal ».
  * - A refusal answers 403 with one line; it never says more of the network.
  * - Bounded: EGRESS_MAX_CONNECTIONS connections at once (256), an upstream that
  *   does not answer within 10 s is dropped, a tunnel idle for EGRESS_IDLE_SECONDS
@@ -36,6 +39,8 @@ import { fileURLToPath } from 'node:url'
 
 const CONNECT_TIMEOUT_MS = 10_000
 const IDLE_MS = Number(process.env.EGRESS_IDLE_SECONDS ?? 300) * 1000
+/** How often the open tunnels are held against the owner's list again. */
+const SITES_RECHECK_MS = 5000
 const MAX_CONNECTIONS = Number(process.env.EGRESS_MAX_CONNECTIONS ?? 256)
 /** An entry of the owner's list: as src/machine-sites.ts reads it. */
 const SITE = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/
@@ -173,9 +178,13 @@ function readSites(file) {
 /**
  * @param denied - the instance's own addresses.
  * @param sites - gives the owner's list, at each connection. Absent: nothing is open.
+ * @param parts - what a test replaces: how a name is resolved and checked, how the
+ * site is reached, how often the open tunnels are checked again.
  * @returns the proxy server (not yet listening).
  */
-export function egressProxy(denied = [], sites = () => []) {
+export function egressProxy(denied = [], sites = () => [], { target = publicTarget, dial = connect, recheckMs = SITES_RECHECK_MS } = {}) {
+  /** The open tunnels: how to close each, and the site it goes to. */
+  const tunnels = new Map()
   const server = createServer((_req, res) => {
     // A plain HTTP request: never relayed.
     res.writeHead(403, { 'content-type': 'text/plain' })
@@ -184,29 +193,59 @@ export function egressProxy(denied = [], sites = () => []) {
   const refuse = (socket) => {
     socket.end('HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nonly the sites the owner named are reachable, over https\n')
   }
-  server.on('connect', async (req, socket, head) => {
+  const tunnel = async (req, socket, head, close, opened) => {
     const [host, port] = String(req.url ?? '').split(/:(?=\d+$)/)
     // Before anything is resolved.
     if (port !== '443' || host === undefined || !siteListed(host, sites())) return refuse(socket)
-    const address = await publicTarget(host, denied)
-    if (address === undefined) return refuse(socket)
-    const upstream = connect(443, address, () => {
+    const address = await target(host, denied)
+    // A client that left while the name was resolved: its end is only told once read,
+    // so what came meanwhile is taken, then the end has one turn to be heard.
+    const early = socket.read()
+    await new Promise((resolve) => { setImmediate(resolve) })
+    if (socket.destroyed || socket.readableEnded) return close()
+    // Taken off the list while the name was resolved: refused too.
+    if (address === undefined || !siteListed(host, sites())) return refuse(socket)
+    const upstream = dial(443, address, () => {
       clearTimeout(connecting)
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head.length > 0) upstream.write(head)
+      if (early !== null) upstream.write(early)
       upstream.pipe(socket)
       socket.pipe(upstream)
     })
     // No answer within 10 s: dropped. Then idle for EGRESS_IDLE_SECONDS: closed.
-    const connecting = setTimeout(() => { upstream.destroy(); socket.destroy() }, CONNECT_TIMEOUT_MS)
-    const close = () => { clearTimeout(connecting); upstream.destroy(); socket.destroy() }
+    const connecting = setTimeout(close, CONNECT_TIMEOUT_MS)
+    opened(upstream, connecting)
+    tunnels.set(close, host)
     upstream.setTimeout(IDLE_MS, close)
-    socket.setTimeout(IDLE_MS, close)
     upstream.on('error', close)
-    socket.on('error', close)
     upstream.on('close', close)
+  }
+  server.on('connect', (req, socket, head) => {
+    let upstream
+    let connecting
+    const close = () => {
+      tunnels.delete(close)
+      clearTimeout(connecting)
+      upstream?.destroy()
+      socket.destroy()
+    }
+    // Before anything is awaited: a client that cuts while its name is resolved must
+    // not stop the proxy, the only way out of every computer.
+    socket.on('error', close)
     socket.on('close', close)
+    socket.setTimeout(IDLE_MS, close)
+    // Nor must anything that fails on the way: that client is dropped, the others served.
+    tunnel(req, socket, head, close, (opened, timer) => { upstream = opened; connecting = timer }).catch(close)
   })
+  // A site taken off the list: what is still open to it is closed.
+  const recheck = setInterval(() => {
+    if (tunnels.size === 0) return
+    const listed = sites()
+    for (const [close, host] of [...tunnels]) if (!siteListed(host, listed)) close()
+  }, recheckMs)
+  recheck.unref()
+  server.on('close', () => { clearInterval(recheck) })
   server.maxConnections = MAX_CONNECTIONS
   return server
 }
