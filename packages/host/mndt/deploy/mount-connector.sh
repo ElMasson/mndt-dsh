@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mount one MCP connector on the running workbench.
 #
-#   mount-connector.sh <serverName> <command...> --allow <p1,p2> [--deny <p1,p2>]
+#   mount-connector.sh <serverName> <command...> --allow <p1,p2> --personal oui|non [--deny <p1,p2>]
 #                      [--env-file <file>] [--cwd <dir>] [--no-restart]
 #   mount-connector.sh <serverName> --preset [--no-restart]
 #
@@ -13,8 +13,10 @@
 # --allow names the tools the agents may call (a name, or a prefix ending with
 # `*`), and is required: a connector without its list opens none. The server runs
 # behind the proxy (mcp-proxy.mjs) and the host holds the same list; --deny
-# removes tools the allow list would otherwise let through. --preset takes command, env file, non-secret
-# settings and both lists from the versioned catalog (connectors/catalog.json):
+# removes tools the allow list would otherwise let through. --personal is required
+# too: « oui » when it reads what belongs to one person (their mail, their files),
+# and the host then opens it only where that person alone reads the answer. --preset takes command, env file, non-secret
+# settings, both lists and that answer from the versioned catalog (connectors/catalog.json):
 # approvals, office365, qonto, dolibarr, swing, machine.
 set -euo pipefail
 
@@ -34,7 +36,7 @@ if [ -z "${MNDT_PATCHFILE:-}" ] && [ ! -f "$(dirname "$RENDER")/patchfile.py" ] 
   export MNDT_PATCHFILE="$(cd "$(dirname "$0")" && pwd)/patchfile.py"
 fi
 
-usage() { echo "usage: $0 <serverName> (<command...> --allow <p,..> | --preset) [--env-file <f>] [--cwd <d>] [--deny <p,..>] [--no-restart] [--no-render]" >&2; exit 1; }
+usage() { echo "usage: $0 <serverName> (<command...> --allow <p,..> --personal oui|non | --preset) [--env-file <f>] [--cwd <d>] [--deny <p,..>] [--no-restart] [--no-render]" >&2; exit 1; }
 [ $# -ge 2 ] || usage
 
 server=$1
@@ -44,6 +46,7 @@ env_file=""
 cwd=""
 allow=""
 deny=""
+personal=""
 preset=0
 restart=1
 render=1
@@ -53,6 +56,7 @@ while [ $# -gt 0 ]; do
     --cwd) cwd=$2; shift 2 ;;
     --allow) allow=$2; shift 2 ;;
     --deny) deny=$2; shift 2 ;;
+    --personal) personal=${2:-}; shift; [ $# -eq 0 ] || shift ;;
     --preset) preset=1; shift ;;
     --no-restart) restart=0; shift ;;
     # The descriptor only: a caller that rewrites several (seed-team.sh) renders once, after the last.
@@ -65,14 +69,18 @@ if [ "$preset" = 0 ] && [ -z "${allow//[, ]/}" ]; then
   echo "refuse : $server n'est pas monte. Nommer les outils que les agents peuvent appeler : --allow outil1,outil2 (ou un prefixe : list_*). Sans cette liste, aucun ne serait ouvert." >&2
   exit 1
 fi
+if [ "$preset" = 0 ] && [ "$personal" != oui ] && [ "$personal" != non ]; then
+  echo "refuse : $server n'est pas monte. Dire s'il lit ce qui appartient a une seule personne (ses mails, ses fichiers) : --personal oui (ouvert seulement ou cette personne est seule a lire la reponse) ou --personal non (ouvert aussi dans les canaux)." >&2
+  exit 1
+fi
 
 mkdir -p "$CONNECTORS"
-python3 - "$CONNECTORS/$server.json" "$server" "$preset" "$CATALOG" "$env_file" "$cwd" "$allow" "$deny" "${command[@]}" <<'PY'
+python3 - "$CONNECTORS/$server.json" "$server" "$preset" "$CATALOG" "$env_file" "$cwd" "$allow" "$deny" "$personal" "${command[@]}" <<'PY'
 import json
 import sys
 
-path, server, preset, catalog, env_file, cwd, allow, deny = sys.argv[1:9]
-command = sys.argv[9:]
+path, server, preset, catalog, env_file, cwd, allow, deny, personal = sys.argv[1:10]
+command = sys.argv[10:]
 
 
 def split(value):
@@ -94,6 +102,7 @@ else:
         data['allow'] = split(allow)
     if deny:
         data['deny'] = split(deny)
+    data['personal'] = personal == 'oui'
 import os
 import shutil
 import tempfile

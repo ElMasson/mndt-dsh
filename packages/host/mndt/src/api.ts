@@ -55,7 +55,7 @@ import type { PageState } from './types.ts'
 import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import { ACTION_CLOSED } from './tool-policy.ts'
 import type { TurnScheduler } from './turns.ts'
-import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur, usedWhenStopped } from './core/index.ts'
+import { PersonalMissionRefusal, ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur, usedWhenStopped } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
 import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, TooManyConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
@@ -99,6 +99,12 @@ export interface ConnectorInfo {
   readonly enabled: boolean
   /** Why it opens no tool to the agents (CONNECTOR_CLOSED); absent when it opens some. */
   readonly closed?: string
+  /** Whether it answers only where the person asking reads alone; absent when `closed`. */
+  readonly personal?: boolean
+  /** With `personal` true: what it reads, in words (« tes mails et ton agenda »). */
+  readonly reads?: string
+  /** For an admin: it is held as personal because nobody said (PERSONAL_UNANSWERED), or the catalog does not read. */
+  readonly personalNotice?: string
 }
 
 /** What the API needs. */
@@ -2094,8 +2100,13 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (input.visibility !== 'team' && input.visibility !== 'private') {
           return respond(400, { error: 'visibility must be team or private' })
         }
-        const updated = await service.setMissionVisibility(id, input.visibility)
-        return respond(200, { mission: updated })
+        try {
+          const updated = await service.setMissionVisibility(id, input.visibility, { identity, confirmed: input.confirmPersonal === true })
+          return respond(200, { mission: updated })
+        } catch (error) {
+          if (!(error instanceof PersonalMissionRefusal)) throw error
+          return respond(error.code === 'personal-confirm' ? 409 : 403, { error: error.message, code: error.code })
+        }
       }
 
       // With a base, an agent moves a note by a card (memory PR 3, C on #189); its AUTHOR shares it with a

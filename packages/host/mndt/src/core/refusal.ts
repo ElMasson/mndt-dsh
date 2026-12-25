@@ -13,6 +13,17 @@ export class Refusal extends Error {
   }
 }
 
+/** Why a mission that read its author's own things was not opened to the team (setMissionVisibility). */
+export class PersonalMissionRefusal extends Refusal {
+  readonly code: 'personal-author-only' | 'personal-confirm'
+  /** @param code - the closed list, for the screen. @param message - the host's words. */
+  constructor(code: 'personal-author-only' | 'personal-confirm', message: string) {
+    super(message)
+    this.name = 'PersonalMissionRefusal'
+    this.code = code
+  }
+}
+
 /** Why a direct was not opened, left or written to: one code of the closed list (contract B5, §2 and §4). */
 export type DirectRefusalCode = 'too-many-members' | 'not-a-member' | 'no-one-else' | 'not-allowed' | 'agent-not-callable' | 'invalid-members' | 'not-in-direct'
 

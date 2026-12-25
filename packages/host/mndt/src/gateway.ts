@@ -30,7 +30,7 @@ import { withoutKept } from './visibility.ts'
 import { authorityGrants, fileGrants, localGrants } from './grants.ts'
 import { DshMissionRunner, DshTurnRunner, MissionsRunning, toolsReadinessOf } from './runner.ts'
 import type { ToolsReadiness } from './tools-ready.ts'
-import { closedConnectors, CONNECTOR_CLOSED, openTools } from './open-tools.ts'
+import { closedConnectors, CONNECTOR_CLOSED, openTools, personalRow } from './open-tools.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
@@ -368,6 +368,10 @@ export class WorkbenchGateway extends TypertRemoteService {
     })
     // A connector mounted without the list of its tools opens none: said once at start.
     for (const server of closedConnectors(this.connectorsFolder())) warnOperator(ctx, `mndt: ${server} : ${CONNECTOR_CLOSED}`)
+    // Nor is one closed in the channels for want of an answer, or of a catalog, in silence.
+    for (const [server, { personalNotice }] of openTools(this.connectorsFolder())) {
+      if (personalNotice !== undefined) warnOperator(ctx, `mndt: ${server} : ${personalNotice}`)
+    }
     if (memory !== undefined) {
       reconciled
         .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))
@@ -729,7 +733,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         && typeof (config as { serverName?: unknown }).serverName === 'string'
         ? (config as { serverName: string }).serverName
         : module
-      rows.push({ module, server, enabled: !entry.disabled, ...(open.has(server) ? {} : { closed: CONNECTOR_CLOSED }) })
+      rows.push({ module, server, enabled: !entry.disabled, ...personalRow(open.get(server)) })
     }
     return rows.sort((a, b) => a.server.localeCompare(b.server))
   }
@@ -797,6 +801,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         tools: () => missionPolicy(this.connectorsFolder()),
         readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes,
         running: this.#missionsRunning,
+        missions: this.service,
       })
   }
 

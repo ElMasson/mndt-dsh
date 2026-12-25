@@ -63,7 +63,7 @@ export const CONNECTOR_TOOLS: Record<string, { reads: readonly string[]; writes:
       'get_rehydration_prompt',
     ],
   },
-  office365: { reads: ['mail_recent', 'mail_search', 'calendar_upcoming'], writes: [] },
+  office365: { reads: ['mail_recent', 'mail_search', 'mail_open', 'calendar_upcoming'], writes: [] },
   machine: {
     reads: ['machine_browser_open', 'machine_browser_read', 'machine_browser_screenshot', 'machine_close'],
     // Any of them can send, pay or publish, and no card is bound to what it does.

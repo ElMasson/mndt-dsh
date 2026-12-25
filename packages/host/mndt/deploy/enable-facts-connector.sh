@@ -25,4 +25,4 @@ if [ -f "$SRC" ]; then
 fi
 [ -f "$TOOLS/facts-mcp.mjs" ] || { echo "missing $TOOLS/facts-mcp.mjs" >&2; exit 1; }
 
-exec bash "$here/mount-connector.sh" workbench_facts node /opt/mndt-tools/facts-mcp.mjs --allow workbench_facts "$@"
+exec bash "$here/mount-connector.sh" workbench_facts node /opt/mndt-tools/facts-mcp.mjs --allow workbench_facts --personal non "$@"
