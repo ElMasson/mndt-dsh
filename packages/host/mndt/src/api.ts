@@ -2888,15 +2888,16 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (roleOf(table.grants, subject) !== after) {
           return respond(409, { error: 'the role table does not say so: nothing journalled', code: 'not-applied' })
         }
-        // Journalled and tidied by the members' changes follower (members/changes.ts): durably,
-        // tried again until done, never twice. This call only names its author and hurries it;
-        // lost, the next pass finds the change all the same.
+        // Journalled and tidied by the members' changes follower (members/changes.ts), from the
+        // ledger the members service writes: durably, tried again until done, never twice.
+        // This call only hurries it; lost, the next pass finds the change all the same.
         if (options.memberChanges === undefined) {
           await service.recordRoleChange(identity, subject, { before, after, outcome: 'applied' })
           return respond(200, { recorded: true, followed: 'none' })
         }
-        const followed = await options.memberChanges.follow({ actor: identity, subject })
-        return respond(200, { recorded: true, followed })
+        // `recorded` only once journalled and tidied; « pending »: the follower tries again.
+        const followed = await options.memberChanges.follow({ subject })
+        return respond(200, { recorded: followed === 'done', followed })
       }
 
       if (request.method === 'POST' && (path === '/members/grant' || path === '/members/revoke')) {

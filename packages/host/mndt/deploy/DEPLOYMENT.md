@@ -883,10 +883,23 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
 4. Le service écrit `mndt members: started, the sign-in list is in step with the role table`.
 5. La commande `render-authenticated-emails.py` à lancer à la main après chaque changement disparaît.
 
-**Suivi des changements.** Le workbench compare la table à `member-changes.json` à son démarrage, toutes les 30 s et à chaque appel de la passerelle.
-- Chaque écart est d'abord noté, puis journalisé une seule fois, puis rangé : domaines effacés à un départ comme à un retour, connexions retirées à un départ.
-- Un rangement qui échoue est retenté jusqu'à réussir.
-- Une réponse 504 de la passerelle veut dire « état inconnu », jamais « rien n'a changé » : relire les membres. Le suivi rattrape ce que le service a fait.
+**Suivi des changements.**
+- Le service écrit chaque changement accepté dans `members/changes.jsonl`, un fichier en ajout seul que le workbench lit seulement.
+  - Avant d'écrire la table, il écrit une ligne « intended » sur le disque.
+  - Après, il écrit « applied », ou « abandoned » si l'écriture a échoué.
+  - À son démarrage, une ligne restée « intended » est tranchée d'après la table, mais seulement si la table est lisible, non vide et avec un propriétaire.
+- Le workbench ne suit que les lignes « applied », à son démarrage, toutes les 30 s et à chaque appel de la passerelle.
+  - Chaque changement est journalisé une seule fois, repéré par son identifiant.
+  - Une arrivée commence sans domaine.
+- Un départ efface les domaines et les connexions de la personne, à trois conditions :
+  - le relevé est entier ;
+  - sa dernière ligne pour cette personne est ce retrait ;
+  - la table brute, relue juste avant, ne la nomme sur aucune ligne, même invalide, et la table est lisible, non vide et avec un propriétaire.
+  Le coffre refait cette vérification sous son propre verrou. Une personne revenue garde tout.
+- Une personne absente de la table sans retrait (ligne invalide, table modifiée à la main) n'a plus accès. Elle est signalée une fois, et rien n'est effacé.
+- `member-changes.json`, à côté de l'état, ne garde que l'avancement. Perdu ou modifié, il ne fait jamais effacer une personne présente.
+- Une réponse 504 de la passerelle veut dire « état inconnu », jamais « rien n'a changé » : relire les membres.
+- Le propriétaire de l'instance garde l'accès même si sa propre ligne est invalide. L'avertissement du service dit comment réparer la table.
 
 **Un retrait.**
 - L'API refuse la personne dès la requête suivante.
@@ -899,4 +912,4 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
 2. Relancer `create-tenant.sh` de la version précédente : il réécrit `authenticated_emails` à son ancien chemin et `oauth2.cfg`.
 3. `up -d` sur son image, puis `seed-team.sh`.
 
-Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` garde la table de `members/` et ne relit jamais `live/`. Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.
+Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` s'arrête tant que `live/grants.json` est là. Il dit quoi faire : recopier ce fichier sur `members/grants.json` si des rôles ont changé, puis le renommer en `grants.json.moved-to-members`. Il ne choisit jamais en silence. Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.

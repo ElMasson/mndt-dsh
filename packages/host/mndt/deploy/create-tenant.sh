@@ -244,6 +244,43 @@ if [ -z "$client_id" ]; then
   client_id=$(grep -E '^client_id' "$root$client_conf" | head -1 | cut -d'"' -f2)
 fi
 [ -n "$client_id" ] || { echo "no client_id found" >&2; exit 1; }
+# The role table's refusals, before anything is written (no key, no folder): its
+# move from the state is decided here, done further down (table_action).
+moved_mark="/data/mndt/$slug/members-moved"
+if [ -L "$root$members/grants.json" ]; then
+  echo "refused: $members/grants.json is a symbolic link; nothing was written" >&2; exit 1
+fi
+if [ -e "$root$moved_mark" ] && { [ -e "$root$data/grants.json" ] || [ -L "$root$data/grants.json" ]; }; then
+  # After a way back to an older version (DEPLOYMENT.md), which reads live/grants.json:
+  # which table holds is never chosen in silence.
+  echo "refused: $data/grants.json is there although the table moved to $members ($moved_mark), as after a way back to an older version." >&2
+  echo "  If roles changed since (the older version wrote $data/grants.json): cp $data/grants.json $members/grants.json && chmod 600 $members/grants.json && chown 65532:65532 $members/grants.json" >&2
+  echo "  Then, in every case: mv $data/grants.json $data/grants.json.moved-to-members, and run this script again. Nothing was written." >&2
+  exit 1
+fi
+if [ -f "$root$members/grants.json" ]; then
+  table_action=keep
+elif [ -e "$root$moved_mark" ]; then
+  echo "refused: the role table $members/grants.json is missing, after its move ($moved_mark): restore it from a backup (backup-state.sh keeps grants-*.json); nothing was written" >&2; exit 1
+elif [ -e "$root$data/grants.json" ] || [ -L "$root$data/grants.json" ]; then
+  if [ -L "$root$data/grants.json" ] || [ ! -f "$root$data/grants.json" ]; then
+    echo "refused: $data/grants.json is not a regular file (a symbolic link?); nothing was written" >&2; exit 1
+  fi
+  if ! python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); assert isinstance(t, dict) and isinstance(t.get("grants"), list)' "$root$data/grants.json" 2>/dev/null; then
+    echo "refused: $data/grants.json is not a role table (JSON with a « grants » list); nothing was written" >&2; exit 1
+  fi
+  table_action=move
+else
+  table_action=fresh
+fi
+# The Docker socket's group: the guard runs as nobody in that group, never root.
+docker_gid=$(stat -c %g "${MNDT_DOCKER_SOCKET:-/var/run/docker.sock}" 2>/dev/null || true)
+if [[ ! $docker_gid =~ ^[0-9]+$ ]] || [ "$docker_gid" = 0 ]; then
+  if [ -n "$root" ]; then docker_gid=999; else echo "refused: the Docker socket's group is unknown or root ($docker_gid): the guard would run with root's group; nothing was written" >&2; exit 1; fi
+fi
+if [ ! -f "$root$conf/client_secret" ] && [ ! -f "$root$client_secret_file" ]; then
+  echo "missing the Entra client secret $client_secret_file; nothing was written" >&2; exit 1
+fi
 mkdir -p "$root$conf" "$root$app" "$root$data"/{home,tools,mcp-auth,connectors,users,actor}
 chmod 755 "$root$conf"
 if [ ! -f "$root$conf/client_secret" ]; then
@@ -306,11 +343,6 @@ if [ "$(id -u)" = 0 ]; then chown 65532:65532 "$root$conf/client_secret" "$root$
 fingerprint() { sha256sum "$1" | cut -c1-16; }
 gateway_code=$(fingerprint "$here/gateway/server.mjs")
 egress_code=$(fingerprint "$here/sandbox/egress-proxy.mjs")
-# The Docker socket's group: the guard runs as nobody in that group, never root.
-docker_gid=$(stat -c %g "${MNDT_DOCKER_SOCKET:-/var/run/docker.sock}" 2>/dev/null || true)
-if [[ ! $docker_gid =~ ^[0-9]+$ ]] || [ "$docker_gid" = 0 ]; then
-  if [ -n "$root" ]; then docker_gid=999; else echo "refused: the Docker socket's group is unknown or root ($docker_gid): the guard would run with root's group; the compose is not rendered" >&2; exit 1; fi
-fi
 # Everything this script puts in the tools folder, which the workbench runs from
 # disk: the entrypoint and the connector tools. One aggregated fingerprint.
 # facts-mcp.mjs is among them: it used to reach the folder only through an old
@@ -346,33 +378,21 @@ render() {
 # checked byte for byte; then the old file is renamed (grants.json.moved-to-members)
 # and never read again, and a mark says the move is done. With the mark, a missing
 # table is never made again nor taken from the state: this script stops and says so.
-moved_mark="/data/mndt/$slug/members-moved"
 mkdir -p "$root$data" "$root$members" "$root$conf/signin"
-if [ -L "$root$members/grants.json" ]; then
-  echo "refused: $members/grants.json is a symbolic link; the proxy and the compose are unchanged" >&2; exit 1
-fi
-if [ -f "$root$members/grants.json" ]; then
-  [ -f "$root$moved_mark" ] || date -u +%FT%TZ > "$root$moved_mark"
-elif [ -e "$root$moved_mark" ]; then
-  echo "refused: the role table $members/grants.json is missing, after its move ($moved_mark): restore it from a backup (backup-state.sh keeps grants-*.json); the proxy and the compose are unchanged" >&2; exit 1
-elif [ -e "$root$data/grants.json" ] || [ -L "$root$data/grants.json" ]; then
-  if [ -L "$root$data/grants.json" ] || [ ! -f "$root$data/grants.json" ]; then
-    echo "refused: $data/grants.json is not a regular file (a symbolic link?); nothing was moved, the proxy and the compose are unchanged" >&2; exit 1
-  fi
-  if ! python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); assert isinstance(t, dict) and isinstance(t.get("grants"), list)' "$root$data/grants.json" 2>/dev/null; then
-    echo "refused: $data/grants.json is not a role table (JSON with a « grants » list); nothing was moved, the proxy and the compose are unchanged" >&2; exit 1
-  fi
-  ( umask 077 && cp "$root$data/grants.json" "$root$members/.grants.json.new" ) \
-    && cmp -s "$root$data/grants.json" "$root$members/.grants.json.new" \
-    && mv "$root$members/.grants.json.new" "$root$members/grants.json" \
-    || { rm -f "$root$members/.grants.json.new"; echo "refused: $data/grants.json could not be copied to $members; the proxy and the compose are unchanged" >&2; exit 1; }
-  mv "$root$data/grants.json" "$root$data/grants.json.moved-to-members"
-  date -u +%FT%TZ > "$root$moved_mark"
-  echo "  the role table moved: $data/grants.json -> $members/grants.json (the old file renamed grants.json.moved-to-members, never read again)"
-else
-  ( umask 077 && printf '{\n  "grants": [\n    { "subject": "%s", "role": "owner" }\n  ]\n}\n' "$owner" > "$root$members/grants.json" )
-  date -u +%FT%TZ > "$root$moved_mark"
-fi
+case $table_action in
+  keep) [ -f "$root$moved_mark" ] || date -u +%FT%TZ > "$root$moved_mark" ;;
+  move)
+    ( umask 077 && cp "$root$data/grants.json" "$root$members/.grants.json.new" ) \
+      && cmp -s "$root$data/grants.json" "$root$members/.grants.json.new" \
+      && mv "$root$members/.grants.json.new" "$root$members/grants.json" \
+      || { rm -f "$root$members/.grants.json.new"; echo "refused: $data/grants.json could not be copied to $members; the proxy and the compose are unchanged" >&2; exit 1; }
+    mv "$root$data/grants.json" "$root$data/grants.json.moved-to-members"
+    date -u +%FT%TZ > "$root$moved_mark"
+    echo "  the role table moved: $data/grants.json -> $members/grants.json (the old file renamed grants.json.moved-to-members, never read again)" ;;
+  fresh)
+    ( umask 077 && printf '{\n  "grants": [\n    { "subject": "%s", "role": "owner" }\n  ]\n}\n' "$owner" > "$root$members/grants.json" )
+    date -u +%FT%TZ > "$root$moved_mark" ;;
+esac
 chmod 600 "$root$members/grants.json"; chmod 700 "$root$members"; chmod 755 "$root$conf/signin"
 # The members service (65532, the proxy's user) writes both; the workbench (root) reads the table.
 if [ "$(id -u)" = 0 ]; then chown 65532:65532 "$root$members" "$root$members/grants.json" "$root$conf/signin"; fi

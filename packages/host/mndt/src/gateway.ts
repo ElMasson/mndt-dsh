@@ -445,14 +445,19 @@ export class WorkbenchGateway extends TypertRemoteService {
       warn: (line) => { warnOperator(ctx, line) },
       ...(turnMemory === undefined ? {} : { memory: turnMemory }),
     })
-    // On a team instance whose roles the members service writes: each change journalled once
-    // and tidied until done, whether or not the gateway's word arrived (C on #233, point 2).
-    const memberChanges = this.rolesFrom === 'members'
+    // On a team instance whose roles the members service writes: each change of its ledger
+    // journalled once and tidied until done, whether or not the gateway's word arrived.
+    const memberChanges = this.rolesFrom === 'members' && grantsFile !== undefined && grantsFile !== ''
       ? createMemberChanges({
         grants: this.grants,
+        grantsFile,
+        // The members service's ledger, beside the table, read-only here (members/ledger.ts).
+        ledgerFile: join(dirname(grantsFile), 'changes.jsonl'),
         file: memberChangesFile,
-        journal: (actor, change) => this.service.recordRoleChange(actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied' }),
-        tidy: workbenchTidying({
+        journal: change => this.service.recordRoleChange(change.actor, change.subject, {
+          before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied', id: change.id,
+        }),
+        ...workbenchTidying({
           domainsFile: memberDomainsFile,
           vault,
           connectionsRemoved: subject => this.service.recordConnection(subject, '*', 'removed-with-member'),

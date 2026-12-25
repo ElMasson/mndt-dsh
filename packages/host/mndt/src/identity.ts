@@ -135,6 +135,12 @@ export function gatewayOwnProof(secret: string, path: string, time: string, iden
 }
 
 /**
+ * The gateway's own proof. It protects from the relay (a browser's request carries the
+ * secret the gateway adds to every relayed request, never this proof), not from the
+ * workbench itself, which holds the same secret and could make one. With the members'
+ * ledger read-only to the workbench, no erasing depends on it: the route only hurries
+ * the follower (members/changes.ts). It has no nonce: a captured proof replays for 30 s,
+ * which runs a pass again and needs the table as said (ticket N6).
  * @param request - the headers and the body. @param secret - the gateway's secret.
  * @param path - the route, canonical. @param identity - the identity the request names.
  * @param now - the API's clock.
