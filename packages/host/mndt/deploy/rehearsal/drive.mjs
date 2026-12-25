@@ -115,7 +115,7 @@ if (qwen !== undefined && channel !== undefined) {
 }
 // The allow-lists. A channel turn of @qwen (no connector): the approvals
 // server's open tools and nothing else, though workbench_facts is mounted. A
-// mission of the owner on a team instance: every MCP tool, never the engine's.
+// mission of the owner on a team instance: the reading tools, never the engine's.
 // A tool more or a tool less fails.
 // The card tools a turn is offered: exactly the approvals server's « allow » in
 // the catalog this tenant was deployed with (MNDT_REHEARSAL_CATALOG), so the
@@ -133,17 +133,12 @@ const unknownCardTools = deployedAllow.filter(tool => !KNOWN_CARD_TOOLS.includes
 check('turn-tools-catalog', deployedAllow.length > 0, `${catalogPath ?? 'no MNDT_REHEARSAL_CATALOG'}: approvals allow ${JSON.stringify(deployedAllow)}`)
 if (unknownCardTools.length > 0) check('turn-tools-unknown', false, `the deployed catalog opens card tools this harness does not know: ${JSON.stringify(unknownCardTools)}`)
 const APPROVALS = deployedAllow.filter(tool => KNOWN_CARD_TOOLS.includes(tool)).map(tool => `mcp__approvals__${tool}`).sort()
-// The machine connector (« Mon ordinateur », eighth jump), in computer mode: its
-// 16 tools, exactly, offered to the owner's mission when the deployed catalog
-// mounts it; never to a channel turn without that connector.
-const MACHINE_TOOLS = ['await_approval', 'browser_click', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_submit', 'browser_type', 'close',
-  'desktop_click', 'desktop_key', 'desktop_open', 'desktop_screenshot', 'desktop_submit', 'desktop_type', 'request_approval', 'terminal_run']
-  .map(tool => `mcp__machine__machine_${tool}`)
-let deployedMachine = false
-try { deployedMachine = JSON.parse(readFileSync(catalogPath ?? '', 'utf8')).machine !== undefined } catch { deployedMachine = false }
+// A mission has no agent, so no connector ticked for it: the catalog's reading tools
+// (none mounted here: no key), the facts and the cards. Never the agents' computer,
+// whose connector is mounted all the same (lot 1a, 25/12).
 const EXPECTED = {
   '-': APPROVALS, tour: APPROVALS,
-  mission: [...APPROVALS, 'mcp__workbench_facts__workbench_facts', ...(deployedMachine ? MACHINE_TOOLS : [])].sort(),
+  mission: [...APPROVALS, 'mcp__workbench_facts__workbench_facts'].sort(),
 }
 const witness = () => docker('exec', `${project}-workbench`, 'sh', '-c', 'find /state /tmp -name policy-witness.txt 2>/dev/null | head -3')
 
@@ -162,7 +157,7 @@ async function probeTurn(text) {
 
 /** @param log - the fake LLM's log. @param tag - the probe. @returns each probed tool's result, by tool name. */
 const resultsOf = (log, tag) => new Map([...log.matchAll(new RegExp(`TOOL-RESULT ${tag} (\\S+): ([^\\n]*)`, 'g'))].map(m => [m[1], m[2]]))
-const REFUSED = /not open to the agents of the team|not allowed in this channel|unknown tool|not found|UNKNOWN_TOOL/i
+const REFUSED = /Je ne peux pas faire cette action depuis mndt pour le moment|unknown tool|not found|UNKNOWN_TOOL/i
 
 if (qwen !== undefined && channel !== undefined) {
   // (b, c) the channel turn calls the shell, the facts server, the approvals.

@@ -84,22 +84,22 @@ function api(sidecar: string) {
 describe('POST /me/machine/act: a turn acts on its actor\'s computer, never another\'s', () => {
   it('no turn running: refused, the sidecar never asked', async () => {
     const sidecar = await fake(() => ({ status: 200, body: { ok: true } }))
-    const answer = await api(sidecar.base)(member, { kind: 'terminal', command: 'ls' })
+    const answer = await api(sidecar.base)(member, { kind: 'browser', op: 'text' })
     expect(answer).toMatchObject({ status: 403, body: { code: 'machine-run-ended' } })
     expect(sidecar.received).toHaveLength(0)
   })
 
   it('a turn acting for another person: refused; for the caller: the caller\'s computer, its result and nothing of where it runs', async () => {
-    const sidecar = await fake(() => ({ status: 200, body: { ok: true, exitCode: 0, stdout: 'hi', host: '10.0.0.9', token: 'agent-token', echo: 1 } }))
+    const sidecar = await fake(() => ({ status: 200, body: { ok: true, text: 'hi', host: '10.0.0.9', token: 'agent-token', echo: 1 } }))
     const act = api(sidecar.base)
     await publishActor(member, 'turn-1')
-    expect((await act(owner, { kind: 'terminal', command: 'ls' })).body).toMatchObject({ code: 'machine-not-yours' })
-    const answer = await act(member, { kind: 'terminal', command: 'ls', identity: owner, timeoutSeconds: 30 })
+    expect((await act(owner, { kind: 'browser', op: 'text' })).body).toMatchObject({ code: 'machine-not-yours' })
+    const answer = await act(member, { kind: 'browser', op: 'text', identity: owner })
     // The route's list of fields: never the computer's host, token or other words.
-    expect(answer).toEqual({ status: 200, body: { exitCode: 0, stdout: 'hi' } })
+    expect(answer).toEqual({ status: 200, body: { text: 'hi' } })
     expect(sidecar.received).toHaveLength(1)
     // The published actor, never an identity a body names.
-    expect(sidecar.received[0]).toMatchObject({ path: '/pcs/act', headers: { 'x-machine-token': 'tok' }, body: { identity: member, kind: 'terminal', command: 'ls', timeoutSeconds: 30 } })
+    expect(sidecar.received[0]).toMatchObject({ path: '/pcs/act', headers: { 'x-machine-token': 'tok' }, body: { identity: member, kind: 'browser', op: 'text' } })
   })
 
   it('every computer taken: 409 « les 4 ordinateurs sont occupés », noted once on the running turn', async () => {
@@ -221,7 +221,7 @@ describe('the machine connector, « ordinateur » mode', () => {
 
 describe('the machine connector through the real API (identityOf, the gateway\'s secret)', () => {
   it('acts as the published actor with the gateway\'s secret; without it, the API refuses and the tool says nothing of why', async () => {
-    const sidecar = await fake(() => ({ status: 200, body: { ok: true, exitCode: 0, stdout: 'bonjour', host: '10.0.0.9' } }))
+    const sidecar = await fake(() => ({ status: 200, body: { ok: true, text: 'bonjour', host: '10.0.0.9' } }))
     const dir = mkdtempSync(join(tmpdir(), 'machine-real-'))
     const secretFile = join(dir, 'gateway')
     writeFileSync(secretFile, 'gateway-secret-for-tests\n')
@@ -241,11 +241,11 @@ describe('the machine connector through the real API (identityOf, the gateway\'s
     await publishActor(member, 'turn-real')
     const actorFile = process.env.MNDT_MISSION_ACTOR_FILE ?? ''
     const signed = connector({ MACHINES_MODE: 'pc', MNDT_API: api, MNDT_ACTOR_FILE: actorFile, MNDT_GATEWAY_SECRET_FILE: secretFile })
-    const ran = await signed(1, 'tools/call', { name: 'machine_terminal_run', arguments: { command: 'echo bonjour' } })
-    expect(ran.result).toEqual({ content: [{ type: 'text', text: 'exit 0\nstdout:\nbonjour' }] })
-    expect(sidecar.received[0]?.body).toMatchObject({ identity: member, kind: 'terminal' })
+    const ran = await signed(1, 'tools/call', { name: 'machine_browser_read', arguments: {} })
+    expect(JSON.stringify(ran.result)).toContain('bonjour')
+    expect(sidecar.received[0]?.body).toMatchObject({ identity: member, kind: 'browser', op: 'text' })
     const unsigned = connector({ MACHINES_MODE: 'pc', MNDT_API: api, MNDT_ACTOR_FILE: actorFile, MNDT_GATEWAY_SECRET_FILE: '', MNDT_GATEWAY_SECRET: '' })
-    const refused = await unsigned(2, 'tools/call', { name: 'machine_terminal_run', arguments: { command: 'echo bonjour' } })
+    const refused = await unsigned(2, 'tools/call', { name: 'machine_browser_read', arguments: {} })
     expect(refused.error).toMatchObject({ message: 'the call failed' })
     expect(sidecar.received).toHaveLength(1)
   })
@@ -253,14 +253,14 @@ describe('the machine connector through the real API (identityOf, the gateway\'s
 
 describe('whose computer a run uses', () => {
   it('an owner\'s automation runs as that owner (its mission is theirs), so its tools act on the owner\'s computer', async () => {
-    const sidecar = await fake(() => ({ status: 200, body: { ok: true, exitCode: 0, stdout: '' } }))
+    const sidecar = await fake(() => ({ status: 200, body: { ok: true, text: '' } }))
     const service = new WorkbenchService({ store: new MemoryStore() })
     const mission = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: owner })
     // The runner publishes the mission's requester (runner.ts, publishActor(mission.createdBy, …)).
     await publishActor(mission.createdBy, mission.id)
     const act = api(sidecar.base)
-    expect((await act(member, { kind: 'terminal', command: 'ls' })).body).toMatchObject({ code: 'machine-not-yours' })
-    expect((await act(owner, { kind: 'terminal', command: 'ls' })).status).toBe(200)
+    expect((await act(member, { kind: 'browser', op: 'text' })).body).toMatchObject({ code: 'machine-not-yours' })
+    expect((await act(owner, { kind: 'browser', op: 'text' })).status).toBe(200)
     expect(sidecar.received[0]?.body).toMatchObject({ identity: owner })
   })
 })

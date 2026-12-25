@@ -7,7 +7,9 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inAutomations } from './automations.ts'
 import type { Automation } from './automations.ts'
-import { isServerName } from './tool-policy.ts'
+import { openTools } from './open-tools.ts'
+import { isServerName, readingPolicy } from './tool-policy.ts'
+import type { ToolPolicy } from './tool-policy.ts'
 import { wallClock } from './core/index.ts'
 import type { ScheduleCadence, WorkbenchService } from './core/index.ts'
 
@@ -35,7 +37,8 @@ export const BRIEFING_INSTRUCTIONS = [
 /**
  * The reading tools of the mounted connectors: their descriptors' `read` list,
  * which the catalog alone sets (mount-connector.sh --preset). A connector without
- * one brings nothing, whatever its name or its other tools.
+ * one brings nothing, whatever its name or its other tools, and neither does the
+ * agents' computer. What the briefing, the missions and the automations may call.
  * @param folder - the connectors' descriptors.
  * @returns by server, the patterns (`list_*`) of its reading tools.
  */
@@ -53,8 +56,8 @@ export function readingTools(folder: string): ReadonlyMap<string, readonly strin
     try {
       const { read } = JSON.parse(readFileSync(join(folder, name), 'utf8')) as { read?: unknown }
       // The host's own facts server only reads, and its descriptor is not the catalog's.
-      const patterns = server === 'workbench_facts' ? ['*'] : read
-      if (Array.isArray(patterns) && patterns.length > 0 && patterns.every(pattern => typeof pattern === 'string' && /^[a-z0-9_]+\*?$|^\*$/.test(pattern))) {
+      const patterns = server === 'workbench_facts' ? ['workbench_facts'] : read
+      if (Array.isArray(patterns) && patterns.length > 0 && patterns.every(pattern => typeof pattern === 'string' && /^[a-z0-9_]+\*?$/.test(pattern))) {
         found.set(server, patterns as string[])
       }
     } catch {
@@ -62,6 +65,18 @@ export function readingTools(folder: string): ReadonlyMap<string, readonly strin
     }
   }
   return found
+}
+
+/**
+ * The policy of a mission or an automation on a team instance. It has no agent,
+ * so no connector ticked for it: the catalog's reading tools of the connectors
+ * mounted now, the facts and the cards, by name. Never the agents' computer,
+ * never a connector mounted by hand.
+ * @param folder - the connectors' descriptors.
+ * @returns the policy.
+ */
+export function missionPolicy(folder: string): ToolPolicy {
+  return readingPolicy(readingTools(folder), openTools(folder))
 }
 
 /** @param item - the automation. @returns its cadence as a task's, or undefined for a test clock. */

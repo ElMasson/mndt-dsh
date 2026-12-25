@@ -258,7 +258,7 @@ Un connecteur se monte desormais en une commande. Les descripteurs vivent dans
       "command": ["npx", "-y", "mcp-remote", "https://mcp.attio.com/mcp"],
       "envFile": "attio.env" }
 
-`mount-connector.sh <serveur> <commande...> [--env-file <f>]` ecrit le
+`mount-connector.sh <serveur> <commande...> --allow <outils> [--env-file <f>]` ecrit le
 descripteur, regenere le bloc de composition depuis tous les descripteurs, et
 redemarre le workbench. Le secret reste dans le fichier d'environnement protege,
 lu par l'enveloppe shell generee : il n'entre jamais dans la composition.
@@ -274,7 +274,11 @@ l'outil.
 
 Commande prete pour Attio, des que sa cle existe :
 
-    mount-connector.sh attio npx -y mcp-remote https://mcp.attio.com/mcp --env-file attio.env
+    mount-connector.sh attio npx -y mcp-remote https://mcp.attio.com/mcp --env-file attio.env \
+      --allow search-records,list-records,get-records-by-ids
+
+Sans `--allow`, le script refuse de monter le connecteur : un connecteur sans la
+liste de ses outils permis n'en ouvre aucun (25/12), ni au proxy ni dans l'hote.
 
 ## Controle rejouable
 
@@ -317,7 +321,9 @@ n'atteint jamais le serveur.
 Verifie sur le vrai Attio, avec le cache OAuth du poste : six outils de lecture
 exposes (`search-records`, `list-records`, `get-records-by-ids`, les trois
 recherches semantiques), et `create-record` refuse avec le motif explicite
-`tool create-record is outside the read-only allow list`.
+`tool create-record is outside the read-only allow list` (depuis le 25/12, l'agent
+lit « Je ne peux pas faire cette action depuis mndt pour le moment. », et le nom
+de l'outil est au journal du workbench).
 
 Le cache Attio du poste correspond au serveur `https://mcp.attio.com/mcp`
 (client MCP CLI Proxy, scope `openid offline_access mcp`). Le copier sur le
@@ -920,3 +926,30 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
 Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` s'arrête tant que `live/grants.json` est là. Il dit quoi faire : recopier ce fichier sur `members/grants.json` si des rôles ont changé, puis le renommer en `grants.json.moved-to-members`. Il ne choisit jamais en silence.
 
 Les personnes retirées pendant que l'ancienne version tournait perdent l'accès, mais leurs connexions ne sont pas effacées, car l'ancienne version ne tient pas le relevé. Une fois la nouvelle version démarrée, l'écran Réglages > Membres les liste parmi les personnes « sans rôle, connexions non effacées » (champ `unerased`). Les retirer de nouveau enregistre le retrait et lance l'effacement. C'est le même geste qu'après un retrait que le service n'a pas pu enregistrer (`erasure: 'not-recorded'` suivi d'un redémarrage). Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.
+
+## Actions sortantes fermées (25/12, lot 1a)
+
+**Règle.** L'hôte refuse, au point où l'appel passe, tout outil qu'aucune liste ne nomme. Cela vaut pour un tour, une tâche, une mission, une automatisation, une aide entre agents et un conseil. L'agent lit une seule phrase, « Je ne peux pas faire cette action depuis mndt pour le moment. ». Aucun réglage du serveur ne rouvre une action : il faut changer le code.
+
+- **Ordinateur des agents** : ouvrir une page, la lire, la capturer, la fermer. Le clic, la saisie, le terminal et le bureau sont refusés par l'API (403 `machine-action-closed`), même avec un ancien descripteur `machine_*`. Un nouvel espace ne donne plus l'ordinateur à @assistant.
+- **Missions et automatisations** : les outils de lecture du catalogue (`read`), les faits et les cartes. Jamais l'ordinateur, jamais un connecteur monté à la main, même avec `--allow`.
+- **Tâche dans une lane** : les connecteurs de son agent, sans l'ordinateur.
+- **Connecteur sans `--allow`** : aucun outil ouvert. Le journal le dit au démarrage et `GET /connectors` le porte (`closed`).
+
+**Relevé avant installation**, en lecture seule. Il n'affiche ni commande, ni environnement, ni clé :
+
+```bash
+L=/data/mndt/datanalysis/live
+echo "== connecteurs montes sans liste d outils (allow)"
+for f in $L/connectors/*.json; do jq -r 'select(.serverName != "workbench_facts" and ((.allow // []) | length == 0 or any(. == "*"))) | "  \(.serverName // input_filename)"' "$f"; done
+echo "== connecteurs montes a la main (sans liste read : perdus pour les missions et automatisations)"
+for f in $L/connectors/*.json; do jq -r 'select(.read == null and ((.serverName // "") | IN("approvals","machine","workbench_facts") | not)) | "  \(.serverName // input_filename) : allow = \((.allow // []) | join(", "))"' "$f"; done
+echo "== automatisations actives"
+jq -r '.items[]? | select(.enabled == true) | "  \(.id) | \(.name) | \(.kind) | \(.at) | derniere issue : \(.lastOutcome // "aucune")"' $L/automations.json
+echo "== taches actives"
+jq -r '. as $s | .schedules[]? | select(.state == "active") | .agentId as $a | "  \(.id) | \(.title) | \(.destination.kind) | connecteurs de l agent : \([$s.agents[]? | select(.id == $a) | .connectors[]?] | join(", "))"' $L/state.json
+echo "== agents et canaux qui ont l ordinateur (machine)"
+jq -r '(.agents[]? | select((.connectors // []) | index("machine")) | "  agent @\(.handle)"), (.channels[]? | select((.connectors // []) | index("machine")) | "  canal \(.id)")' $L/state.json
+```
+
+Un connecteur listé dans la première partie doit être remonté avec `--allow` avant l'installation, sinon ses agents le perdent.

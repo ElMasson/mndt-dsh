@@ -7,7 +7,8 @@
  * should be able to read a system without being able to change it. This proxy
  * spawns the real server, forwards the protocol, and removes every tool that is
  * not on the allow list or that is on the deny list: a call to a removed tool is
- * answered with an error and never reaches the server.
+ * answered with an error and never reaches the server. Without an allow list,
+ * every tool is removed.
  *
  *   MCP_PROXY_ALLOW="search-records,list-records,get-*" \
  *   MCP_PROXY_DENY="dolibarr_raw_api" node mcp-proxy.mjs npx -y mcp-remote <url>
@@ -89,14 +90,18 @@ lines.on('line', (line) => {
   process.stdout.write(`${JSON.stringify(filtered)}\n`)
 })
 
-/** @param id - request id. @param name - tool name. @returns the refusal answered in place of the server. */
+/** What the agent reads, and can repeat: the host's own sentence (ACTION_CLOSED, src/tool-policy.ts). */
+const ACTION_CLOSED = 'Je ne peux pas faire cette action depuis mndt pour le moment.'
+
+/** @param id - request id. @param name - tool name. @returns the refusal answered in place of the server; the tool is named to the operator. */
 function refusal(id, name) {
+  process.stderr.write(`mcp-proxy: refused, outside the allow list: ${JSON.stringify(String(name).slice(0, 128))}\n`)
   return {
     jsonrpc: '2.0',
     id,
     result: {
       isError: true,
-      content: [{ type: 'text', text: `mcp-proxy: tool ${String(name)} is outside the read-only allow list` }],
+      content: [{ type: 'text', text: ACTION_CLOSED }],
     },
   }
 }

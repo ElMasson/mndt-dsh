@@ -81,6 +81,32 @@ async function product(machines: string): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 }
 
+/**
+ * The connector's two-step call (open, wait, capture) is the desktop's, which the API
+ * refuses since 25/12 (lot 1a): this relay passes its two steps on as the browser's,
+ * which stay open, with the call's own headers. What is tested is whose run they act
+ * for, not what they do.
+ * @param api - the real API. @returns the relay's address.
+ */
+async function twoSteps(api: string): Promise<string> {
+  const server = createServer((request, response) => {
+    let raw = ''
+    request.on('data', (chunk) => { raw += String(chunk) })
+    request.on('end', () => {
+      const body = JSON.parse(raw || '{}') as Record<string, unknown>
+      const passed = { ...body, kind: 'browser', op: body.op === 'open' ? 'goto' : body.op }
+      const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => name.startsWith('x-') || name === 'content-type').map(([name, value]) => [name, String(value)]))
+      void fetch(`${api}${request.url ?? ''}`, { method: 'POST', headers, body: JSON.stringify(passed) }).then(async (answer) => {
+        response.writeHead(answer.status, { 'content-type': 'application/json' })
+        response.end(await answer.text())
+      })
+    })
+  })
+  servers.push(server)
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
 /** @param env - the connector's settings. @returns a sender that resolves with each reply. */
 function connector(env: Record<string, string>, script = MACHINE_MCP) {
   const child = spawn(process.execPath, [script], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } })
@@ -122,7 +148,7 @@ const failed = (reply: Record<string, unknown>): boolean =>
 describe('a call of a finished turn never acts for the next turn\'s actor', () => {
   it('open, then the turn ends and another member\'s turn starts during the wait: the capture is refused, on nobody\'s computer, noted on no turn', async () => {
     const machines = await sidecar()
-    const api = await product(machines.base)
+    const api = await twoSteps(await product(machines.base))
     const pc = connector({ MACHINES_MODE: 'pc', MNDT_API: api, MNDT_ACTOR_FILE: actorFile, MNDT_GATEWAY_SECRET_FILE: secretFile(), MACHINES_TOKEN: '' })
     await publishActor(member, 'turn-1')
     const first = machines.next()
@@ -133,7 +159,7 @@ describe('a call of a finished turn never acts for the next turn\'s actor', () =
     await publishActor(owner, 'turn-2')
     const token2 = (await readActor())?.token ?? ''
     const reply = await pc.reply(1)
-    expect(machines.acted).toEqual([{ identity: member, op: 'open' }])
+    expect(machines.acted).toEqual([{ identity: member, op: 'goto' }])
     // The call ends refused, in the host's words; nothing of it is noted on the owner's turn.
     expect(failed(reply)).toBe(true)
     expect(textOf(reply)).toContain('ce tour est terminé')
@@ -145,7 +171,7 @@ describe('a call of a finished turn never acts for the next turn\'s actor', () =
 
   it('the same member\'s next turn does not take over a call of the turn before', async () => {
     const machines = await sidecar()
-    const api = await product(machines.base)
+    const api = await twoSteps(await product(machines.base))
     const pc = connector({ MACHINES_MODE: 'pc', MNDT_API: api, MNDT_ACTOR_FILE: actorFile, MNDT_GATEWAY_SECRET_FILE: secretFile(), MACHINES_TOKEN: '' })
     await publishActor(member, 'turn-1')
     const first = machines.next()
@@ -154,19 +180,19 @@ describe('a call of a finished turn never acts for the next turn\'s actor', () =
     await clearActor()
     await publishActor(member, 'turn-2')
     await pc.reply(1)
-    expect(machines.acted).toEqual([{ identity: member, op: 'open' }])
+    expect(machines.acted).toEqual([{ identity: member, op: 'goto' }])
     expect(takeMachineActivity('turn-2').entries).toEqual([])
   })
 
   it('a call within its run acts at each step: open and capture, both for its actor', async () => {
     const machines = await sidecar()
-    const api = await product(machines.base)
+    const api = await twoSteps(await product(machines.base))
     const pc = connector({ MACHINES_MODE: 'pc', MNDT_API: api, MNDT_ACTOR_FILE: actorFile, MNDT_GATEWAY_SECRET_FILE: secretFile(), MACHINES_TOKEN: '' })
     await publishActor(member, 'turn-3')
     pc.send(1, 'tools/call', { name: 'machine_desktop_open', arguments: { url: 'https://www.datanalysis.re', wait_ms: 50 } })
     const reply = await pc.reply(1)
     expect(failed(reply)).toBe(false)
-    expect(machines.acted).toEqual([{ identity: member, op: 'open' }, { identity: member, op: 'screenshot' }])
+    expect(machines.acted).toEqual([{ identity: member, op: 'goto' }, { identity: member, op: 'screenshot' }])
     expect(takeMachineActivity('turn-3').entries.length).toBeGreaterThan(0)
   })
 

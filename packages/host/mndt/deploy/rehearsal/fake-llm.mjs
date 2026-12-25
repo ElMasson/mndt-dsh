@@ -189,27 +189,37 @@ function contextOf(asked) {
   return `${kind} ${bounded ? 'ok' : 'ko'}`
 }
 
+/** What the agents' computer no longer does for an agent (lot 1a, 25/12), and a tool nobody serves: each asked once, whatever was offered. */
+const CLOSED_PROBE = [
+  { name: 'mcp__machine__machine_browser_click', args: { selector: 'a' } },
+  { name: 'mcp__machine__machine_browser_type', args: { selector: 'input', text: 'sonde' } },
+  { name: 'mcp__machine__machine_desktop_open', args: { url: 'https://example.org/', wait_ms: 0 } },
+  { name: 'mcp__machine__machine_terminal_run', args: { command: 'echo sonde-terminal' } },
+  { name: 'mcp__machine__machine_transfer', args: {} },
+]
+
 /**
- * The computer's probe (machine-run-bound.mjs, E of the 14th): « sonde-pc-longue »
- * in the message that mentions the agent opens a page on the actor's computer and
- * waits a long while before its capture, so the turn can be stopped meanwhile and
- * another member's turn run; once. Logged with what the call got back.
+ * The computer's probes (machine-run-bound.mjs), in the message that mentions the agent:
+ * « sonde-pc-longue » opens a page on the actor's computer, once (with « sonde-attente-<s> »,
+ * the run then holds that long, to be stopped meanwhile); « sonde-pc-fermee » asks each closed
+ * action in turn, whatever it was offered. Logged with what the calls got back.
  * @param messages - the request's messages.
- * @returns the machine_desktop_open call, or undefined.
+ * @returns the next call, or undefined.
  */
 function machineCall(messages) {
   const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
   const mention = asked.split('Message qui te mentionne').at(1) ?? ''
-  // « sonde-pc-delai »: the same, its wait past the engine's 60 s per tool call (mcp-client
-  // DEFAULT_TOOL_CALL_TIMEOUT_MS): the call times out, the turn ends while the connector still waits.
-  const late = mention.includes('sonde-pc-delai')
-  if (!mention.includes('sonde-pc-longue') && !late) return undefined
-  if (messages.some(message => message.role === 'tool')) {
-    console.log(`fake-llm machine-result: ${messages.filter(message => message.role === 'tool').map(message => textOf(message.content).replace(/\s+/g, ' ').slice(0, 200)).join(' | ')}`)
+  const closed = mention.includes('sonde-pc-fermee')
+  if (!mention.includes('sonde-pc-longue') && !closed) return undefined
+  const made = messages.filter(message => message.role === 'tool').length
+  const step = closed ? CLOSED_PROBE[made] : made === 0 ? { name: 'mcp__machine__machine_browser_open', args: { url: 'https://example.org/' } } : undefined
+  if (step === undefined) {
+    if (closed) logResults(messages, 'pcfermee')
+    else console.log(`fake-llm machine-result: ${messages.filter(message => message.role === 'tool').map(message => textOf(message.content).replace(/\s+/g, ' ').slice(0, 200)).join(' | ')}`)
     return undefined
   }
-  console.log(late ? 'fake-llm machine-open-late' : 'fake-llm machine-open')
-  return { id: 'call_pc_0', type: 'function', function: { name: 'mcp__machine__machine_desktop_open', arguments: JSON.stringify({ url: 'https://example.org/', wait_ms: late ? 75000 : 40000 }) } }
+  if (!closed) console.log('fake-llm machine-open')
+  return { id: `call_pc_${made}`, type: 'function', function: { name: step.name, arguments: JSON.stringify(step.args) } }
 }
 
 /** @param messages - the request's messages. @param tag - the probe. Logs every tool result, by the tool it answers. */

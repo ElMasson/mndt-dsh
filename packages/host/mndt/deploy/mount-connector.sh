@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Mount one MCP connector on the running workbench.
 #
-#   mount-connector.sh <serverName> <command...> [--env-file <file>] [--cwd <dir>]
-#                      [--allow <p1,p2>] [--deny <p1,p2>] [--no-restart]
+#   mount-connector.sh <serverName> <command...> --allow <p1,p2> [--deny <p1,p2>]
+#                      [--env-file <file>] [--cwd <dir>] [--no-restart]
 #   mount-connector.sh <serverName> --preset [--no-restart]
 #
 # The descriptor lands in /data/mndt/live/connectors/<serverName>.json, the
@@ -10,9 +10,10 @@
 # restarts. Secrets belong in the env file named here, which stays protected and
 # is read by the generated shell wrapper, never written into the composition.
 #
-# --allow wraps the server in the read-only proxy (mcp-proxy.mjs): only the
-# listed tools are visible and callable; --deny removes tools the allow list
-# would otherwise let through. --preset takes command, env file, non-secret
+# --allow names the tools the agents may call (a name, or a prefix ending with
+# `*`), and is required: a connector without its list opens none. The server runs
+# behind the proxy (mcp-proxy.mjs) and the host holds the same list; --deny
+# removes tools the allow list would otherwise let through. --preset takes command, env file, non-secret
 # settings and both lists from the versioned catalog (connectors/catalog.json):
 # approvals, office365, qonto, dolibarr, swing, machine.
 set -euo pipefail
@@ -33,7 +34,7 @@ if [ -z "${MNDT_PATCHFILE:-}" ] && [ ! -f "$(dirname "$RENDER")/patchfile.py" ] 
   export MNDT_PATCHFILE="$(cd "$(dirname "$0")" && pwd)/patchfile.py"
 fi
 
-usage() { echo "usage: $0 <serverName> (<command...> | --preset) [--env-file <f>] [--cwd <d>] [--allow <p,..>] [--deny <p,..>] [--no-restart] [--no-render]" >&2; exit 1; }
+usage() { echo "usage: $0 <serverName> (<command...> --allow <p,..> | --preset) [--env-file <f>] [--cwd <d>] [--deny <p,..>] [--no-restart] [--no-render]" >&2; exit 1; }
 [ $# -ge 2 ] || usage
 
 server=$1
@@ -60,6 +61,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$preset" = 0 ] && [ ${#command[@]} -eq 0 ]; then usage; fi
+if [ "$preset" = 0 ] && [ -z "${allow//[, ]/}" ]; then
+  echo "refuse : $server n'est pas monte. Nommer les outils que les agents peuvent appeler : --allow outil1,outil2 (ou un prefixe : list_*). Sans cette liste, aucun ne serait ouvert." >&2
+  exit 1
+fi
 
 mkdir -p "$CONNECTORS"
 python3 - "$CONNECTORS/$server.json" "$server" "$preset" "$CATALOG" "$env_file" "$cwd" "$allow" "$deny" "${command[@]}" <<'PY'

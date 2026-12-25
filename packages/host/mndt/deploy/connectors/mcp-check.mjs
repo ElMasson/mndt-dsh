@@ -152,7 +152,7 @@ if (listed.error !== undefined || names.length === 0) {
 }
 if (refuse !== '') {
   const answer = await request('tools/call', { name: refuse, arguments: {} })
-  const refused = answer.result?.isError === true && textOf(answer).includes('outside the read-only allow list')
+  const refused = answer.result?.isError === true && textOf(answer).includes('Je ne peux pas faire cette action depuis mndt')
   console.log(refused ? `refus ${refuse} : ok, refuse par le proxy` : `refus ${refuse} : ECHEC, l'appel n'a pas ete refuse`)
   ok &&= refused
 }

@@ -500,10 +500,11 @@ export class TaskScheduler {
         prompt,
         cwd: channelFolder(dataDir, channel.id),
         // In a channel, the agent's that the channel allows; in its requester's
-        // lane (private to them), the agent's own. The requester's personal
+        // lane (private to them), the agent's own, less the agents' computer:
+        // nobody is there to see what it opens. The requester's personal
         // connections narrow this with connectors, phase 1.
         ...(read === undefined ? {} : { read }),
-        servers: read !== undefined ? [...read.keys()].sort() : schedule.destination.kind === 'lane' ? [...agent.connectors].sort() : turnServers(agent, channel),
+        servers: read !== undefined ? [...read.keys()].sort() : schedule.destination.kind === 'lane' ? agent.connectors.filter(server => server !== 'machine').sort() : turnServers(agent, channel),
         budget: { eur: schedule.eurPerRun, price },
         signal: controller.signal,
       }).finally(() => { if (this.#engines.get(id)?.controller === controller) this.#engines.delete(id) })

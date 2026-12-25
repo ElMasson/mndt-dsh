@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 const deploy = join(import.meta.dirname, '..', 'deploy')
 const CHECK = join(deploy, 'connectors', 'mcp-check.mjs')
+// Every connector runs behind it: installed at /opt/mndt-tools in the container, this repository's here.
+const PROXY = join(deploy, 'connectors', 'mcp-proxy.mjs')
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
@@ -99,14 +101,14 @@ describe('check-connectors.sh --discover', () => {
     copyFileSync(join(deploy, 'patchfile.py'), join(app, 'gateway', 'patchfile.py'))
     const server = fakeServer(true)
     for (const name of ['office365', 'qonto', 'approvals']) {
-      writeFileSync(join(data, 'connectors', `${name}.json`), JSON.stringify({ serverName: name, command: [process.execPath, server] }))
+      writeFileSync(join(data, 'connectors', `${name}.json`), JSON.stringify({ serverName: name, command: [process.execPath, server], allow: ['list_*'] }))
     }
     const argsLog = join(root, 'args.log')
     const shim = join(root, 'exec-shim.sh')
     writeFileSync(shim, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> ${argsLog}\nargs=()\nfor a in "$@"; do [ "$a" = /opt/mndt-tools/mcp-check.mjs ] && a=${CHECK}; args+=("$a"); done\nexec "\${args[@]}"\n`)
     chmodSync(shim, 0o755)
     const run = spawnSync('bash', [join(deploy, 'tenant', 'check-connectors.sh'), 'acme', '--live', '--discover'], {
-      encoding: 'utf8', timeout: 30_000, env: { ...process.env, MNDT_ROOT: root, MNDT_CHECK_EXEC: shim, MNDT_CONNECTOR_LANDLOCK: 'off' },
+      encoding: 'utf8', timeout: 30_000, env: { ...process.env, MNDT_ROOT: root, MNDT_CHECK_EXEC: shim, MNDT_CONNECTOR_LANDLOCK: 'off', MNDT_PROXY_IN_CONTAINER: PROXY },
     })
     expect(run.status).toBe(0)
     expect(run.stdout).toContain('all checks passed')
@@ -130,14 +132,18 @@ describe('check-connectors.sh --discover', () => {
     copyFileSync(join(deploy, 'connectors', 'render-connectors.py'), join(app, 'gateway', 'render-connectors.py'))
     copyFileSync(join(deploy, 'patchfile.py'), join(app, 'gateway', 'patchfile.py'))
     const server = fakeServer(false)
-    writeFileSync(join(data, 'connectors', 'fake.json'), JSON.stringify({ serverName: 'fake', command: [process.execPath, server] }))
+    writeFileSync(join(data, 'connectors', 'fake.json'), JSON.stringify({ serverName: 'fake', command: [process.execPath, server], allow: ['list_*'] }))
+    // The proxy answers the probe itself, for the servers that never do: the check's own
+    // failure is read through a relay that does not, as a proxy of an earlier version.
+    const relay = join(root, 'relay.mjs')
+    writeFileSync(relay, "import { spawn } from 'node:child_process'\nspawn(process.argv[2], process.argv.slice(3), { stdio: 'inherit' }).on('exit', code => process.exit(code ?? 1))\n")
     // The exec prefix stands in for « docker compose exec »: the check installed
     // at /opt/mndt-tools inside the container is this repository's one here.
     const shim = join(root, 'exec-shim.sh')
     writeFileSync(shim, `#!/usr/bin/env bash\nargs=()\nfor a in "$@"; do [ "$a" = /opt/mndt-tools/mcp-check.mjs ] && a=${CHECK}; args+=("$a"); done\nexec "\${args[@]}"\n`)
     chmodSync(shim, 0o755)
     const run = spawnSync('bash', [join(deploy, 'tenant', 'check-connectors.sh'), 'acme', '--discover'], {
-      encoding: 'utf8', timeout: 30_000, env: { ...process.env, MNDT_ROOT: root, MNDT_CHECK_EXEC: shim, MNDT_CONNECTOR_LANDLOCK: 'off' },
+      encoding: 'utf8', timeout: 30_000, env: { ...process.env, MNDT_ROOT: root, MNDT_CHECK_EXEC: shim, MNDT_CONNECTOR_LANDLOCK: 'off', MNDT_PROXY_IN_CONTAINER: relay },
     })
     expect(run.stdout).toContain('== fake')
     expect(run.stdout).toContain('sonde server/discover : ECHEC')

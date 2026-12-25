@@ -1,10 +1,10 @@
 {
-  "_comment": "The agents of a new tenant (agentic Slack, lot 1), declared by seed-team.sh through the API as the owner. ${VAR} is read from the tenant's model.env; an agent whose model stays empty is skipped, never declared with a guess. Connectors are MCP server names of connectors/catalog.json.",
+  "_comment": "The agents of a new tenant (agentic Slack, lot 1), declared by seed-team.sh through the API as the owner. ${VAR} is read from the tenant's model.env; an agent whose model stays empty is skipped, never declared with a guess. Connectors are MCP server names of connectors/catalog.json; the agents' computer (machine) is never given by default, an owner or an admin ticks it.",
   "agents": [
     {
       "handle": "assistant", "name": "Assistant",
       "provider": "scaleway-genapi", "model": "deepseek-v4.1-flash",
-      "connectors": ["office365", "qonto", "dolibarr", "swing", "machine"],
+      "connectors": ["office365", "qonto", "dolibarr", "swing"],
       "eurPerMonth": 5
     },
     {

@@ -68,22 +68,20 @@ for server in $EXPECTED_CONNECTORS; do
   check "connecteur $server monte" "\"server\":\"$server\"" "$connectors"
 done
 
-# Read-only connectors: every descriptor that carries an allow list must be
-# wrapped by the proxy, and the deployed proxy must refuse a write on its own.
+# Every connector must be wrapped by the proxy, with or without a list of its
+# tools (without one, it opens none), and the deployed proxy must refuse a write on its own.
 for descriptor in "$LIVE"/connectors/*.json; do
   [ -f "$descriptor" ] || continue
   name=$(basename "$descriptor" .json)
-  if grep -q '"allow"' "$descriptor"; then
-    row=$(grep -A8 "id: mcp-$name\$" "$LIVE/home/profiles/web/cordis.patch.yml" 2>/dev/null | tr -d '\n')
-    check "connecteur $name derriere le proxy" 'mcp-proxy.mjs' "$row"
-  fi
+  row=$(grep -A8 "id: mcp-$name\$" "$LIVE/home/profiles/web/cordis.patch.yml" 2>/dev/null | tr -d '\n')
+  check "connecteur $name derriere le proxy" 'mcp-proxy.mjs' "$row"
 done
 if command -v docker >/dev/null 2>&1 && docker inspect "$WORKBENCH_CONTAINER" >/dev/null 2>&1; then
   stub='process.stdin.on("data",d=>{for(const l of String(d).split("\n").filter(Boolean)){const m=JSON.parse(l);process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{content:[{type:"text",text:"stub reached"}]}})+"\n")}})'
   refused=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dolibarr_raw_api","arguments":{}}}' \
     | timeout 10 docker exec -i -e MCP_PROXY_ALLOW='get_*' -e MCP_PROXY_DENY=dolibarr_raw_api "$WORKBENCH_CONTAINER" \
       node /opt/mndt-tools/mcp-proxy.mjs node -e "$stub" 2>/dev/null | head -1)
-  check "proxy deploye refuse une ecriture" 'outside the read-only allow list' "$refused"
+  check "proxy deploye refuse une ecriture" 'Je ne peux pas faire cette action depuis mndt' "$refused"
 fi
 
 # LLM routes (agentic Slack): rendered in the home patch, keys by reference only.

@@ -3,6 +3,7 @@
  * doubled, nor skipped, nor run twice on the day of the passage; it reads the
  * mounted connectors by their reading tools only, whatever else they can do.
  */
+import type { OpenTools } from '../src/tool-policy.ts'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,13 @@ import { createMndtApi } from '../src/api.ts'
 import { hideOutsidePolicy, readingPolicy, toolRefusal } from '../src/tool-policy.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
+
+/** What the connectors of these tests open: more than what reads, on purpose. */
+const OPEN: OpenTools = new Map([
+  ['approvals', { allow: ['request_approval'], deny: [] }],
+  ['crm', { allow: ['list_*', 'get_contact', 'update_contact'], deny: [] }],
+  ['workbench_facts', { allow: ['workbench_facts'], deny: [] }],
+])
 
 const ZONE = 'Indian/Reunion'
 const owner = 'duke@datanalysis.re'
@@ -194,14 +202,14 @@ describe('what it reads, and how it is played', () => {
     expect(run?.prompt).toContain('workbench_facts (non monté sur cet espace)')
     const message = (await b.service.snapshot()).messages?.find(candidate => candidate.mission?.kind === 'scheduled')
     expect(message?.mission).toMatchObject({ title: 'Briefing du matin', toolsUnavailable: ['workbench_facts'], model: 'scaleway-genapi/glm-5.3' })
-    const facts = await bench(AUTOMATION, { workbench_facts: ['*'] })
+    const facts = await bench(AUTOMATION, { workbench_facts: ['workbench_facts'] })
     await facts.pass(reunion(1, 7, 31))
     expect(facts.runs[0]?.servers).toEqual(['workbench_facts'])
     expect(facts.runs[0]?.prompt).not.toContain('non monté')
   })
 
   it('by the tools, not the name: a connector that also writes brings its reading tools alone; one that declares none brings nothing', () => {
-    const policy = readingPolicy(new Map([['crm', ['list_*', 'get_contact']]]))
+    const policy = readingPolicy(new Map([['crm', ['list_*', 'get_contact']]]), OPEN)
     const open = (name: string) => toolRefusal(name, policy) === undefined
     expect(['mcp__crm__list_deals', 'mcp__crm__get_contact', 'mcp__approvals__request_approval'].every(open)).toBe(true)
     expect(['mcp__crm__get_contact_and_delete', 'mcp__crm__update_contact', 'mcp__crm__delete_deal', 'mcp__mail__list_all', 'mcp__machine__machine_terminal_run', 'bash'].filter(open)).toEqual([])
@@ -209,15 +217,15 @@ describe('what it reads, and how it is played', () => {
 
   it('the model never sees a tool that writes: the list sent to the engine is cut by the same rule as the call', () => {
     const schemas = ['mcp__crm__list_deals', 'mcp__crm__update_contact', 'mcp__crm__delete_deal', 'mcp__mail__send_mail', 'mcp__approvals__request_approval',
-      'mcp__workbench_facts__get_facts', 'mcp__machine__machine_terminal_run', 'bash', 'read_file'].map(name => ({ name }))
+      'mcp__workbench_facts__workbench_facts', 'mcp__machine__machine_terminal_run', 'bash', 'read_file'].map(name => ({ name }))
     let allowed: readonly string[] | undefined
     const tools = {
       schemas: () => schemas,
       restrict: (filter: { allow?: readonly string[] }) => { allowed = filter.allow; return () => undefined },
       guard: () => () => undefined,
     }
-    hideOutsidePolicy(tools, readingPolicy(new Map([['crm', ['list_*']], ['workbench_facts', ['*']]])), {})
-    expect(allowed).toEqual(['mcp__crm__list_deals', 'mcp__approvals__request_approval', 'mcp__workbench_facts__get_facts'])
+    hideOutsidePolicy(tools, readingPolicy(new Map([['crm', ['list_*']], ['workbench_facts', ['workbench_facts']]]), OPEN), {})
+    expect(allowed).toEqual(['mcp__crm__list_deals', 'mcp__approvals__request_approval', 'mcp__workbench_facts__workbench_facts'])
   })
 
   it('the descriptors\' reading lists: the catalog\'s alone, never the machine; a broken or absent one brings nothing', () => {
@@ -232,7 +240,7 @@ describe('what it reads, and how it is played', () => {
     put('brisk', '{')
     put('joker', { read: ['.*', 'a|b'] })
     put('workbench_facts', { command: ['node'] })
-    expect([...readingTools(folder)].sort()).toEqual([['qonto', ['list_*']], ['workbench_facts', ['*']]])
+    expect([...readingTools(folder)].sort()).toEqual([['qonto', ['list_*']], ['workbench_facts', ['workbench_facts']]])
   })
 
   it('the catalog: what @briefing reads is every connector that declares reading tools, all of them let through by its own list', () => {

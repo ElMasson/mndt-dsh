@@ -52,6 +52,7 @@ import type { GrantSource } from './policy.ts'
 import { mandateState, missionRefusal } from './mandates.ts'
 import type { PageState } from './types.ts'
 import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
+import { ACTION_CLOSED } from './tool-policy.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur, usedWhenStopped } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
@@ -95,6 +96,8 @@ export interface ConnectorInfo {
   readonly module: string
   readonly server: string
   readonly enabled: boolean
+  /** Why it opens no tool to the agents (CONNECTOR_CLOSED); absent when it opens some. */
+  readonly closed?: string
 }
 
 /** What the API needs. */
@@ -2334,6 +2337,12 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (kind !== 'browser' && kind !== 'desktop' && kind !== 'terminal') {
           return respond(400, { error: 'kind must be browser, desktop or terminal', code: 'machine-invalid' })
         }
+        // An action that can send, pay, publish or change something is refused here,
+        // whoever asks and whatever tool asked for it: a click, a key, a text typed, a
+        // command, the desktop. No card is bound to what such an action does yet.
+        if (kind !== 'browser' || typeof input.op !== 'string' || !MACHINE_OPEN_OPERATIONS.includes(input.op)) {
+          return respond(403, { error: ACTION_CLOSED, code: 'machine-action-closed' })
+        }
         // The operation's own fields only: never an identity, never a kind smuggled twice.
         const operation: Record<string, unknown> = {}
         for (const key of MACHINE_OPERATION_FIELDS) if (input[key] !== undefined) operation[key] = input[key]
@@ -3056,6 +3065,8 @@ const MACHINE_CALL_MS = 90_000
 
 /** The fields of one action a turn sends its actor's computer (browser, desktop or terminal). */
 const MACHINE_OPERATION_FIELDS = ['op', 'url', 'selector', 'text', 'key', 'x', 'y', 'full', 'command', 'timeoutSeconds'] as const
+/** What a turn may do on its actor's computer: open a page, read it, capture it, close it. Any other operation is refused. */
+const MACHINE_OPEN_OPERATIONS: readonly string[] = ['goto', 'text', 'screenshot', 'status', 'stop', 'close']
 const MACHINE_STATES = ['stopped', 'starting', 'running', 'stopping'] as const
 
 /**
