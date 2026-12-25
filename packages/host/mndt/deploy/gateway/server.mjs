@@ -52,8 +52,18 @@ const SHELL_PREFIX = '/dsh'
  * Unicode characters onto ASCII ones, such as the Kelvin sign onto k), then compared lower-cased.
  */
 function isOwner(value) {
+  const email = plainEmail(value)
+  return OWNER !== '' && email !== '' && email.toLowerCase() === OWNER
+}
+
+/**
+ * @param value - an e-mail header the proxy signed.
+ * @returns the value trimmed when it is printable ASCII only (the API's isPlainAscii,
+ * src/core/address.ts), '' otherwise. isOwner and the members route share this one copy.
+ */
+function plainEmail(value) {
   const email = value.trim()
-  return OWNER !== '' && /^[\x21-\x7e]+$/.test(email) && email.toLowerCase() === OWNER
+  return /^[\x21-\x7e]+$/.test(email) ? email : ''
 }
 // The sign-on proxy's key (oauth2-proxy `signature_key`, a file outside /state).
 // The gateway serves only requests the proxy signed (GAP-Signature): a request
@@ -604,8 +614,8 @@ async function relayMemberChange(req, res, target) {
     answerJson(res, 413, { code: 'too-large', error: 'the request is too large' })
     return
   }
-  const raw = firstHeader(req.headers['x-forwarded-email']).trim()
-  if (raw === '' || !/^[\x21-\x7e]+$/.test(raw)) {
+  const raw = plainEmail(firstHeader(req.headers['x-forwarded-email']))
+  if (raw === '') {
     answerJson(res, 401, { code: 'no-identity', error: 'no proven identity' })
     return
   }

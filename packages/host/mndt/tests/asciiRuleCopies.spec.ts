@@ -6,7 +6,8 @@ import { isPlainAscii } from '../src/core/address.ts'
 /**
  * The plain-ASCII rule for a person's e-mail exists in three places: the API
  * (src/core/address.ts) and twice in the gateway (deploy/gateway/server.mjs:
- * the OWNER warning and isOwner), which runs as plain Node outside the
+ * the OWNER warning and plainEmail, which isOwner and the members route share),
+ * which runs as plain Node outside the
  * package. The copies must give the same verdicts, or a spelling admitted by
  * one would be refused by the other (#75 review).
  */
