@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -141,27 +141,150 @@ describe('create-tenant.sh and the proxy', { timeout: 60_000 }, () => {
     expect(proxyConf(root)).toBe(first)
   })
 
-  it('recreates the proxy when only the list changed, and writes the list 640', () => {
+  it('never recreates the proxy for the list alone (the members service changes it), and writes the list 640', () => {
     const root = rootWithEntra()
     expect(create(root).status).toBe(0)
     const first = proxyConf(root)
-    const grants = join(root, 'data/mndt/datanalysis/live/grants.json')
+    const grants = join(root, 'data/mndt/datanalysis/members/grants.json')
     writeFileSync(grants, JSON.stringify({ grants: [row(owner, 'owner'), row('smarion@datanalysis.re')] }))
     expect(create(root).status).toBe(0)
-    expect(readFileSync(join(root, 'etc/mndt/datanalysis/authenticated_emails'), 'utf8')).toBe(`${LIST_HEADER}duke@datanalysis.re\nsmarion@datanalysis.re\n`)
-    expect(proxyConf(root)).not.toBe(first)
-    expect(statSync(join(root, 'etc/mndt/datanalysis/authenticated_emails')).mode & 0o777).toBe(0o640)
+    expect(readFileSync(join(root, 'etc/mndt/datanalysis/signin/authenticated_emails'), 'utf8')).toBe(`${LIST_HEADER}duke@datanalysis.re\nsmarion@datanalysis.re\n`)
+    expect(proxyConf(root)).toBe(first)
+    expect(statSync(join(root, 'etc/mndt/datanalysis/signin/authenticated_emails')).mode & 0o777).toBe(0o640)
+  })
+
+  it('moves an older tenant\'s role table to the members folder once, byte for byte; the old one renamed, never a source again', () => {
+    const root = rootWithEntra()
+    const live = join(root, 'data/mndt/datanalysis/live')
+    mkdirSync(live, { recursive: true })
+    const older = `${JSON.stringify({ grants: [row(owner, 'owner'), { ...row('smarion@datanalysis.re'), domains: ['rh'], domainsVersion: 2 }] }, null, 1)}\n`
+    writeFileSync(join(live, 'grants.json'), older)
+    const run = create(root)
+    expect(run.status).toBe(0)
+    expect(run.stdout).toContain('the role table moved')
+    const members = join(root, 'data/mndt/datanalysis/members/grants.json')
+    expect(readFileSync(members, 'utf8')).toBe(older)
+    expect(statSync(members).mode & 0o777).toBe(0o600)
+    expect(statSync(join(root, 'data/mndt/datanalysis/members')).mode & 0o777).toBe(0o700)
+    expect(existsSync(join(live, 'grants.json'))).toBe(false)
+    expect(readFileSync(join(live, 'grants.json.moved-to-members'), 'utf8')).toBe(older)
+    expect(existsSync(join(root, 'data/mndt/datanalysis/members-moved'))).toBe(true)
+    expect(readFileSync(join(root, 'etc/mndt/datanalysis/signin/authenticated_emails'), 'utf8')).toContain('smarion@datanalysis.re')
+    // An old table that comes back (a restored state) is never read: the script stops (N4), the members' one stays.
+    writeFileSync(join(live, 'grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
+    expect(create(root).status).toBe(1)
+    expect(readFileSync(members, 'utf8')).toBe(older)
+    expect(readFileSync(join(root, 'etc/mndt/datanalysis/signin/authenticated_emails'), 'utf8')).not.toContain('former@')
+  })
+
+  it('once moved, a missing table stops the script: never made again, never taken from the state', () => {
+    const root = rootWithEntra()
+    expect(create(root).status).toBe(0)
+    const members = join(root, 'data/mndt/datanalysis/members/grants.json')
+    rmSync(members)
+    const run = create(root)
+    expect(run.status).toBe(1)
+    expect(run.stderr).toContain('is missing, after its move')
+    expect(existsSync(members)).toBe(false)
+    // An old table in the state is never taken instead: the script stops on it too.
+    writeFileSync(join(root, 'data/mndt/datanalysis/live/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
+    expect(create(root).status).toBe(1)
+    expect(existsSync(members)).toBe(false)
+  })
+
+  it('N5: a refused table touches no key: nothing written before every refusal is passed', () => {
+    const root = rootWithEntra()
+    const live = join(root, 'data/mndt/datanalysis/live')
+    mkdirSync(live, { recursive: true })
+    writeFileSync(join(live, 'grants.json'), '{ "grants": [ ')
+    expect(create(root).status).toBe(1)
+    for (const key of ['etc/mndt/datanalysis/gateway_secret', 'etc/mndt/datanalysis/cookie_secret', 'etc/mndt/datanalysis/machines_token', 'etc/mndt-members/datanalysis/members_key']) {
+      expect(existsSync(join(root, key)), key).toBe(false)
+    }
+  })
+
+  it('N4: the old table back in the state after the move (a way back) stops the script, saying what to do', () => {
+    const root = rootWithEntra()
+    expect(create(root).status).toBe(0)
+    const members = join(root, 'data/mndt/datanalysis/members/grants.json')
+    const before = readFileSync(members, 'utf8')
+    const live = join(root, 'data/mndt/datanalysis/live/grants.json')
+    writeFileSync(live, JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
+    const run = create(root)
+    expect(run.status).toBe(1)
+    expect(run.stderr).toContain('as after a way back')
+    expect(run.stderr).toContain('are not erased')
+    expect(run.stderr).toContain('remove them again from Réglages > Membres')
+    expect(run.stderr).toContain('mv /data/mndt/datanalysis/live/grants.json /data/mndt/datanalysis/live/grants.json.moved-to-members')
+    expect(readFileSync(members, 'utf8')).toBe(before)
+    expect(existsSync(live)).toBe(true)
+  })
+
+  it('refuses an old table that is a symbolic link, or not a role table, and moves nothing', () => {
+    for (const make of [
+      (live: string) => { writeFileSync(join(live, 'elsewhere.json'), JSON.stringify({ grants: [] })); symlinkSync(join(live, 'elsewhere.json'), join(live, 'grants.json')) },
+      (live: string) => { writeFileSync(join(live, 'grants.json'), '{ "grants": [ ') },
+      (live: string) => { writeFileSync(join(live, 'grants.json'), '{ "rows": [] }') },
+    ]) {
+      const root = rootWithEntra()
+      const live = join(root, 'data/mndt/datanalysis/live')
+      mkdirSync(live, { recursive: true })
+      make(live)
+      const run = create(root)
+      expect(run.status).toBe(1)
+      expect(run.stderr).toMatch(/not a regular file|not a role table/)
+      expect(existsSync(join(root, 'data/mndt/datanalysis/members/grants.json'))).toBe(false)
+      expect(existsSync(join(root, 'data/mndt/datanalysis/members-moved'))).toBe(false)
+    }
+  })
+
+  it('renders the members service: its key for the gateway and itself alone, its folders, the workbench reading only', () => {
+    const root = rootWithEntra()
+    expect(create(root, '--email-domains', 'datanalysis.re,duke-analytics.com').status).toBe(0)
+    const compose = readFileSync(join(root, 'opt/mndt/datanalysis/docker-compose.yml'), 'utf8')
+    expect(statSync(join(root, 'etc/mndt-members/datanalysis/members_key')).mode & 0o777).toBe(0o400)
+    expect(statSync(join(root, 'etc/mndt-members/datanalysis')).mode & 0o777).toBe(0o700)
+    expect(readFileSync(join(root, 'etc/mndt-members/datanalysis/members_key'), 'utf8').trim()).toMatch(/^[0-9a-f]{64}$/)
+    // Never in the folder the proxy mounts whole (it runs as the service's uid).
+    expect(existsSync(join(root, 'etc/mndt/datanalysis/members_key'))).toBe(false)
+    const service = (name: string) => compose.slice(compose.indexOf(`\n  ${name}:\n`), compose.indexOf('\n\n  ', compose.indexOf(`\n  ${name}:\n`) + 1))
+    const members = service('members')
+    expect(service('proxy')).not.toContain('mndt-members')
+    expect(service('members')).toContain('- /etc/mndt-members/datanalysis/members_key:/run/secrets/mndt-members:ro')
+    expect(members).toContain('user: "65532:65532"')
+    expect(members).toContain('read_only: true')
+    expect(members).toContain('MEMBERS_EMAIL_DOMAINS: "datanalysis.re,duke-analytics.com"')
+    expect(members).toContain('MEMBERS_OWNER: duke@datanalysis.re')
+    expect(members).toContain('- /data/mndt/datanalysis/members:/members\n')
+    expect(members).toContain('- /etc/mndt/datanalysis/signin:/signin\n')
+    expect(members).toContain('ingress:')
+    expect(members).not.toContain('front')
+    expect(service('gateway')).toContain('MEMBERS_KEY_FILE: "/run/secrets/mndt-members"')
+    expect(service('gateway')).toContain('PUBLIC_ORIGIN: "https://equipe.datanalysis.re"')
+    // The workbench never holds the key, and reads the table and the list read-only.
+    const workbench = service('workbench')
+    expect(workbench).not.toContain('members_key')
+    expect(workbench).toContain('/data/mndt/datanalysis/members:/run/mndt-members:ro')
+    expect(workbench).toContain('/etc/mndt/datanalysis/signin:/run/mndt-signin:ro')
+    expect(workbench).toContain('DSH_MNDT_MEMBERS_SERVICE: "1"')
+  })
+
+  it('refuses mail domains that are not a list of domains', () => {
+    const root = rootWithEntra()
+    const run = create(root, '--email-domains', 'datanalysis.re|x')
+    expect(run.status).toBe(1)
+    expect(run.stderr).toContain('--email-domains')
   })
 
   it('writes nothing of the proxy when a step before it fails (a patch that does not parse)', () => {
     const root = rootWithEntra()
     expect(create(root).status).toBe(0)
     const cfg = join(root, 'etc/mndt/datanalysis/oauth2.cfg')
-    const list = join(root, 'etc/mndt/datanalysis/authenticated_emails')
+    const list = join(root, 'etc/mndt/datanalysis/signin/authenticated_emails')
     const compose = join(root, 'opt/mndt/datanalysis/docker-compose.yml')
     writeFileSync(cfg, 'previous configuration\n')
     const before = [readFileSync(list, 'utf8'), readFileSync(compose, 'utf8')]
-    writeFileSync(join(root, 'data/mndt/datanalysis/live/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('smarion@datanalysis.re')] }))
+    writeFileSync(join(root, 'data/mndt/datanalysis/members/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('smarion@datanalysis.re')] }))
     writeFileSync(join(root, 'data/mndt/datanalysis/live/home/cordis.patch.yml'), '- id: [unclosed\n')
     const failed = create(root)
     expect(failed.status).not.toBe(0)
@@ -185,7 +308,7 @@ describe('create-tenant.sh and the proxy', { timeout: 60_000 }, () => {
     expect(rerun.stdout).toContain('option --org-name differs from the previous run: was « DATANALYSIS SAS », now « DATANALYSIS »')
     expect(rerun.stdout).toContain('option --env differs from the previous run: was « prod », now «  »')
     expect(create(root).stdout).not.toContain('differs from the previous run')
-    expect(rerun.stdout).toContain('render-authenticated-emails.py /data/mndt/datanalysis/live/grants.json /etc/mndt/datanalysis/authenticated_emails')
+    expect(rerun.stdout).toContain('the members service writes /data/mndt/datanalysis/members/grants.json and the sign-in list')
   })
 
   it('keeps the previous compose when its render fails after the configuration', () => {
@@ -209,7 +332,7 @@ describe('create-tenant.sh and the proxy', { timeout: 60_000 }, () => {
     expect(create(root).status).toBe(0)
     const cfg = join(root, 'etc/mndt/datanalysis/oauth2.cfg')
     writeFileSync(cfg, 'previous configuration\n')
-    writeFileSync(join(root, 'data/mndt/datanalysis/live/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('x@gmail.com')] }))
+    writeFileSync(join(root, 'data/mndt/datanalysis/members/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('x@gmail.com')] }))
     const refused = create(root)
     expect(refused.status).not.toBe(0)
     expect(readFileSync(cfg, 'utf8')).toBe('previous configuration\n')

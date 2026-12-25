@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MemoryStore } from '../src/core/store.ts'
-import { WorkbenchService } from '../src/core/service.ts'
+import { MissionStopped, usedWhenStopped, WorkbenchService } from '../src/core/service.ts'
 
 /** A service with a predictable clock and ids. */
 function bench(): WorkbenchService {
@@ -75,6 +75,18 @@ describe('missions', () => {
     expect(stored?.status).toBe('failed')
     expect(stored).toMatchObject({ error: 'Le modèle n’a pas répondu.', reasonKind: 'no-answer' })
     expect(await workbench.listBriefs()).toHaveLength(0)
+  })
+
+  it('a mission stopped because its person left says so, and keeps what it used', async () => {
+    const workbench = new WorkbenchService({ store: new MemoryStore(), warn: () => undefined })
+    const mission = await workbench.createMission({ kind: 'account-review', prompt: 'Review', createdBy: owner })
+    await workbench.startMission(mission.id, 'session-1')
+    const stopped = new MissionStopped({ input: 100_000, output: 1000, cacheRead: 0, cacheWrite: 0 }, 0.101)
+    const failed = await workbench.failMission(mission.id, stopped.message, usedWhenStopped(stopped))
+    expect(failed).toMatchObject({
+      status: 'failed', reasonKind: 'cancelled', error: 'Arrêté : la personne qui l’a lancé n’a plus accès à cet espace.',
+      tokens: { input: 100_000, output: 1000 }, eur: 0.101,
+    })
   })
 
   it('serves the host\'s sentence for a failure, and gives the runtime\'s words to the operator\'s log only', async () => {

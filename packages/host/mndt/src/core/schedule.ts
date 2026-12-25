@@ -33,6 +33,16 @@ export interface ScheduleProposal {
 /** Why a task is paused when no person paused it. */
 export type SchedulePauseReason = 'failures' | 'agent-retired' | 'agent-left' | 'requester-left' | 'owner'
 
+/**
+ * Why a slot's run waits instead of running: another request of its agent in flight may
+ * reach its ceiling, or the roles cannot be read. Written on the task (never in memory
+ * only), so a restart keeps it and the screen says it.
+ */
+export type ScheduleWaitReason = 'in-flight' | 'roles-unreadable'
+
+/** How long a slot's run may wait: past it (or once the next slot came), it is not run, said. */
+export const MAX_SCHEDULE_WAIT_MS = 24 * 60 * 60 * 1000
+
 /** A scheduled task, as the state keeps it. */
 export interface Schedule extends ScheduleProposal {
   readonly id: string
@@ -62,6 +72,17 @@ export interface Schedule extends ScheduleProposal {
   readonly lastSlotAt?: string
   /** A run started and not yet published: a restart that cut it is said on the next pass. */
   readonly runningSince?: string
+  /**
+   * A slot's run due and not run yet, and why: run once, at a later pass, when its reason is
+   * gone (several slots due: one catch-up). Written once when it starts waiting; gone when
+   * the run is published or refused, when the task is paused or deleted.
+   */
+  readonly waiting?: { readonly slotAt: string; readonly reason: ScheduleWaitReason; readonly since: string }
+  /**
+   * The last slot that waited and was never run, and why: past its bound (MAX_SCHEDULE_WAIT_MS,
+   * or the next slot came and went), or a later slot took its place. Kept, dated, until another.
+   */
+  readonly notRun?: { readonly slotAt: string; readonly reason: ScheduleWaitReason; readonly at: string }
   readonly missed?: number
   readonly failures?: number
   /**

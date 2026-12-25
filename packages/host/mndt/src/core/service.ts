@@ -9,7 +9,7 @@
  */
 import { DirectRefusal, Refusal } from './refusal.ts'
 import { ScheduleRefusal } from './schedule.ts'
-import type { Schedule, ScheduleCadence, ScheduleProposal } from './schedule.ts'
+import type { Schedule, ScheduleCadence, ScheduleProposal, ScheduleWaitReason } from './schedule.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { coordinationAgents, DIRECT_CARDS, emptyState, isMissionKind, needsApproval } from './types.ts'
 import type {
@@ -47,7 +47,7 @@ import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, Con
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
-import { runsOf, SLUG, freeSlug, mentionsOf, slugOf } from './conversation.ts'
+import { runsOf, SLUG, freeSlug, mentionsOf, slugOf, spentThisMonth } from './conversation.ts'
 import { isPlainAscii } from './address.ts'
 
 /**
@@ -489,7 +489,30 @@ export class UnreadableApproval extends Refusal {
   }
 }
 
+/** The reason a mission fails with when the person who started it left the space (runner.ts throws it). */
+export const MISSION_REQUESTER_LEFT = 'stopped: the person who started it left the space'
+
+/** A mission stopped because its person left, with what it had used (as reported: its last message, cut, is not in it). */
+export class MissionStopped extends Error {
+  readonly tokens: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number }
+  readonly eur?: number
+  constructor(tokens: MissionStopped['tokens'], eur?: number) {
+    super(MISSION_REQUESTER_LEFT)
+    this.name = 'MissionStopped'
+    this.tokens = tokens
+    if (eur !== undefined) this.eur = eur
+  }
+}
+
 /**
+ * @param error - what a mission's run threw.
+ * @returns what it used when it was stopped, for failMission; nothing for any other failure.
+ */
+export function usedWhenStopped(error: unknown): { readonly tokens?: Mission['tokens']; readonly eur?: number } | undefined {
+  if (!(error instanceof MissionStopped) || error.tokens.input + error.tokens.output === 0) return undefined
+  return { tokens: error.tokens, ...(error.eur === undefined ? {} : { eur: error.eur }) }
+}
+
 /**
  * The kind of a mission's failure, read from the host's own wording of it (the
  * runner's and the service's messages, a technical format, not a judgment):
@@ -499,6 +522,7 @@ export class UnreadableApproval extends Refusal {
  */
 export function missionFailureKind(reason: string): MissionFailureKind {
   if (reason.startsWith('cancelled by ')) return 'cancelled'
+  if (reason === MISSION_REQUESTER_LEFT) return 'cancelled'
   if (reason.startsWith('outils indisponibles')) return 'tools'
   if (reason.startsWith('le coût de la mission a atteint sa borne')) return 'budget'
   if (reason.startsWith(ROUTE_UNREACHABLE)) return 'route-unreachable'
@@ -883,7 +907,7 @@ export class WorkbenchService {
    * @param reason - why it failed; an empty reason is refused.
    * @returns the failed mission.
    */
-  failMission(id: string, reason: string): Promise<Mission> {
+  failMission(id: string, reason: string, used?: { readonly tokens?: Mission['tokens']; readonly eur?: number }): Promise<Mission> {
     // An empty reason (an error thrown without a message) must not leave the
     // mission running: it fails with a reason of its own, said as « failed ».
     const detail = reason.trim() === '' ? 'the run failed without a reason' : reason.trim()
@@ -893,10 +917,16 @@ export class WorkbenchService {
       if (mission.status === 'done' || mission.status === 'failed') throw new Refusal(`mission ${id} already ${mission.status}`)
       const at = this.#at()
       const kind = missionFailureKind(detail)
-      const sentence = failureSentence(kind, undefined, detail.startsWith('interrupted by a workbench restart'))
+      const sentence = detail === MISSION_REQUESTER_LEFT
+        ? 'arrêté : la personne qui l’a lancé n’a plus accès à cet espace.'
+        : failureSentence(kind, undefined, detail.startsWith('interrupted by a workbench restart'))
       // The runtime's own words, for the operator only (web.log): never served.
       this.#options.warn?.(`mndt: mission ${id} (${mission.kind}) failed: ${detail}`)
-      const next: Mission = { ...mission, status: 'failed', finishedAt: at, error: asError(sentence), reasonKind: kind }
+      // What it used before it was cut counts, as a turn's (a stopped mission).
+      const next: Mission = {
+        ...mission, status: 'failed', finishedAt: at, error: asError(sentence), reasonKind: kind,
+        ...(used?.tokens === undefined ? {} : { tokens: used.tokens }), ...(used?.eur === undefined ? {} : { eur: used.eur }),
+      }
       const missions = state.missions.map(candidate => (candidate.id === id ? next : candidate))
       const published = this.#inLane({ ...state, missions }, next, failedLine(sentence), at, kind)
       return {
@@ -1392,7 +1422,8 @@ export class WorkbenchService {
       if (change === 'delete' && schedule.kind === 'briefing') throw new ScheduleRefusal('briefing-is-kept', 'le briefing de l’espace se suspend, il ne se supprime pas')
       if (change === 'delete') {
         // Kept, never served: its journal lines keep their readers.
-        const gone: Schedule = { ...schedule, state: 'paused', deletedAt: at, deletedBy: actor.trim() }
+        const { waiting: _deleted, ...kept } = schedule
+        const gone: Schedule = { ...kept, state: 'paused', deletedAt: at, deletedBy: actor.trim() }
         return {
           state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? gone : candidate)) },
           event: { at, actor: actor.trim(), action: 'schedule.deleted', subject: id, detail: schedule.title },
@@ -1403,7 +1434,8 @@ export class WorkbenchService {
       // host's reason (three failures, an agent gone), nor repeats itself.
       if (change === 'pause' && schedule.state === 'paused') return { state, event: [], value: schedule }
       if (change === 'resume' && schedule.state === 'active') return { state, event: [], value: schedule }
-      const { pausedBecause: _was, ...rest } = schedule
+      // A pause, by hand, ends a wait: the slot is not run later.
+      const { pausedBecause: _was, waiting: _wait, ...rest } = schedule
       const next: Schedule = change === 'pause'
         ? { ...rest, state: 'paused', pausedBecause: 'owner' }
         // Resumed from now: the slots that fell while it was paused are not missed, they were paused.
@@ -1459,7 +1491,8 @@ export class WorkbenchService {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
       if (schedule === undefined || schedule.state !== 'active') return { state, event: [], value: undefined }
       // A run reserved and not started (it was checked again just before) is not cut: it never began.
-      const { runningSince: _never, ...rest } = schedule
+      // A slot's run waiting goes too: a departure or a pause is never caught up.
+      const { runningSince: _never, waiting: _wait, ...rest } = schedule
       const next: Schedule = { ...rest, state: 'paused', pausedBecause: reason }
       const at = this.#at()
       return {
@@ -1546,6 +1579,58 @@ export class WorkbenchService {
     })
   }
 
+  /**
+   * A slot's run starts waiting (another request of its agent in flight, roles unreadable):
+   * written once. Already waiting for this slot: nothing written, unless its reason changed.
+   * A later slot comes and waits too (C on 2013b1977d): the earlier one is noted not run, once
+   * (`notRun`, counted missed), and the later one waits in its place with its own `since`: only
+   * the last slot due is caught up. A paused or deleted task never waits.
+   * @param id - the task. @param slotAt - the slot due. @param reason - why it waits.
+   * @returns the task as it now is, or undefined when it cannot wait.
+   */
+  waitScheduleRun(id: string, slotAt: string, reason: ScheduleWaitReason): Promise<Schedule | undefined> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
+      if (schedule === undefined || schedule.state !== 'active') return { state, event: [], value: undefined }
+      const earlier = schedule.waiting
+      const same = earlier?.slotAt === slotAt
+      if (same && earlier.reason === reason && schedule.runningSince === undefined) return { state, event: [], value: schedule }
+      const at = this.#at()
+      // Its mark of a run reserved goes in the same write: one write when it starts waiting.
+      const { runningSince: _never, ...rest } = schedule
+      const waiting = { slotAt, reason, since: same ? earlier.since : at }
+      const passed = earlier === undefined || same
+        ? {}
+        : { notRun: { slotAt: earlier.slotAt, reason: earlier.reason, at }, missed: (schedule.missed ?? 0) + 1 }
+      const next: Schedule = { ...rest, ...passed, waiting }
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at, actor: 'mndt', action: 'schedule.waiting', subject: id, detail: reason },
+        value: next,
+      }
+    })
+  }
+
+  /**
+   * A slot's run that waited past its bound: not run, said on the task, counted missed.
+   * @param id - the task. @returns the task, or undefined when it was not waiting.
+   */
+  endScheduleWait(id: string): Promise<Schedule | undefined> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
+      if (schedule?.waiting === undefined) return { state, event: [], value: undefined }
+      const at = this.#at()
+      const { waiting, ...rest } = schedule
+      const notRun = { slotAt: waiting.slotAt, reason: waiting.reason, at }
+      const next: Schedule = { ...rest, notRun, missed: (schedule.missed ?? 0) + 1 }
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at, actor: 'mndt', action: 'schedule.missed', subject: id, detail: `waited past its bound: ${waiting.reason}` },
+        value: next,
+      }
+    })
+  }
+
   /** A run launched by hand that did not start: its mark never outlives it. @param id - the task. */
   clearScheduleRun(id: string): Promise<void> {
     return this.#write((state) => {
@@ -1588,11 +1673,14 @@ export class WorkbenchService {
    * @param at - when it was refused.
    * @returns the task.
    */
-  recordScheduleRefusal(id: string, at: string): Promise<Schedule | undefined> {
+  recordScheduleRefusal(id: string, at: string, endsWait = true): Promise<Schedule | undefined> {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
       if (schedule === undefined) return { state, event: [], value: undefined }
-      const { runningSince: _never, ...rest } = schedule
+      // A slot's run refused (its spend, its price) ends its wait; a run by hand refused does not.
+      const { runningSince: _never, ...kept } = schedule
+      const { waiting: _wait, ...unwaited } = kept
+      const rest = endsWait ? unwaited : kept
       const next: Schedule = { ...rest, lastRunAt: at, lastStatus: 'refused', lastReasonKind: 'refused' }
       return {
         state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
@@ -1686,7 +1774,10 @@ export class WorkbenchService {
       }
       events.push({ at, actor: 'mndt', action: 'message.posted', subject: message.id, detail: channelId })
       const failures = run.status === 'done' ? (run.counts === false ? (schedule.failures ?? 0) : 0) : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
-      const { lastReasonKind: _was, runningSince: _running, ...rest } = schedule
+      // A slot's run published ends its wait; a run by hand does not. The last « not run » stays, dated.
+      const { lastReasonKind: _was, runningSince: _running, ...kept } = schedule
+      const { waiting: _wait, ...slotRun } = kept
+      const rest = run.counts === false ? kept : slotRun
       const next: Schedule = {
         ...rest,
         lastRunAt: run.startedAt,
@@ -2056,12 +2147,15 @@ export class WorkbenchService {
   async recordRoleChange(
     actor: string,
     subject: string,
-    change: { readonly before: string | undefined; readonly after: string | undefined; readonly outcome: string },
+    change: { readonly before: string | undefined; readonly after: string | undefined; readonly outcome: string; readonly id?: string },
   ): Promise<void> {
-    const detail = `${change.before ?? 'none'} -> ${change.after ?? 'none'}: ${change.outcome}`
+    // A change of the members' ledger carries its id: journalled once, whoever asks again.
+    const detail = `${change.before ?? 'none'} -> ${change.after ?? 'none'}: ${change.outcome}${change.id === undefined ? '' : ` (${change.id})`}`
     await this.#write(state => ({
       state,
-      event: { at: this.#at(), actor, action: 'member.role', subject, detail },
+      event: change.id !== undefined && state.events.some(event => event.action === 'member.role' && event.detail === detail)
+        ? []
+        : { at: this.#at(), actor, action: 'member.role', subject, detail },
       value: undefined,
     }))
   }
@@ -2107,6 +2201,38 @@ export class WorkbenchService {
     })
   }
 
+  /**
+   * Close the pending cards of a person who left that engaged them alone (contrat-roles.md,
+   * §2): their connection cards, the cards of their own notes, the tasks of their own lane.
+   * Rejected with the sentence the screen shows; a card that touches the team stays pending
+   * (served `requesterLeft`, rejected by a decider). Without effect done twice.
+   * @param member - the person who left. @returns the cards closed.
+   */
+  closeCardsOfRequester(member: string): Promise<readonly Approval[]> {
+    const who = member.trim().toLowerCase()
+    return this.#write((state) => {
+      const at = this.#at()
+      const closed: Approval[] = []
+      const theirsAlone = (card: Approval): boolean => card.kind === 'propose_connection'
+        || card.memoryScopeProposal !== undefined
+        // A personal note: theirs alone only when it is for them (an agent proposing it for someone else stays).
+        || (card.memoryProposal?.scope.kind === 'person' && card.memoryProposal.scope.id.trim().toLowerCase() === who)
+        || (card.kind === 'propose_schedule' && card.scheduleProposal?.destination.kind === 'lane'
+          && card.scheduleProposal.destination.member.trim().toLowerCase() === who)
+      const approvals = state.approvals.map((card) => {
+        if (card.state !== 'pending' || card.requestedBy.trim().toLowerCase() !== who || !theirsAlone(card)) return card
+        const next: Approval = { ...card, state: 'rejected', decidedBy: REQUESTER_LEFT_ACTOR, decidedAt: at, reason: REQUESTER_LEFT_SENTENCE }
+        closed.push(next)
+        return next
+      })
+      return {
+        state: { ...state, approvals },
+        event: closed.map(card => ({ at, actor: REQUESTER_LEFT_ACTOR, action: 'approval.rejected', subject: card.id, detail: REQUESTER_LEFT_SENTENCE })),
+        value: closed,
+      }
+    })
+  }
+
   // ---------------------------------------------------------------- agents
 
   /**
@@ -2130,7 +2256,9 @@ export class WorkbenchService {
       const schedules = (state.schedules ?? []).map((schedule) => {
         if (schedule.agentId !== id || schedule.deletedAt !== undefined || schedule.state !== 'active') return schedule
         paused.push(schedule.id)
-        return { ...schedule, state: 'paused' as const, pausedBecause: 'agent-retired' as const }
+        // Its slot's run waiting goes with it: a retired agent's task is never caught up.
+        const { waiting: _wait, ...rest } = schedule
+        return { ...rest, state: 'paused' as const, pausedBecause: 'agent-retired' as const }
       })
       return {
         state: { ...state, agents: (state.agents ?? []).map(candidate => (candidate.id === id ? next : candidate)), schedules },
@@ -3293,6 +3421,19 @@ export class WorkbenchService {
     })
   }
 
+  /**
+   * What an agent spent this month as published, read synchronously from the state as last
+   * written: for a reading made in the same step as a reservation (spend-reservations.ts
+   * reserveWithin). A number, never the state itself.
+   * @param agentId - the agent. @param now - the moment of the reading.
+   * @returns its spend this month.
+   * @throws before the state's first load (await snapshot() first): never a spend of zero by default.
+   */
+  publishedSpendNow(agentId: string, now: string): number {
+    if (!this.#loaded) throw new Error('the state is not loaded: its spend cannot be read')
+    return spentThisMonth(this.#state.messages ?? [], agentId, now)
+  }
+
   /** @returns the whole state, for a page that wants one read. */
   async snapshot(): Promise<WorkbenchState> {
     return this.#ready()
@@ -3355,3 +3496,8 @@ function serversRefusal(servers: readonly string[]): string | undefined {
   const bad = servers.filter(server => typeof server !== 'string' || !SERVER.test(server))
   return bad.length === 0 ? undefined : `not an MCP server name: ${bad.join(', ')}`
 }
+
+/** Who closes the cards of a person who left (closeCardsOfRequester): the host. */
+export const REQUESTER_LEFT_ACTOR = 'mndt'
+/** Why such a card is closed, as the screen says it. */
+export const REQUESTER_LEFT_SENTENCE = 'Close : la personne qui l’a demandée n’a plus accès à cet espace.'

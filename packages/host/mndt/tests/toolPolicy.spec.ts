@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DshMissionRunner, DshTurnRunner, NO_FACTS_NOTE } from '../src/runner.ts'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DshMissionRunner, DshTurnRunner, MissionsRunning, NO_FACTS_NOTE } from '../src/runner.ts'
 import { REQUIRED_TOOLS, ToolsReadiness } from '../src/tools-ready.ts'
 import { clearOperatorWarning } from '../src/operator-log.ts'
 import { soloWorkstation } from '../src/gateway.ts'
@@ -14,10 +14,11 @@ import {
 } from '../src/tool-policy.ts'
 import type { LineageAgentLike, ScopedToolsLike } from '../src/tool-policy.ts'
 import type { Mission } from '../src/core/index.ts'
-import { RouteUnreachable, TurnBudgetReached } from '../src/turns.ts'
+import { MissionStopped, usedWhenStopped } from '../src/core/index.ts'
+import { RouteUnreachable, TurnBudgetReached, TurnStopped } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
-import { actorFilePath } from '../src/machine-tools.ts'
+import { actorFilePath, clearActor, publishActor, readActor, runOfToken } from '../src/machine-tools.ts'
 
 /** The engine's default composition, as a turn's agent would inherit it, plus MCP servers. */
 const ENGINE_DEFAULTS = [
@@ -235,6 +236,10 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     readonly defaultModel?: { readonly provider: string; readonly model: string }
     /** What the run settles with (« Réponse. » when absent). */
     readonly result?: unknown
+    /** The model answers for ever: only the run's own signal ends it, never its agent's disposal. */
+    readonly endless?: boolean
+    /** The run's disposal waits for this: a tool call still in flight when the run is stopped. */
+    readonly holdDispose?: Promise<void>
     /** How the agent's turn ended, when not completed: the engine's reason (an LlmFailure for an error). */
     readonly turnEnd?: { readonly kind: string; readonly error?: { readonly message: string; readonly code: string } }
   }
@@ -267,7 +272,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const provider = options.provider ?? {}
     const engine = {
       ...(provider === 'unreadable' ? {} : { config: { provider: provider.name ?? 'spawn' } }),
-      start: (spec?: { script?: string }) => {
+      start: (spec?: { script?: string; signal?: AbortSignal }) => {
         if (spec?.script !== undefined) seen.script = spec.script
         if (existsSync(actorFilePath())) seen.published = JSON.parse(readFileSync(actorFilePath(), 'utf8'))
         // The workflow child: the agent that actually calls the model.
@@ -287,8 +292,18 @@ describe('the runners scope it before the agent exists, and lift it after', () =
         }
         return {
           id: 'run-1',
-          result: Promise.resolve(options.result ?? 'Réponse.'),
-          dispose: async () => { runDisposed = true; seen.guardsAtRunDispose = guards.size },
+          result: options.endless !== true
+            ? Promise.resolve(options.result ?? 'Réponse.')
+            : new Promise((resolve) => {
+              const end = (): void => { resolve({ value: null, stopReason: 'cancelled', agentsStarted: 1 }) }
+              if (spec?.signal?.aborted === true) end()
+              else spec?.signal?.addEventListener('abort', end, { once: true })
+            }),
+          dispose: async () => {
+            await options.holdDispose
+            runDisposed = true
+            seen.guardsAtRunDispose = guards.size
+          },
         }
       },
     }
@@ -493,6 +508,39 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const onDefault = async () => parseModelRoles('{"missionEurMax": 1}', {}, prices)
     await expect(new DshMissionRunner(unpriced.ctx, { ...options, modelRoles: onDefault }).run(custom)).rejects.toThrow('n’a pas de prix')
     expect(unpriced.seen.root).toBeUndefined()
+  })
+
+  it('a model that never ends: the mission\'s bound ends it, and gives the queue back', async () => {
+    const custom = { id: 'msn_c', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 1 } }
+    const modelRoles = async () => parseModelRoles('{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}, "missionEurMax": 0.5}', {}, prices)
+    const endless = fakeCtx({ endless: true, messages: [{ input: 400_000, output: 1000, toolCalls: 1 }] })
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices, modelRoles }
+    await expect(new DshMissionRunner(endless.ctx, options).run(custom))
+      .rejects.toThrow('le coût de la mission a atteint sa borne')
+    expect(endless.guards.size).toBe(0)
+    expect((await new DshTurnRunner(fakeCtx().ctx).run(turn())).text).toBe('Réponse.')
+  })
+
+  it('a mission whose person left stops as at its bound, with what it used; another person\'s keeps running', async () => {
+    const custom = { id: 'msn_l', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 1 } }
+    const modelRoles = async () => parseModelRoles('{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}, "missionEurMax": 5}', {}, prices)
+    const running = new MissionsRunning()
+    const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices, modelRoles, running }
+    const pending = new DshMissionRunner(endless.ctx, options).run(custom).then(() => undefined, (error: unknown) => error)
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(running.stop({ createdBy: 'autre@datanalysis.re' })).toBe(0)
+    expect(running.stop({ createdBy: 'Stephane@datanalysis.re' })).toBe(1)
+    const error = await pending
+    expect(error).toBeInstanceOf(MissionStopped)
+    expect(usedWhenStopped(error)).toMatchObject({ tokens: { input: 100_000, output: 1000 } })
+    expect(usedWhenStopped(error)?.eur).toBeCloseTo(0.101, 6)
+    expect(endless.guards.size).toBe(0)
+    // Settled: forgotten, nothing more to stop.
+    expect(running.stop({ createdBy: 'stephane@datanalysis.re' })).toBe(0)
   })
 
   it('a mission reports its cost when its model\'s price is known, and none when it is not', async () => {
@@ -729,6 +777,85 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const roomy = fakeCtx({ messages })
     const output = await new DshTurnRunner(roomy.ctx).run({ ...turn(), budget: { eur: 5, price } })
     expect(output.tokens).toMatchObject({ input: 300_000, output: 3000 })
+  })
+
+  it('a model that never ends: a person\'s stop ends the turn, says what it used, and gives the queue back', async () => {
+    const stop = new AbortController()
+    const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
+    const running = new DshTurnRunner(endless.ctx).run({ ...turn(), signal: stop.signal }).catch((caught: unknown) => caught)
+    const next = new DshTurnRunner(fakeCtx().ctx).run(turn())
+    let nextDone = false
+    void next.then(() => { nextDone = true })
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    // One turn at a time: the next one waits for this one, not for its model.
+    expect(nextDone).toBe(false)
+    stop.abort()
+    const error = await running
+    expect(error).toBeInstanceOf(TurnStopped)
+    expect(error).toMatchObject({ message: 'turn stopped', tokens: { input: 100_000, output: 1000 } })
+    expect((await next).text).toBe('Réponse.')
+    expect(endless.guards.size).toBe(0)
+  })
+
+  it('a stopped turn\'s record goes at once: a tool still in flight acts for nobody (runOfToken), its computer never started again', async () => {
+    let release = (): void => undefined
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const stop = new AbortController()
+    const endless = fakeCtx({ endless: true, holdDispose: hold, messages: [{ input: 10, output: 1, toolCalls: 1 }] })
+    const running = new DshTurnRunner(endless.ctx).run({ ...turn(), signal: stop.signal }).catch((caught: unknown) => caught)
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    const record = await readActor()
+    expect(record).toBeDefined()
+    stop.abort()
+    // Before the run is released: the record is gone, the token is no one's.
+    await vi.waitFor(async () => { expect(await readActor()).toBeUndefined() })
+    expect(await runOfToken(record?.token)).toBeUndefined()
+    release()
+    expect(await running).toBeInstanceOf(TurnStopped)
+  })
+
+  it('a record that cannot be removed: said, and its token void all the same in this process', async () => {
+    await publishActor('stephane@datanalysis.re', 'turn_x')
+    const record = await readActor()
+    expect(await runOfToken(record?.token)).toBeDefined()
+    const said: string[] = []
+    chmodSync(dirname(actorFilePath()), 0o500)
+    try {
+      await clearActor((line) => { said.push(line) })
+    } finally {
+      chmodSync(dirname(actorFilePath()), 0o700)
+    }
+    expect(existsSync(actorFilePath())).toBe(true)
+    expect(said).toEqual([expect.stringContaining('its token is void all the same')])
+    expect(await readActor()).toBeUndefined()
+    expect(await runOfToken(record?.token)).toBeUndefined()
+    await clearActor()
+  })
+
+  it('a stopped mission\'s record goes at once too, before its run is released', async () => {
+    const custom = { id: 'msn_r', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    let release = (): void => undefined
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const running = new MissionsRunning()
+    const endless = fakeCtx({ endless: true, holdDispose: hold, messages: [{ input: 10, output: 1, toolCalls: 1 }] })
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), running }
+    const pending = new DshMissionRunner(endless.ctx, options).run(custom).then(() => undefined, (error: unknown) => error)
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    expect(await readActor()).toBeDefined()
+    expect(running.stop({ createdBy: 'stephane@datanalysis.re' })).toBe(1)
+    await vi.waitFor(async () => { expect(await readActor()).toBeUndefined() })
+    release()
+    expect(await pending).toBeInstanceOf(MissionStopped)
+  })
+
+  it('a model that never ends: the cost bound ends the turn, says what it used, and gives the queue back', async () => {
+    const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
+    const error = await new DshTurnRunner(endless.ctx).run({ ...turn(), budget: { eur: 0.15, price: { input: 1, output: 1 } } })
+      .catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(TurnBudgetReached)
+    expect((error as TurnBudgetReached).tokens).toMatchObject({ input: 100_000, output: 1000 })
+    expect((await new DshTurnRunner(fakeCtx().ctx).run(turn())).text).toBe('Réponse.')
+    expect(endless.guards.size).toBe(0)
   })
 
   it('fails closed when the agent is not created under the session its policy is keyed by', async () => {

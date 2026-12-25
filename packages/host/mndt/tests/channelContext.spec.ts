@@ -59,7 +59,8 @@ describe('a channel\'s context, written from the version read', () => {
     expect(contextOf(written.body)).toMatchObject({ text: 'Client : Orange. Échéance du lot : 15/12.', version: 1, updatedBy: owner })
     expect(contextOf((await call('GET', `/channels/${id}`, 'operator')).body)?.text).toBe('Client : Orange. Échéance du lot : 15/12.')
     expect((await call('GET', `/channels/${id}`, 'outsider')).status).toBe(404)
-    expect((await call('POST', `/channels/${id}/context`, 'outsider', { text: 'x', version: 1 })).status).toBe(404)
+    // A Lecteur is refused before the channel is looked up: the same answer whatever the id (#235).
+    expect((await call('POST', `/channels/${id}/context`, 'outsider', { text: 'x', version: 1 })).body).toMatchObject({ code: 'read-only' })
   })
 
   it('refuses a stale version (409 context-changed) and a text too long (400 context-too-long), and changes nothing', async () => {
@@ -137,7 +138,8 @@ describe('a propose_context card', () => {
     const id = await channel()
     run(id)
     const cardId = ((await propose(call, 'Client : Orange.', 0)).body.approval as { id: string }).id
-    expect((await call('POST', `/approvals/${cardId}/decide`, 'outsider', { decision: 'approved' }, { 'x-mndt-shows-proposal': '1' })).status).toBe(404)
+    const byOutsider = await call('POST', `/approvals/${cardId}/decide`, 'outsider', { decision: 'approved' }, { 'x-mndt-shows-proposal': '1' })
+    expect(byOutsider.body).toMatchObject({ code: 'read-only' })
     expect((await call('POST', `/approvals/${cardId}/decide`, 'admin', { decision: 'approved' })).status).toBe(409)
     expect((await call('POST', `/approvals/${cardId}/decide`, 'operator', { decision: 'approved' }, { 'x-mndt-shows-proposal': '1' })).status).toBe(403)
     const approved = await call('POST', `/approvals/${cardId}/decide`, 'admin', { decision: 'approved' }, { 'x-mndt-shows-proposal': '1' })

@@ -80,27 +80,47 @@ export function roleChangeRefusal(
   actor: string,
   subject: string,
   next: Role | undefined,
-): { status: 403 | 409; reason: string } | undefined {
+): RoleChangeRefusal | undefined {
   const actorRole = roleOf(grants, actor)
-  if (actorRole === undefined) return { status: 403, reason: `${actor} holds no role in this team` }
-  if (subject === actor) return { status: 403, reason: 'nobody changes their own role' }
+  if (actorRole === undefined) return { status: 403, code: 'not-allowed', reason: `${actor} holds no role in this team` }
+  if (subject === actor) return { status: 403, code: 'self', reason: 'nobody changes their own role' }
   const before = roleOf(grants, subject)
   if (actorRole !== 'owner') {
-    if (next === 'owner') return { status: 403, reason: 'only an owner grants the owner role' }
+    if (next === 'owner') return { status: 403, code: 'not-allowed', reason: 'only an owner grants the owner role' }
     // Below an owner, one only touches roles strictly below one's own: the role
     // a person holds now, and the role they are given.
     if (next !== undefined && compareRoles(next, actorRole) >= 0) {
-      return { status: 403, reason: `${actor} is ${actorRole} and grants only roles below ${actorRole}` }
+      return { status: 403, code: 'not-allowed', reason: `${actor} is ${actorRole} and grants only roles below ${actorRole}` }
     }
-    if (before === 'owner') return { status: 403, reason: 'only an owner changes or removes an owner' }
+    if (before === 'owner') return { status: 403, code: 'not-allowed', reason: 'only an owner changes or removes an owner' }
     if (before !== undefined && compareRoles(before, actorRole) >= 0) {
-      return { status: 403, reason: `${actor} is ${actorRole} and cannot change a ${before}` }
+      return { status: 403, code: 'not-allowed', reason: `${actor} is ${actorRole} and cannot change a ${before}` }
     }
   }
   if (before === 'owner' && next !== 'owner') {
     const owners = new Set(grants.filter(grant => grant.role === 'owner').map(grant => grant.subject))
     owners.delete(subject)
-    if (owners.size === 0) return { status: 409, reason: 'the team must keep at least one owner' }
+    if (owners.size === 0) return { status: 409, code: 'last-owner', reason: 'the team must keep at least one owner' }
   }
   return undefined
+}
+
+/**
+ * The roles a reader may give to a person new to the space: those the writer
+ * would accept (rights.write, then roleChangeRefusal), lowest first.
+ * @param grants - the table. @param actor - the reader.
+ * @returns the roles, empty when they may change none.
+ */
+export function grantableRoles(grants: readonly Grant[], actor: string): Role[] {
+  if (!can(grants, actor, 'rights.write').allowed) return []
+  // Someone the table does not name, never the reader.
+  const newcomer = '\u0000newcomer'
+  return (['viewer', 'operator', 'admin', 'owner'] as const).filter(next => roleChangeRefusal(grants, actor, newcomer, next) === undefined)
+}
+
+/** Why a role change is refused: its HTTP status, a stable code for the screen, and the reason in words. */
+export interface RoleChangeRefusal {
+  readonly status: 403 | 409
+  readonly code: 'not-allowed' | 'self' | 'last-owner'
+  readonly reason: string
 }

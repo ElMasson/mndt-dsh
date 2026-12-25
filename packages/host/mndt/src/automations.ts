@@ -9,7 +9,7 @@
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { nextRuns, wallClock } from './core/index.ts'
+import { nextRuns, usedWhenStopped, wallClock } from './core/index.ts'
 import { errorShape } from './operator-log.ts'
 import type { Mission, MissionKind, MissionResult, WorkbenchService } from './core/index.ts'
 
@@ -399,7 +399,7 @@ export async function runAutomation(
   } catch (error) {
     // The runtime's words, for failMission: it serves the host's sentence and logs these.
     const raw = error instanceof Error ? error.message : String(error)
-    await service.failMission(started.id, raw).catch(() => undefined)
+    await service.failMission(started.id, raw, usedWhenStopped(error)).catch(() => undefined)
     // Served on the automation (lastOutcome): the host's sentence, never the runtime's words.
     const failed = await service.getMission(started.id)
     return { missionId: started.id, outcome: `failed: ${failed?.error ?? 'Erreur pendant l’exécution.'}` }

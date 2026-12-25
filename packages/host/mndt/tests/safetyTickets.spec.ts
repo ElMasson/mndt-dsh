@@ -61,9 +61,10 @@ describe('POST /me/machine/start: a person of the space, with a role', () => {
     expect(refused.body.code).toBe('not-allowed')
   })
 
-  it('lets every role through, the viewer included (their own computer)', async () => {
+  it('lets an Opérateur and up through; a Lecteur starts nothing (contrat-roles §1)', async () => {
     const { call } = bench(machines)
-    for (const who of ['viewer', 'operator', 'owner']) expect((await call('POST', '/me/machine/start', who, {})).status).toBe(502)
+    for (const who of ['operator', 'owner']) expect((await call('POST', '/me/machine/start', who, {})).status).toBe(502)
+    expect((await call('POST', '/me/machine/start', 'viewer', {})).body.code).toBe('read-only')
   })
 
   it('an unreadable role table is said as such, never a 403 nor a start', async () => {
@@ -84,14 +85,16 @@ describe('GET /channels serves what the reader may write of each channel (contra
     for (const [who, may] of [['owner', true], ['admin', true], ['operator', false], ['viewer', false]] as const) {
       const listed = await call('GET', '/channels', who)
       const row = (listed.body.channels as (Channel & { can?: unknown })[]).find(channel => channel.id === id)
-      expect(row?.can).toEqual({ context: may, coordination: may })
+      expect(row?.can).toEqual({ context: may, coordination: may, post: who !== 'viewer' })
       expect(row?.context?.text).toBe('Client : Orange.')
       const one = await call('GET', `/channels/${id}`, who)
-      expect((one.body.channel as { can?: unknown }).can).toEqual({ context: may, coordination: may })
+      expect((one.body.channel as { can?: unknown }).can).toEqual({ context: may, coordination: may, post: who !== 'viewer' })
     }
     // Each one's own lane too: the same gestures, by role.
     const lanes = (await call('GET', '/channels', 'viewer')).body.channels as (Channel & { can?: unknown })[]
-    expect(lanes.every(channel => JSON.stringify(channel.can) === JSON.stringify({ context: false, coordination: false }))).toBe(true)
+    // A Lecteur reads their lane and writes nothing in it (contrat-roles §1).
+    const none = JSON.stringify({ context: false, coordination: false, post: false })
+    expect(lanes.every(channel => JSON.stringify(channel.can) === none)).toBe(true)
   })
 
   it('an unreadable role table offers no gesture, and the channels are still served', async () => {
@@ -99,7 +102,7 @@ describe('GET /channels serves what the reader may write of each channel (contra
     await service.laneOf(owner)
     const listed = await call('GET', '/channels', 'owner')
     expect(listed.status).toBe(200)
-    expect((listed.body.channels as { can?: unknown }[])[0]?.can).toEqual({ context: false, coordination: false })
+    expect((listed.body.channels as { can?: unknown }[])[0]?.can).toEqual({ context: false, coordination: false, post: true })
   })
 })
 
@@ -227,17 +230,19 @@ describe('a turn\'s engine session is served to who has the shell alone (A3 diag
     const { read, ask, channel } = await team()
     const writes = async (email: string) => ((await read('/channels', email, false)).channels as (Channel & { can: unknown })[])
       .find(one => one.id === channel.id)?.can
-    expect(await writes(owner)).toEqual({ context: true, coordination: true })
-    expect(await writes(viewer)).toEqual({ context: false, coordination: false })
+    expect(await writes(owner)).toEqual({ context: true, coordination: true, post: true })
+    expect(await writes(viewer)).toEqual({ context: false, coordination: false, post: false })
     // The owner's own lane: the same rule, served with it.
     const lane = ((await read('/channels', owner, false)).channels as (Channel & { can: unknown })[]).find(one => one.kind === 'solo')
-    expect(lane?.can).toEqual({ context: true, coordination: true })
-    expect(((await read(`/channels/${channel.id}`, viewer, false)).channel as { can: unknown }).can).toEqual({ context: false, coordination: false })
+    expect(lane?.can).toEqual({ context: true, coordination: true, post: true })
+    expect(((await read(`/channels/${channel.id}`, viewer, false)).channel as { can: unknown }).can).toEqual({ context: false, coordination: false, post: false })
     // machine/start: a stranger the proxy let through is refused before the sidecar; a viewer gets past the right.
     const stranger = await ask('POST', '/me/machine/start', 'inconnu@datanalysis.re', false)
     expect(stranger.status).toBe(403)
-    // A viewer gets past the right: the sidecar (nowhere here) is asked, and unreachable.
-    expect((await ask('POST', '/me/machine/start', viewer, false)).status).toBe(502)
+    // A Lecteur starts no computer (members/rights.ts), refused before the sidecar.
+    expect((await ask('POST', '/me/machine/start', viewer, false)).status).toBe(403)
+    // An Opérateur, the owner here, gets past the right: the sidecar (nowhere here) is asked, and unreachable.
+    expect((await ask('POST', '/me/machine/start', owner, false)).status).toBe(502)
   })
 
   it('no session value in a direct\'s answers nor the connections\' (C on the integration)', async () => {

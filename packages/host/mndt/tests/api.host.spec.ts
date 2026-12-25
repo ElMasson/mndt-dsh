@@ -163,7 +163,7 @@ describe('duke api', () => {
     })
 
     expect(response.status).toBe(403)
-    expect((response.body as { error: string }).error).toContain('does not hold workflows.write')
+    expect((response.body as { code: string }).code).toBe('read-only')
   })
 
   it('reports a failed run as a failure, never as an empty brief', async () => {
@@ -219,9 +219,9 @@ describe('duke api', () => {
       ...asViewer,
       body: JSON.stringify({ decision: 'approved' }),
     })
-    // A card outside any channel is read by the one who asked it and those who
-    // may decide: a viewer who did neither does not see it, so it reads as absent.
-    expect(byViewer.status).toBe(404)
+    // A Lecteur approves nothing: refused before the card is looked up, the
+    // same answer whatever the id, so nothing of the card is said (#235).
+    expect((byViewer.body as { code: string }).code).toBe('read-only')
 
     const byOwner = await api({
       method: 'POST',
@@ -306,9 +306,9 @@ describe('hybrid sharing', () => {
     const { api } = bench()
     const created = await api({ method: 'POST', path: '/missions', ...asOwner, body: JSON.stringify({ kind: 'custom', prompt: 'prepare une note' }) })
     const mission = (created.body as { mission: { id: string } }).mission
-    // Private to the owner: the viewer cannot read it, so it is absent to them.
+    // A Lecteur changes nothing: refused before the mission is looked up (#235).
     const refused = await api({ method: 'POST', path: `/missions/${mission.id}/visibility`, ...asViewer, body: JSON.stringify({ visibility: 'team' }) })
-    expect(refused.status).toBe(404)
+    expect((refused.body as { code: string }).code).toBe('read-only')
     // Shared: the viewer reads it, and still may not change who reads it.
     const shared = await api({ method: 'POST', path: '/missions', ...asOwner, body: JSON.stringify({ kind: 'custom', prompt: 'note partagee', visibility: 'team' }) })
     const sharedId = (shared.body as { mission: { id: string } }).mission.id

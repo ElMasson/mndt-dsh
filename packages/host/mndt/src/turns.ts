@@ -13,7 +13,7 @@ import { turnFailure } from './public-failure.ts'
 import { randomUUID } from 'node:crypto'
 import { settleMachineActivity, takeMachineActivity } from './machine-activity.ts'
 import { takeToolRefusals } from './machine-tools.ts'
-import { reservedFor, reserveSpend, TURN_RESERVE_EUR } from './spend-reservations.ts'
+import { reservedFor, reserveWithin, TURN_RESERVE_EUR } from './spend-reservations.ts'
 import { join } from 'node:path'
 import { draftingStep, NO_MODEL_ROLES, playedOn, resolveModel, stepRole } from './model-roles.ts'
 import type { ModelRolesRead, ModelRoute } from './model-roles.ts'
@@ -73,6 +73,7 @@ import { ALWAYS_SERVERS } from './tool-policy.ts'
 import { dropTraces, hiddenCounts, liveTraceEnd, liveTraceStart, partOf, reasoningKinds, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
 import type { TraceListener, TraceOrigin, TracePart } from './traces.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
+import { ROLES_UNREADABLE } from './members/standing.ts'
 
 /**
  * The output tokens reserved for one model message when a turn has a cost
@@ -146,6 +147,29 @@ export class TurnBudgetReached extends Refusal {
     this.name = 'TurnBudgetReached'
     this.tokens = tokens
   }
+}
+
+/**
+ * A call stopped with its turn, with what it had already used, as reported: no usage
+ * comes back for its last message, never finished, so what its provider may still bill
+ * for it (the input it read, at least) is not in here.
+ */
+export class TurnStopped extends Error {
+  readonly tokens: NonNullable<Mission['tokens']>
+  constructor(tokens: NonNullable<Mission['tokens']>) {
+    super('turn stopped')
+    this.name = 'TurnStopped'
+    this.tokens = tokens
+  }
+}
+
+/**
+ * @param error - what a call threw. @param price - its route's price.
+ * @returns what it had used when it was cut, by its bound or by a stop.
+ */
+function usedWhenCut(error: unknown, price: ModelPrice | undefined): { tokens?: NonNullable<Mission['tokens']>; eur?: number } {
+  if (!(error instanceof TurnBudgetReached || error instanceof TurnStopped) || error.tokens.input + error.tokens.output === 0) return {}
+  return { tokens: error.tokens, ...(price === undefined ? {} : { eur: eurOf(error.tokens, price) }) }
 }
 
 /**
@@ -246,6 +270,13 @@ export interface TurnSchedulerOptions {
   /** The clock (tests). */
   readonly now?: () => Date
   /**
+   * Whether a person still holds a role in the space (team instances): a turn
+   * whose author no longer does is refused at its start and between its steps.
+   * Absent (a solo workstation): never asked. Undefined: the role table, read again,
+   * cannot say; nothing starts then (a broken file is no departure, but no proof either).
+   */
+  readonly authorHolds?: (subject: string) => Promise<boolean | undefined>
+  /**
    * The space's policy of models by role (model-roles.ts, roles.json), read at
    * each turn. Absent: every step keeps its agent's model.
    */
@@ -263,6 +294,10 @@ export interface TurnSchedulerOptions {
    * Absent: every server runs on the space's own account, as before.
    */
   readonly connections?: { readonly missing: (actor: string, servers: readonly string[]) => Promise<readonly string[]> }
+  /** The waits before each new try at writing a turn's end that could not be written (tests). */
+  readonly endRetryMs?: readonly number[]
+  /** How long a turn waits for its actor's connections (tests); past it, they are not verified. */
+  readonly connectionsWaitMs?: number
   /**
    * The secrets to mask in a turn's trace before it is written (traces.ts): the actor's own
    * keys, and those the process already holds. Called for every turn, an actor or none ('').
@@ -349,7 +384,15 @@ export class TurnScheduler {
   /** Turns waiting for their servers, before the queue: a stop reaches them too. */
   readonly #waiting = new Map<string, Running>()
   /** Every turn launched and not yet settled, wherever it is (waiting, queued, running). */
-  readonly #launched = new Map<string, { readonly messageId: string; readonly channelId: string; readonly agentId: string }>()
+  readonly #launched = new Map<string, {
+    readonly messageId: string
+    readonly channelId: string
+    readonly agentId: string
+    /** The person whose message asked for it, when a person did: a stop reaches their turns when they leave. */
+    readonly author?: string
+    /** When it was launched (performance.now()): a departure stops only what was launched before its reading. */
+    readonly launchedAt: number
+  }>()
   /**
    * Turns stop() was called for: set by stop() itself, so a turn stopped while
    * waiting or queued never starts, whatever the cause (not only one the state shows).
@@ -385,13 +428,42 @@ export class TurnScheduler {
   }
 
   /**
+   * A turn that threw past its own handling (a read before its `try`, the write of its end):
+   * said to the operator's log, then its end written as failed, again a few times, unless it
+   * already ended. Never thrown.
+   * @param messageId - its message. @param turnId - the turn. @param error - what threw.
+   */
+  async #endUnrecorded(messageId: string, turnId: string, error: unknown): Promise<void> {
+    const failed = turnFailure(error, this.#log, `turn ${turnId}: its end could not be written`)
+    for (const wait of this.#options.endRetryMs ?? END_RETRY_MS) {
+      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+      try {
+        // Conditional in the write itself (updateTurn changes a queued or running turn only): a stop
+        // or an end written meanwhile is never overwritten.
+        await this.#options.service.updateTurn(messageId, turnId, {
+          status: 'failed', reason: failed.reason, reasonKind: failed.kind, finishedAt: new Date().toISOString(),
+        })
+        return
+      } catch (again: unknown) {
+        // Its message or its turn is gone: nothing to end.
+        if (again instanceof Refusal) return
+        this.#log(`mndt: turn ${turnId}: its end could not be written again (${again instanceof Error ? again.name : 'error'})`)
+      }
+    }
+    this.#log(`mndt: turn ${turnId}: its end was never written; it reads « running » until a restart`)
+  }
+
+  /**
    * Queue the turns a message asks for.
    * @param message - the message just posted.
    */
   launch(message: Message): void {
     const channelId = message.channelId
     for (const turn of message.turns ?? []) {
-      this.#launched.set(turn.id, { messageId: message.id, channelId, agentId: turn.agentId })
+      const author = message.author.kind === 'human' ? message.author.email.toLowerCase() : undefined
+      this.#launched.set(turn.id, {
+        messageId: message.id, channelId, agentId: turn.agentId, launchedAt: performance.now(), ...(author === undefined ? {} : { author }),
+      })
       // The turn waits for its servers BEFORE the queue (it stays queued
       // meanwhile): a slow or broken connector delays its own channel's
       // turns, never the other channels'. A channel's turns keep their order:
@@ -404,10 +476,16 @@ export class TurnScheduler {
       void ready.then(() => { if (this.#gates.get(channelId) === ready) this.#gates.delete(channelId) })
       const settle = (): void => { this.#launched.delete(turn.id); this.#stopped.delete(turn.id) }
       const next = ready.then(() => {
-        const run = this.#queue.then(
-          () => this.#run(message.id, turn).finally(settle),
-          () => this.#run(message.id, turn).finally(settle),
-        )
+        // A turn whose end could not be written (its own read or write rejected): said to the
+        // operator, and its end written again, never « running » on the screen until a restart.
+        // Outside the queue: its tries never hold the next turns.
+        const played = (): Promise<void> => this.#run(message.id, turn)
+          .catch((error: unknown) => {
+            const ending = this.#endUnrecorded(message.id, turn.id, error).finally(() => this.#pending.delete(ending))
+            this.#pending.add(ending)
+          })
+          .finally(settle)
+        const run = this.#queue.then(played, played)
         this.#queue = run.catch(() => undefined)
         return run
       })
@@ -420,28 +498,44 @@ export class TurnScheduler {
 
   /**
    * Stop the turns of a message (it was deleted), of an agent in a channel
-   * (it left) or of an agent everywhere (it was retired): a running one is
-   * aborted, a queued one will not start.
-   * @param filter - the message, the channel and the agent, or the agent alone.
+   * (it left), of an agent everywhere (it was retired) or asked by a person
+   * (they left the space): a running one is aborted, a queued one will not start.
+   * @param filter - the message, the channel and the agent, the agent alone, or the author (only
+   * what was launched before `before`, performance.now(): the role table was read then).
+   * @returns how many turns were not yet settled and are now stopped.
    */
   stop(
     filter:
       | { readonly messageId: string }
       | { readonly channelId: string; readonly agentId: string }
-      | { readonly agentId: string },
-  ): void {
-    const matches = (turn: { readonly messageId: string; readonly channelId: string; readonly agentId: string }): boolean =>
+      | { readonly agentId: string }
+      | { readonly author: string; readonly before?: number },
+  ): number {
+    type Launched = {
+      readonly messageId: string
+      readonly channelId: string
+      readonly agentId: string
+      readonly author?: string
+      readonly launchedAt?: number
+    }
+    const matches = (turn: Launched): boolean =>
       'messageId' in filter
         ? turn.messageId === filter.messageId
-        : 'channelId' in filter
-          ? turn.channelId === filter.channelId && turn.agentId === filter.agentId
-          : turn.agentId === filter.agentId
+        : 'author' in filter
+          ? turn.author !== undefined && turn.author === filter.author.toLowerCase()
+            && (filter.before === undefined || (turn.launchedAt !== undefined && turn.launchedAt < filter.before))
+          : 'channelId' in filter
+            ? turn.channelId === filter.channelId && turn.agentId === filter.agentId
+            : turn.agentId === filter.agentId
     // Marked first, in memory: a waiting or queued turn will not start, even
     // if the state does not show why.
-    for (const [turnId, turn] of this.#launched) if (matches(turn)) this.#stopped.add(turnId)
-    for (const running of [...this.#running.values(), ...this.#waiting.values()]) {
-      if (matches(running)) running.controller.abort()
+    const marked = [...this.#launched].filter(([, turn]) => matches(turn)).map(([turnId]) => turnId)
+    for (const turnId of marked) this.#stopped.add(turnId)
+    for (const [turnId, running] of [...this.#running, ...this.#waiting]) {
+      // A departure reaches a running turn by its launch alone (marked): never by its author alone.
+      if (marked.includes(turnId) || (!('author' in filter) && matches(running))) running.controller.abort()
     }
+    return marked.length
   }
 
   /**
@@ -513,7 +607,10 @@ export class TurnScheduler {
       } catch (error) {
         // A stop is not the worker's failure: the step says the turn was stopped.
         if (stopped(error)) {
-          steps.push({ role: 'worker', agentId: worker.id, verdict: 'skipped', notes: ['tour arrêté'] })
+          steps.push({
+            role: 'worker', agentId: worker.id, verdict: 'skipped', notes: ['tour arrêté'],
+            ...usedWhenCut(error, priceOf(prices, call.played(worker, `w${index + 1}`))),
+          })
           throw error
         }
         // The bound's sentence is the host's; anything else is said by its kind, its words to the log.
@@ -554,7 +651,10 @@ export class TurnScheduler {
       return { output: synthesis.output }
     } catch (error) {
       if (stopped(error)) {
-        steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'] })
+        steps.push({
+          role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'],
+          ...usedWhenCut(error, priceOf(prices, call.played(synthesizer, 's'))),
+        })
         throw error
       }
       // Refused at the call itself (its route marked since, its fallback over a ceiling), or
@@ -672,12 +772,13 @@ export class TurnScheduler {
             }
           }
         } catch (error) {
+          const price = priceOf(prices, call.played(peer, `h${index}${slot.toLowerCase()}`))
           if (stopped(error)) {
+            other += usedWhenCut(error, price).eur ?? 0
             help = { ...help, state: 'done', skipped: [...help.skipped, { slot, agentId: peer.id, reason: 'tour arrêté', reasonKind: 'cancelled' }], eur: spent() }
             await save()
             throw error
           }
-          const price = priceOf(prices, call.played(peer, `h${index}${slot.toLowerCase()}`))
           if (error instanceof TurnBudgetReached && price !== undefined) other += eurOf(error.tokens, price)
           const failed = turnFailure(error, this.#log, 'a peer\'s advice failed')
           help = { ...help, skipped: [...help.skipped, { slot, agentId: peer.id, reason: failed.reason, reasonKind: failed.kind }] }
@@ -721,8 +822,13 @@ export class TurnScheduler {
         other += read.eur ?? 0
         return parseHelpReading(read.output.text)
       } catch (error) {
-        if (stopped(error)) throw error
         const price = priceOf(prices, call.played(asker, `hr${index}`))
+        if (stopped(error)) {
+          other += usedWhenCut(error, price).eur ?? 0
+          help = { ...help, eur: spent() }
+          await save()
+          throw error
+        }
         if (error instanceof TurnBudgetReached && price !== undefined) other += eurOf(error.tokens, price)
         return { refused: turnFailure(error, this.#log, 'a help reading failed').reason }
       }
@@ -812,7 +918,14 @@ export class TurnScheduler {
           },
         }
       } catch (error) {
-        if (stopped(error)) throw error
+        if (stopped(error)) {
+          // What it used counts for its agent, by its slot as any other call of a member.
+          const slot = /^c[pc]([a-d])$/.exec(suffix)?.[1]?.toUpperCase() as CouncilSlot | undefined
+          const { eur } = usedWhenCut(error, price)
+          skip(who, { refused: 'tour arrêté', ...(eur === undefined ? {} : { eur }) }, slot)
+          await save()
+          throw error
+        }
         const reason = turnFailure(error, this.#log, 'a council call failed').reason
         return error instanceof TurnBudgetReached && price !== undefined
           ? { refused: reason, eur: eurOf(error.tokens, price) }
@@ -1034,6 +1147,7 @@ export class TurnScheduler {
   async #stale(
     messageId: string,
     agentId: string,
+    starting = false,
   ): Promise<{ message?: Message; channel?: Channel; reason?: string }> {
     const { service } = this.#options
     const message = await service.message(messageId)
@@ -1042,6 +1156,15 @@ export class TurnScheduler {
     const channel = await service.channel(message.channelId)
     if (channel === undefined || !channel.agents.includes(agentId)) {
       return { message, reason: 'L’agent a quitté le canal.' }
+    }
+    // Its author left the space (the role table no longer names them): nothing
+    // more starts for them, and a turn of theirs stops at its next step. Roles that
+    // cannot be read: nothing starts, but nothing running is stopped either.
+    const { authorHolds } = this.#options
+    if (message.author.kind === 'human' && authorHolds !== undefined) {
+      const holds = await authorHolds(message.author.email)
+      if (holds === undefined && starting) return { message, reason: ROLES_UNREADABLE }
+      if (holds === false) return { message, reason: 'Son auteur n’a plus accès à cet espace.' }
     }
     return { message, channel }
   }
@@ -1061,6 +1184,15 @@ export class TurnScheduler {
       const eur = sumEur(live)
       const tokens = sumTokens(live)
       return { steps: [...live], ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
+    }
+    // What every call of the turn used, the one a stop cut included: a stopped turn without steps records it.
+    const paidCalls: Pick<TurnStep, 'tokens' | 'eur'>[] = []
+    const stoppedSoFar = (): Partial<Pick<Turn, 'steps' | 'eur' | 'tokens'>> => {
+      if (live !== undefined && live.length > 0) return spentSoFar()
+      const calls = paidCalls as TurnStep[]
+      const eur = sumEur(calls)
+      const tokens = sumTokens(calls)
+      return { ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
     }
     // The routes a step found unreachable and left for their fallback.
     const fell = new Set<string>()
@@ -1139,13 +1271,13 @@ export class TurnScheduler {
         reasonKind: kind,
         finishedAt,
         ...traced,
-        ...spentSoFar(),
+        ...stoppedSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
         ...memoryFields(remembered),
       })
     }
-    const before = await this.#stale(messageId, turn.agentId)
+    const before = await this.#stale(messageId, turn.agentId, true)
     if (
       before.reason !== undefined ||
       before.message === undefined ||
@@ -1161,23 +1293,31 @@ export class TurnScheduler {
       return
     }
     const now = new Date().toISOString()
-    const everything = (await service.snapshot()).messages ?? []
-    // What was spent, plus what its turns and task runs in flight reserved.
-    const spent = spentThisMonth(everything, agent.id, now) + reservedFor(agent.id)
-    const refusal = ceilingRefusal(agent, prices, spent)
-    if (refusal !== undefined) {
+    // Loaded once: the reading below is synchronous (service.publishedSpendNow).
+    await service.snapshot()
+    // What was spent, plus what its turns and task runs in flight reserved, read and its
+    // estimate reserved in one step (spend-reservations.ts reserveWithin): never two passing
+    // on one reading. Its estimate: never more than what remains.
+    const held = reserveWithin(agent.id, () => service.publishedSpendNow(agent.id, now), (spent) => {
+      const refused = ceilingRefusal(agent, prices, spent)
+      return refused !== undefined ? { refused } : { eur: Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent)) }
+    })
+    if ('refused' in held) {
       await service.updateTurn(messageId, turn.id, {
         status: 'refused',
-        reason: refusal,
+        reason: held.refused,
         reasonKind: 'refused',
         finishedAt: now,
       })
-      await service.reply(channel.id, messageId, { kind: 'system' }, refusal)
+      await service.reply(channel.id, messageId, { kind: 'system' }, held.refused)
       return
     }
+    const release = held.release
+    const ownReserve = held.eur
     // Stopped while it waited or was queued: it does not start. Checked with no
     // await before it is registered as running, so no stop() falls in between.
     if (this.#stopped.has(turn.id)) {
+      release()
       await cancel('Tour arrêté avant son départ.')
       return
     }
@@ -1189,45 +1329,55 @@ export class TurnScheduler {
       agentHandle: agent.handle,
       controller,
     })
-    const actor = message.author.kind === 'human' ? message.author.email : ''
-    if (actor !== '') ran = { actor, channelId: channel.id }
-    // The connections the turn's actor lacks: those servers are left out, and the turn says so (§5).
-    // Every catalog connection the actor lacks is left out of every step (a worker's servers too);
-    // the turn names those its agent would have used. A vault that cannot be read lacks them all.
-    const catalog = CONNECTIONS.map(entry => entry.connector)
-    const lacking = new Set(this.#options.connections === undefined
-      ? []
-      : await this.#options.connections.missing(actor, catalog).catch(() => catalog))
-    const missing = turnServers(agent, channel).filter(server => lacking.has(server))
-    const missingSentence = missing.length === 0
-      ? ''
-      : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
-    await service.updateTurn(messageId, turn.id, {
-      status: 'running',
-      startedAt: now,
-      ...(actor === '' ? {} : { actor }),
-      ...(missing.length === 0 ? {} : { missingConnection: [...missing] }),
-    })
-    if (this.#options.traces !== false) {
-      // The actor's keys for the masking: unread, the trace keeps no content (fails closed).
-      let known: readonly string[] | undefined = []
-      if (this.#options.traceKeys !== undefined) {
-        known = await this.#options.traceKeys(actor).catch((error: unknown) => {
-          this.#log(`mndt: trace of turn ${turn.id} kept without content: its actor's keys were not read (${error instanceof Error ? error.name : 'error'})`)
-          return undefined
-        })
-      }
-      const spaceServer = this.#options.spaceServer
-      trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known, undefined,
-        server => ALWAYS_SERVERS.includes(server) || spaceServer?.(server) === true)
-      liveTraceStart(turn.id, trace)
-    }
-    // Its estimate is reserved for as long as it runs (spend-reservations.ts).
-    const ownReserve = Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent))
-    const release = reserveSpend(agent.id, ownReserve)
+    // From its reservation on, every exit goes through the `finally` below: the reservation is
+    // always released, and a failure before the engine (the connections, the turn's own write,
+    // the trace's keys) ends the turn failed, never « running » for ever (C on 25b1a3698e).
     // What this turn's calls cost so far, by agent: not yet in the messages.
     const paid = new Map<string, number>()
     try {
+      const actor = message.author.kind === 'human' ? message.author.email : ''
+      if (actor !== '') ran = { actor, channelId: channel.id }
+      // The actor's connections, three cases (C on 043416fc51): present; missing (left out, the turn
+      // names them and proposes to connect, §5); not verified (no answer in time, a vault that cannot
+      // be read): left out of every step all the same (fails closed), but never said missing, never
+      // proposed, and the agent says it could not check them.
+      const catalog = CONNECTIONS.map(entry => entry.connector)
+      let unverified = false
+      const lacking = new Set(this.#options.connections === undefined
+        ? []
+        : await boundedRead(this.#options.connections.missing(actor, catalog), this.#options.connectionsWaitMs ?? CONNECTIONS_WAIT_MS)
+          .catch((error: unknown) => {
+            unverified = true
+            this.#log(`mndt: turn ${turn.id}: its actor's connections were not verified (${error instanceof Error ? error.name : 'error'})`)
+            return catalog
+          }))
+      const left = turnServers(agent, channel).filter(server => lacking.has(server))
+      const missing = unverified ? [] : left
+      const missingSentence = unverified && left.length > 0
+        ? `\n\nLes connexions personnelles de la personne pour qui tu agis n’ont pas pu être vérifiées : leurs outils (${left.join(', ')}) sont absents de ce tour. Ne prétends pas les avoir consultés et ne lui propose pas de se connecter ; dis-lui, mot pour mot : « ${CONNECTIONS_UNVERIFIED_SENTENCE} »`
+        : missing.length === 0
+          ? ''
+          : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
+      await service.updateTurn(messageId, turn.id, {
+        status: 'running',
+        startedAt: now,
+        ...(actor === '' ? {} : { actor }),
+        ...(missing.length === 0 ? {} : { missingConnection: [...missing] }),
+      })
+      if (this.#options.traces !== false) {
+        // The actor's keys for the masking: unread, the trace keeps no content (fails closed).
+        let known: readonly string[] | undefined = []
+        if (this.#options.traceKeys !== undefined) {
+          known = await this.#options.traceKeys(actor).catch((error: unknown) => {
+            this.#log(`mndt: trace of turn ${turn.id} kept without content: its actor's keys were not read (${error instanceof Error ? error.name : 'error'})`)
+            return undefined
+          })
+        }
+        const spaceServer = this.#options.spaceServer
+        trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known, undefined,
+          server => ALWAYS_SERVERS.includes(server) || spaceServer?.(server) === true)
+        liveTraceStart(turn.id, trace)
+      }
       const history = await service.messages(channel.id)
       const agents = await service.listAgents(true)
       // The channel's stable mark (never served): the turns keep one prefix, the blocks stay closed.
@@ -1283,9 +1433,10 @@ export class TurnScheduler {
       ): Promise<Answered> => {
         if (controller.signal.aborted) throw new Error('turn stopped')
         // What its agent spent this month, its other turns and runs in flight, and this turn's calls so far.
-        const others = Math.max(0, reservedFor(who.id) - (who.id === agent.id ? ownReserve : 0))
-        const monthly = spentThisMonth((await service.snapshot()).messages ?? [], who.id, new Date().toISOString())
-          + others + (paid.get(who.id) ?? 0)
+        // Read in one step after the await: the published spend and what is in flight together.
+        await service.snapshot()
+        const monthly = service.publishedSpendNow(who.id, new Date().toISOString())
+          + Math.max(0, reservedFor(who.id) - (who.id === agent.id ? ownReserve : 0)) + (paid.get(who.id) ?? 0)
         marks = await service.unreachableRoutes()
         const { fallbackFrom, unreachable, ...player } = played(who, suffix)
         // Its route is marked and the policy declares no way round: no call, nothing paid.
@@ -1332,11 +1483,18 @@ export class TurnScheduler {
           signal: controller.signal,
         }).catch(async (error: unknown) => {
           if (error instanceof RouteUnreachable) await service.noteRouteFailure(routeKey(player))
+          const used = usedWhenCut(error, price)
+          paidCalls.push(used)
+          // A check or a correction cut by a stop keeps its line; the other steps write their own.
+          if (error instanceof TurnStopped && live !== undefined && (suffix === 'r' || suffix.startsWith('v'))) {
+            live.push({ role: suffix === 'r' ? 'revision' : 'verifier', agentId: who.id, verdict: 'skipped', notes: ['tour arrêté'], ...used })
+          }
           throw error
         })
         await service.clearRouteUnreachable(routeKey(player))
         const eur = output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price)
         paid.set(who.id, (paid.get(who.id) ?? 0) + (eur ?? 0))
+        paidCalls.push({ ...(output.tokens === undefined ? {} : { tokens: output.tokens }), ...(eur === undefined ? {} : { eur }) })
         return {
           output,
           eur,
@@ -1395,7 +1553,9 @@ export class TurnScheduler {
       const coordination = channel.coordination
       let notice: MessageNotice | undefined
       if (coordination?.mode === 'author-verifier' && coordination.authorId === agent.id) {
-        steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(first.eur === undefined ? {} : { eur: first.eur }) }]
+        // The help it asked counts for it, as on a turn without steps (a coordination lifted while it answered let one in).
+        const authorEur = helpEur === undefined ? first.eur : (first.eur ?? 0) + helpEur
+        steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(authorEur === undefined ? {} : { eur: authorEur }) }]
         live = steps
         const verifier = agents.find(candidate =>
           candidate.id === coordination.verifierId && candidate.retiredAt === undefined && channel.agents.includes(candidate.id))
@@ -1492,7 +1652,7 @@ export class TurnScheduler {
             // The author's own ceiling, again, before it pays for a correction.
             const authorRefusal = verdict.kind === 'issues'
               ? ceilingRefusal(agent, prices,
-                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (first.eur ?? 0))
+                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (authorEur ?? 0))
               : undefined
             if (verdict.kind === 'issues' && authorRefusal !== undefined) {
               notice = 'remarks-not-corrected'
@@ -1586,6 +1746,31 @@ export class TurnScheduler {
       this.#running.delete(turn.id)
       liveTraceEnd(turn.id)
     }
+  }
+}
+
+/** How long a turn waits for its actor's connections: past it, they are not verified, said by the agent. */
+export const CONNECTIONS_WAIT_MS = 10_000
+
+/** The waits before each try at writing a turn's end that could not be written. */
+const END_RETRY_MS: readonly number[] = [0, 1000, 5000, 30_000]
+
+/** What the agent says when its actor's connections could not be verified for the turn. */
+export const CONNECTIONS_UNVERIFIED_SENTENCE = 'Je n’ai pas pu vérifier tes connexions pour cette réponse.'
+
+/**
+ * @param read - a read that may never answer. @param ms - how long it is waited for.
+ * @returns its answer, or a rejection past `ms`: a turn holding its reservation never waits for ever.
+ */
+async function boundedRead<T>(read: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error('no answer in time')) }, ms)
+  })
+  try {
+    return await Promise.race([read, late])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
