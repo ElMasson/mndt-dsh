@@ -473,8 +473,8 @@ describe('a workstation reached by tokens (solo): its answers have not changed',
       machines: { baseUrl: pcs.baseUrl, token: 'tok' },
       tasks: { launch: async () => ({ runId: 'run_1' }) },
     })
-    const call = async (method: string, path: string, body?: unknown) => {
-      const answer = await api({ method, path, authorization: 'Bearer me', ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const answer = await api({ method, path, authorization: 'Bearer me', headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
       return { status: answer.status, body: (answer.body ?? {}) as Record<string, unknown> }
     }
     return { call, service }
