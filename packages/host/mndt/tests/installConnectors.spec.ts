@@ -87,7 +87,7 @@ describe('install-connectors.sh', { timeout: 30_000 }, () => {
     expect([...mounted.keys()].sort()).toEqual(['approvals', 'dolibarr', 'office365', 'qonto', 'swing'])
     const expected: Record<string, [string, string]> = {
       approvals: ['request_approval,propose_agent,propose_context,propose_schedule,propose_memory,propose_memory_scope,ask_peers,list_pending_approvals,read_approval', 'decide_approval'],
-      office365: ['mail_recent,mail_search,calendar_upcoming', ''],
+      office365: ['mail_recent,mail_search,mail_open,calendar_upcoming', ''],
       qonto: [CONNECTOR_TOOLS.qonto!.reads.join(), 'get_attachment,get_statement,list_statements,list_transaction_attachments'],
       dolibarr: [CONNECTOR_TOOLS.dolibarr!.reads.join(), 'dolibarr_raw_api'],
       swing: [CONNECTOR_TOOLS.swing!.reads.join(), 'get_rehydration_prompt'],

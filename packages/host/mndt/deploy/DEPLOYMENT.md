@@ -972,6 +972,8 @@ L'agent répond alors : « Je ne lis tes mails et ton agenda que dans ta lane, p
 
 Rien à remonter : l'hôte lit le catalogue de son image, donc un descripteur monté avant cette version est couvert, comme le même programme monté sous un autre nom.
 
+**Ouvrir un mail** (`mail_open`) : le texte seul, 20 000 caractères au plus, sans pièce jointe, sans image chargée ni lien suivi. Aucune autorisation Microsoft de plus que `Mail.Read`. Un descripteur déjà monté ne l'offre qu'après `create-tenant.sh` (qui renouvelle `office365-mcp.mjs`), puis `mount-connector.sh office365 --preset`.
+
 ### Les sites que l'Ordinateur des agents peut ouvrir
 
 La liste est vide à l'installation : rien ne s'ouvre, et l'agent le dit. Le propriétaire de l'instance la tient sur le serveur, dans `/etc/mndt/<slug>/machine-sites/sites.txt`. `create-tenant.sh` crée ce fichier une fois, puis n'y touche plus. Aucun écran ni aucun agent ne peut le modifier : l'espace de travail et `egress` le montent en lecture seule.

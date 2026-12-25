@@ -15,11 +15,13 @@
     "allow": [
       "mail_recent",
       "mail_search",
+      "mail_open",
       "calendar_upcoming"
     ],
     "read": [
       "mail_recent",
       "mail_search",
+      "mail_open",
       "calendar_upcoming"
     ],
     "deny": [],

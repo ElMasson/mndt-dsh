@@ -103,7 +103,7 @@ function turnBy(actor: string, channel: string): void {
 
 test('lists read tools only, nothing that sends', async () => {
   const listed = (await ask('tools/list')).result?.tools?.map(tool => tool.name) ?? []
-  expect(listed.sort()).toEqual(['calendar_upcoming', 'mail_recent', 'mail_search'])
+  expect(listed.sort()).toEqual(['calendar_upcoming', 'mail_open', 'mail_recent', 'mail_search'])
 })
 
 test('two turns in two channels each read the mailbox of their own author', async () => {
