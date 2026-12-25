@@ -13,7 +13,7 @@ import { turnFailure } from './public-failure.ts'
 import { randomUUID } from 'node:crypto'
 import { settleMachineActivity, takeMachineActivity } from './machine-activity.ts'
 import { takeToolRefusals } from './machine-tools.ts'
-import { reservedFor, reserveSpend, TURN_RESERVE_EUR } from './spend-reservations.ts'
+import { reservedFor, reserveWithin, TURN_RESERVE_EUR } from './spend-reservations.ts'
 import { join } from 'node:path'
 import { draftingStep, NO_MODEL_ROLES, playedOn, resolveModel, stepRole } from './model-roles.ts'
 import type { ModelRolesRead, ModelRoute } from './model-roles.ts'
@@ -1257,23 +1257,31 @@ export class TurnScheduler {
       return
     }
     const now = new Date().toISOString()
-    const everything = (await service.snapshot()).messages ?? []
-    // What was spent, plus what its turns and task runs in flight reserved.
-    const spent = spentThisMonth(everything, agent.id, now) + reservedFor(agent.id)
-    const refusal = ceilingRefusal(agent, prices, spent)
-    if (refusal !== undefined) {
+    // Loaded once: the reading below is synchronous (service.stateNow).
+    await service.snapshot()
+    // What was spent, plus what its turns and task runs in flight reserved, read and its
+    // estimate reserved in one step (spend-reservations.ts reserveWithin): never two passing
+    // on one reading. Its estimate: never more than what remains.
+    const held = reserveWithin(agent.id, () => spentThisMonth(service.stateNow()?.messages ?? [], agent.id, now), (spent) => {
+      const refused = ceilingRefusal(agent, prices, spent)
+      return refused !== undefined ? { refused } : { eur: Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent)) }
+    })
+    if ('refused' in held) {
       await service.updateTurn(messageId, turn.id, {
         status: 'refused',
-        reason: refusal,
+        reason: held.refused,
         reasonKind: 'refused',
         finishedAt: now,
       })
-      await service.reply(channel.id, messageId, { kind: 'system' }, refusal)
+      await service.reply(channel.id, messageId, { kind: 'system' }, held.refused)
       return
     }
+    const release = held.release
+    const ownReserve = held.eur
     // Stopped while it waited or was queued: it does not start. Checked with no
     // await before it is registered as running, so no stop() falls in between.
     if (this.#stopped.has(turn.id)) {
+      release()
       await cancel('Tour arrêté avant son départ.')
       return
     }
@@ -1318,9 +1326,7 @@ export class TurnScheduler {
         server => ALWAYS_SERVERS.includes(server) || spaceServer?.(server) === true)
       liveTraceStart(turn.id, trace)
     }
-    // Its estimate is reserved for as long as it runs (spend-reservations.ts).
-    const ownReserve = Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent))
-    const release = reserveSpend(agent.id, ownReserve)
+    // Its estimate is reserved for as long as it runs (above, reserveWithin), released at its end.
     // What this turn's calls cost so far, by agent: not yet in the messages.
     const paid = new Map<string, number>()
     try {
@@ -1379,9 +1385,10 @@ export class TurnScheduler {
       ): Promise<Answered> => {
         if (controller.signal.aborted) throw new Error('turn stopped')
         // What its agent spent this month, its other turns and runs in flight, and this turn's calls so far.
-        const others = Math.max(0, reservedFor(who.id) - (who.id === agent.id ? ownReserve : 0))
-        const monthly = spentThisMonth((await service.snapshot()).messages ?? [], who.id, new Date().toISOString())
-          + others + (paid.get(who.id) ?? 0)
+        // Read in one step after the await: the published spend and what is in flight together.
+        await service.snapshot()
+        const monthly = spentThisMonth(service.stateNow()?.messages ?? [], who.id, new Date().toISOString())
+          + Math.max(0, reservedFor(who.id) - (who.id === agent.id ? ownReserve : 0)) + (paid.get(who.id) ?? 0)
         marks = await service.unreachableRoutes()
         const { fallbackFrom, unreachable, ...player } = played(who, suffix)
         // Its route is marked and the policy declares no way round: no call, nothing paid.

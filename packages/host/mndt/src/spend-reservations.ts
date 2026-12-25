@@ -37,3 +37,29 @@ export function reserveSpend(agentId: string, eur: number): () => void {
     else reserved.set(agentId, left)
   }
 }
+
+/** What a check made in the same step as its reservation answered. */
+export type Reserved =
+  | { readonly refused: string }
+  | { readonly eur: number; readonly spent: number; readonly release: () => void }
+
+/**
+ * Read the published spend and what is in flight, decide, and reserve, in ONE synchronous
+ * step: no await between the reading and the reservation, so two contenders of one agent
+ * (a turn, a task run) never both pass on the same reading. A reservation is released only
+ * after its spend was written (the callers release in their `finally`, after the turn or the
+ * run is published): between the two, it may be counted twice, never missed.
+ * @param agentId - the agent. @param publishedNow - what it spent this month as published, read synchronously.
+ * @param decide - from what it spent plus what is reserved: a refusal, or what to reserve.
+ * @returns the refusal, or the reservation with its release.
+ */
+export function reserveWithin(
+  agentId: string,
+  publishedNow: () => number,
+  decide: (spent: number) => { readonly refused: string } | { readonly eur: number },
+): Reserved {
+  const spent = publishedNow() + reservedFor(agentId)
+  const decided = decide(spent)
+  if ('refused' in decided) return decided
+  return { eur: decided.eur, spent, release: reserveSpend(agentId, decided.eur) }
+}

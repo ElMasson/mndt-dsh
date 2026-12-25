@@ -458,6 +458,40 @@ describe('the ceiling, with what is in flight', () => {
   })
 })
 
+describe('the ceiling: read and reserved in one step (C, lot 1)', () => {
+  it('a turn held between its reading and its start, a run of the same agent passing then: never both', async () => {
+    const b = await bench({ eurPerMonth: 0.6 })
+    await b.approve()
+    let release!: () => void
+    let turnRan = false
+    const held: TurnEngine = { run: async () => { turnRan = true; await new Promise<void>((resolve) => { release = resolve }); return { text: 'ok', tokens: { input: 1, output: 1 } } } }
+    // The order forced: the turn has read its month and waits on its actor's connections,
+    // the task's pass comes in exactly there, then the turn goes on.
+    let reached!: () => void
+    const atGate = new Promise<void>((resolve) => { reached = resolve })
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => { open = resolve })
+    const connections = { missing: async () => { reached(); await gate; return [] } }
+    const turns = new TurnScheduler({ service: b.service, engine: held, prices: PRICES, dataDir: '/tmp/mndt-task-runs', connections })
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await atGate
+    b.set(reunion(26, 8, 1))
+    await b.pass()
+    open()
+    await until(() => turnRan || b.engine.runs.length > 0)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    // The run's bound (0.4 €) and the turn's estimate (0.5 €) together would pass 0.6 €.
+    expect(turnRan && b.engine.runs.length > 0).toBe(false)
+    expect(b.engine.runs).toHaveLength(0)
+    expect((await b.schedule((await b.service.snapshot()).schedules?.[0]?.id ?? ''))?.lastStatus).toBe('refused')
+    release?.()
+    await turns.settled()
+    await b.tasks.settled()
+    expect(reservedFor(b.agent.id)).toBe(0)
+  })
+})
+
 describe('one agent\'s runs, one after the other', () => {
   it('two tasks of the same agent in the same pass: the second waits for the first, then runs', async () => {
     const b = await bench()

@@ -3358,6 +3358,15 @@ export class WorkbenchService {
     })
   }
 
+  /**
+   * @returns the state as last written, read synchronously; undefined before its first load
+   * (await snapshot() once first). For a reading that must happen in the same step as a
+   * reservation (spend-reservations.ts reserveWithin).
+   */
+  stateNow(): WorkbenchState | undefined {
+    return this.#loaded ? this.#state : undefined
+  }
+
   /** @returns the whole state, for a page that wants one read. */
   async snapshot(): Promise<WorkbenchState> {
     return this.#ready()

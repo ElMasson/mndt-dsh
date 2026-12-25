@@ -28,7 +28,7 @@ import type { GrantSource, GrantTable } from './policy.ts'
 import { standingInTable } from './members/standing.ts'
 import type { Standing } from './members/standing.ts'
 import { turnFailure } from './public-failure.ts'
-import { reservedFor, reserveSpend } from './spend-reservations.ts'
+import { reservedFor, reserveWithin } from './spend-reservations.ts'
 import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
 import { NO_FACTS_NOTE } from './prompt-notes.ts'
 import type { ModelRolesRead, Played } from './model-roles.ts'
@@ -451,11 +451,22 @@ export class TaskScheduler {
       if (chosen.fallbackFrom !== undefined) {
         this.#sayDaily(started, `fallback-${chosen.fallbackFrom}`, `mndt: the route « ${chosen.fallbackFrom} » is unreachable: task ${id} is played on ${route}, at its price`)
       }
-      if (over || price === undefined) {
+      // Its bound reserved in the same step as the ceiling is read (spend-reservations.ts reserveWithin):
+      // a conversation's turn of the same agent never passes on the same reading.
+      const held = over || price === undefined
+        ? undefined
+        : reserveWithin(agent.id, () => spentThisMonth(service.stateNow()?.messages ?? [], agent.id, this.#now().toISOString()), spent =>
+          (ceilingRefusal(player, this.#options.prices, spent) !== undefined || spent + schedule.eurPerRun > agent.eurPerMonth
+            ? { refused: 'ceiling-reached' }
+            : { eur: schedule.eurPerRun }))
+      if (held === undefined || 'refused' in held || price === undefined) {
+        if (held !== undefined && !('refused' in held)) held.release()
         await service.recordScheduleRefusal(id, startedAt)
         this.#sayDaily(started, `refused-${id}`, `mndt: task ${id} not run: its agent's ceiling is reached, or its model has no price`)
         return
       }
+      // Held for as long as it runs, released in the `finally` once the run is published.
+      release = held.release
       // The task's instructions, as its requester's message to the agent, with no conversation around it.
       const asked: Message = {
         id: runId,
@@ -483,8 +494,6 @@ export class TaskScheduler {
         })
       }
       const prompt = `${turnPrompt(agent, channel, [], asked, state.agents ?? [], mark, skills, [], remembered)}${note}\n\n${dateLine(started, timeZone)}`
-      // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
-      release = reserveSpend(agent.id, schedule.eurPerRun)
       ran = { actor: schedule.requestedBy, channelId: channel.id }
       // Stoppable while it runs: its requester leaving the space stops it (stopRequester).
       const controller = new AbortController()
