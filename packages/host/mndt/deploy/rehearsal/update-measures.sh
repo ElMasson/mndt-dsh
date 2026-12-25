@@ -256,6 +256,11 @@ measure_rollback() {
     } 2>/dev/null | grep -v ' null$' | sort -u
   }
   ids_before=$(served_ids)
+  # A member removed from the page by the new version (the members service): after the way
+  # back, the old version must not let them in again (C on #233, point 4).
+  local gone_member=operateur@datanalysis.re removed_status removed_after copied_back
+  removed_status=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'origin: http://127.0.0.1:18080' \
+    -H 'content-type: application/json' --data "{\"subject\":\"$gone_member\"}" http://127.0.0.1:18080/mndt-api/members/revoke)
   # DEPLOYMENT.md: services stopped (`docker compose stop`, never `down`): every container of the
   # project stopped, none removed.
   docker ps -q --filter "name=^$project-" | xargs -r docker stop >/dev/null 2>&1
@@ -273,6 +278,10 @@ measure_rollback() {
   fields_backup=$(on_disk 'cat "$(ls -t /state/state.json.before-rollback-* | head -1)"' | fourteenth_fields)
   # The backup: there, the owner's, readable by the owner alone (no group nor other bit).
   read -r backup_mode backup_uid <<< "$(on_disk 'stat -c "%a %u" "$(ls -t /state/state.json.before-rollback-* | head -1)"')"
+  # The guide's step for the role table: the current one copied back where the old version reads it.
+  copied_back=1
+  docker run --rm --user 0 --network none -v "$root/data/mndt/datanalysis/members:/m:ro" -v "$data:/state" --entrypoint sh "$new_image" -c \
+    'cp /m/grants.json /state/grants.json && chmod 600 /state/grants.json' 2>/dev/null && copied_back=0
   # Then, as DEPLOYMENT.md says, in its order: the old version's create-tenant.sh (same arguments,
   # its routes as phase A wrote them), up -d on its image, its seed-team.sh.
   tenant_back=1 seed_back=1
@@ -314,6 +323,12 @@ measure_rollback() {
     echo "OK  update-rollback-fourteenth-fields  written by the new version: $askedBefore card(s) with askedFrom, $kindsBefore turn(s) with traceReasoningKinds; all $project containers stopped (running: $stopped); as uid $uid (owner of state.json), count « $dry », --apply « $stripped »; after: $fields_after, the backup $fields_backup (mode $backup_mode, uid $backup_uid), the rest of state.json unchanged ($rest_after); then create-tenant.sh of the old version exit $tenant_back, up -d on $running_after, its seed-team.sh exit $seed_back, agents, channels, skills, tasks and settings unchanged by it ($kept_after); the old image $back, serves the $counted channel(s), message(s), note(s) and card(s) of before ($missing missing), takes a new message ($posted_back), serves the two fields $leaks time(s)"
   else
     echo "KO  update-rollback-fourteenth-fields  written by the new version (askedFrom, traceReasoningKinds): ${fields_before:-unreadable}; containers still running $stopped; uid ${uid:-none} (owner ${owner_uid:-?}); count « ${dry:-not run} », --apply « ${stripped:-not run} »; after: ${fields_after:-unreadable}, the backup ${fields_backup:-absent} (mode ${backup_mode:-?}, uid ${backup_uid:-?}), the rest $rest_before → $rest_after; create-tenant.sh exit $tenant_back, up -d on ${running_after:-nothing}, seed-team.sh exit $seed_back, agents/channels/skills/tasks/settings ${kept_before:-?} → ${kept_after:-?}; the old image $back, $missing of ${counted:-0} object(s) of before missing, a new message $posted_back; the two fields served $leaks time(s)"
+  fi
+  removed_after=$(measure_api GET /channels '' "$gone_member" | cut -d' ' -f1)
+  if [ "$removed_status" = 200 ] && [ "$copied_back" = 0 ] && [ "$removed_after" = 403 ] && [ "$back" = answers ]; then
+    echo "OK  update-rollback-removed-stays-out  $gone_member removed by the new version ($removed_status), the table copied back as the guide says, the old version refuses them ($removed_after)"
+  else
+    echo "KO  update-rollback-removed-stays-out  removal $removed_status, table copied back exit $copied_back, the old version answers them $removed_after (403 expected), old image $back"
   fi
   listed=$(measure_api GET /channels | cut -d' ' -f1)
   posted=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière"}' | cut -d' ' -f1)

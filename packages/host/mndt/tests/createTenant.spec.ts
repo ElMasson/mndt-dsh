@@ -259,9 +259,9 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     writeFileSync(join(root, 'data/mndt/datanalysis/live/model.env'), 'SCW_SECRET_KEY=filled\n')
     const team = '{"grants":[{"subject":"duke@datanalysis.re","role":"owner"},{"subject":"a@datanalysis.re","role":"admin"}]}'
     writeFileSync(join(root, 'data/mndt/datanalysis/members/grants.json'), team)
-    const key = readFileSync(join(root, 'etc/mndt/datanalysis/members_key'))
+    const key = readFileSync(join(root, 'etc/mndt-members/datanalysis/members_key'))
     create(root, 'datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re')
-    expect(readFileSync(join(root, 'etc/mndt/datanalysis/members_key'))).toEqual(key)
+    expect(readFileSync(join(root, 'etc/mndt-members/datanalysis/members_key'))).toEqual(key)
     expect(readFileSync(join(root, 'etc/mndt/datanalysis/cookie_secret'))).toEqual(cookie)
     expect(readFileSync(join(root, 'data/mndt/datanalysis/live/model.env'), 'utf8')).toBe('SCW_SECRET_KEY=filled\n')
     expect(readFileSync(join(root, 'data/mndt/datanalysis/members/grants.json'), 'utf8')).toBe(team) // the team stays

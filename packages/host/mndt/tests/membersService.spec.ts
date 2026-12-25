@@ -81,6 +81,13 @@ describe('the members service: who it answers', () => {
     expect((await s.service.handle(once)).body).toMatchObject({ code: 'replayed' })
   })
 
+  it('refuses a request signed before it started, even within the window (a restart forgets the nonces)', async () => {
+    const s = space(team)
+    const before = s.signed('/grant', { subject: second, role: 'viewer' }, owner, { time: String(1_800_000_000_000 - 1) })
+    expect((await s.service.handle(before)).body).toMatchObject({ code: 'stale' })
+    expect(s.table()).toEqual(team)
+  })
+
   it('refuses a body too large, a body that is not a JSON object, and any other route', async () => {
     const s = space(team)
     const large = s.signed('/grant', { subject: second, role: 'viewer', name: 'x'.repeat(MAX_MEMBERS_BODY) }, owner)
@@ -101,11 +108,18 @@ describe('the members service: adding and changing a role', () => {
     expect(statSync(s.listFile).mode & 0o777).toBe(0o640)
   })
 
-  it('changes a role in place, keeps the name and the other fields, and leaves one row per person', async () => {
+  it('changes a role in place, keeps the name and the other fields but the domains, and leaves one row per person', async () => {
     const s = space([...team, { subject: second, role: 'viewer', name: 'Sam', domains: ['finance'], domainsVersion: 2 }, { subject: 'SECOND@datanalysis.re', role: 'viewer' }])
     const answer = await s.service.handle(s.signed('/grant', { subject: second, role: 'operator' }, admin))
     expect(answer.body).toEqual({ member: { subject: second, role: 'operator', name: 'Sam' }, before: 'viewer', signIn: 'ready' })
-    expect(s.table()).toEqual([...team, { subject: second, role: 'operator', name: 'Sam', domains: ['finance'], domainsVersion: 2 }])
+    // The domains live in the workbench's member-domains.json: never written back here, so never given back from an old row.
+    expect(s.table()).toEqual([...team, { subject: second, role: 'operator', name: 'Sam' }])
+  })
+
+  it('writes back no row with domains, the other people\'s included', async () => {
+    const s = space([...team, { subject: second, role: 'viewer', domains: ['rh'], domainsVersion: 1, note: 'kept' }])
+    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))).status).toBe(200)
+    expect(s.table()).toEqual([{ subject: owner, role: 'owner' }, { subject: admin, role: 'admin' }, { subject: second, role: 'viewer', note: 'kept' }])
   })
 
   it('refuses an invalid subject, an address outside the domains, an invalid role or name', async () => {
@@ -130,6 +144,14 @@ describe('the members service: adding and changing a role', () => {
     expect(await codeOf('/grant', { subject: second, role: 'viewer' }, viewer)).toBe('not-allowed')
     expect(await codeOf('/grant', { subject: second, role: 'viewer' }, 'stranger@datanalysis.re')).toBe('not-allowed')
     expect(s.table()).toEqual(team)
+  })
+
+  it('refuses any change from someone without rights.write, a viewer below them included', async () => {
+    const operator = 'operator@datanalysis.re'
+    const s = space([...team, { subject: operator, role: 'operator' }])
+    expect((await s.service.handle(s.signed('/grant', { subject: second, role: 'viewer' }, operator))).body).toMatchObject({ code: 'not-allowed' })
+    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, operator))).body).toMatchObject({ code: 'not-allowed' })
+    expect(s.table()).toEqual([...team, { subject: operator, role: 'operator' }])
   })
 
   it('never removes nor demotes the owner of the instance', async () => {
@@ -226,11 +248,17 @@ describe('the members service: one change at a time, and the list kept in step',
     expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
   })
 
-  it('leaves the list as it is when the table gives none', async () => {
-    const s = space([{ subject: admin, role: 'owner' }])
-    writeFileSync(s.listFile, 'previous\n')
-    expect(await s.service.reconcile()).toEqual({ state: 'refused', refusal: { code: 'owner-missing' } })
-    expect(s.list()).toBe('previous\n')
+  it('when the table gives no list, keeps only the addresses it names: a person removed keeps no access, nobody is added', async () => {
+    const lines: string[] = []
+    // A row made invalid by hand after a removal: the removed person is still in the list.
+    const s = space([{ subject: owner, role: 'owner' }, { subject: admin, role: 'boss' }, { subject: second, role: 'viewer' }], { warn: (line) => { lines.push(line) } })
+    writeFileSync(s.listFile, `${SIGN_IN_HEADER}${owner}\n${admin}\nformer@datanalysis.re\n`)
+    expect(await s.service.reconcile()).toEqual({ state: 'refused', refusal: { code: 'grants-invalid', row: 2, reason: expect.any(String) as string }, pruned: 1 })
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
+    expect(lines.join('\n')).toContain('row 2')
+    // Nothing more to take out: the list stays, and nobody is added (second is in the table, not in the list).
+    expect(await s.service.reconcile()).toMatchObject({ state: 'refused' })
+    expect(s.list()).toBe(`${SIGN_IN_HEADER}${owner}\n${admin}\n`)
   })
 })
 

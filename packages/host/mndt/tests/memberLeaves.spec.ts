@@ -1,6 +1,6 @@
 /**
- * A member removed from the page (POST /members/applied, after null) leaves
- * nothing running: their turns waiting or running stop, their tasks stop and
+ * A member removed from the page (the members' changes follower, hurried by
+ * POST /members/applied) leaves nothing running: their turns waiting or running stop, their tasks stop and
  * pause, their computer is turned off. A turn whose author lost their role
  * without that call (the call failed) is refused at its start all the same:
  * turns.ts reads the author's role again (#stale).
@@ -17,6 +17,9 @@ import { createMndtApi } from '../src/api.ts'
 import { fileGrants } from '../src/grants.ts'
 import { roleOf } from '../src/policy.ts'
 import { TurnScheduler } from '../src/turns.ts'
+import { GATEWAY_OWN_HEADERS, gatewayOwnProof } from '../src/identity.ts'
+import { createMemberChanges, workbenchTidying } from '../src/members/changes.ts'
+import { stopWhatTheyStarted } from '../src/members/leave.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -41,19 +44,20 @@ const servers: { close: () => void }[] = []
 afterEach(() => { for (const server of servers.splice(0)) server.close() })
 
 /** @returns a machine service that records the computers it is asked to stop. */
-async function machines(status = 200) {
+async function machines(initial = 200) {
   const stopped: string[] = []
+  const state = { status: initial }
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', (chunk: Buffer) => { body += chunk.toString() })
     request.on('end', () => {
       if (request.url === '/pcs/stop' && request.headers['x-machine-token'] === 'machine-token') stopped.push((JSON.parse(body) as { identity: string }).identity)
-      response.writeHead(status, { 'content-type': 'application/json' }).end('{}')
+      response.writeHead(state.status, { 'content-type': 'application/json' }).end('{}')
     })
   })
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   servers.push(server)
-  return { stopped, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
+  return { stopped, state, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
 }
 
 async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
@@ -72,6 +76,23 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
     },
   })
   const asked: string[] = []
+  const tasks = { stopRequester: async (subject: string) => { asked.push(subject); return { stopped: 1, paused: 2 } } }
+  const memberChanges = createMemberChanges({
+    grants,
+    file: join(dir, 'member-changes.json'),
+    journal: (actor, change) => service.recordRoleChange(actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied' }),
+    tidy: workbenchTidying({
+      domainsFile: join(dir, 'member-domains.json'),
+      leave: stopWhatTheyStarted({
+        turns,
+        ...(options.tasks === true ? { tasks } : {}),
+        ...(options.machinesUrl === undefined ? {} : { machines: { baseUrl: options.machinesUrl, token: 'machine-token' } }),
+        warn: () => undefined,
+      }),
+    }),
+    warn: () => undefined,
+  })
+  await memberChanges.follow()
   const api = createMndtApi({
     service,
     runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
@@ -80,10 +101,7 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
     rolesFrom: 'members',
     instanceOwner: owner,
     turns,
-    ...(options.tasks === true
-      ? { tasks: { launch: async () => ({ refused: 'gone' }), stopRequester: async (subject: string) => { asked.push(subject); return { stopped: 1, paused: 2 } } } as never }
-      : {}),
-    ...(options.machinesUrl === undefined ? {} : { machines: { baseUrl: options.machinesUrl, token: 'machine-token' } }),
+    memberChanges,
   })
   const call = async (method: string, path: string, who: string, body?: unknown) =>
     api({ method, path, headers: as(who), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
@@ -98,7 +116,16 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
   }
   const turnOf = async (message: Message) =>
     (await service.messages(channelId)).find(candidate => candidate.id === message.id)?.turns?.[0]
-  return { api, call, service, engine, turns, holding, say, turnOf, asked }
+  /** As the gateway says it, in its own name. */
+  const applied = async (body: unknown) => {
+    const text = JSON.stringify(body)
+    const time = String(Date.now())
+    return api({
+      method: 'POST', path: '/members/applied', body: text,
+      headers: { ...as(owner), [GATEWAY_OWN_HEADERS.time]: time, [GATEWAY_OWN_HEADERS.proof]: gatewayOwnProof(SECRET, '/members/applied', time, owner, text) },
+    })
+  }
+  return { api, call, service, engine, turns, holding, say, turnOf, asked, applied, memberChanges }
 }
 
 const leaves = (subject: string) => ({ subject, before: 'operator', after: null })
@@ -114,8 +141,7 @@ describe('a member who leaves', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(t.engine.seen).toHaveLength(1)
     t.holding([{ subject: owner, role: 'owner' }])
-    const applied = await t.call('POST', '/members/applied', owner, leaves(operator))
-    expect(applied).toMatchObject({ status: 200, body: { recorded: true, stopped: { turns: 2 } } })
+    expect(await t.applied(leaves(operator))).toMatchObject({ status: 200, body: { recorded: true, followed: 'done' } })
     expect(t.engine.seen[0]?.signal.aborted).toBe(true)
     release()
     await t.turns.settled()
@@ -143,25 +169,38 @@ describe('a member who leaves', () => {
     const pcs = await machines()
     const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
     t.holding([{ subject: owner, role: 'owner' }])
-    const applied = await t.call('POST', '/members/applied', owner, leaves(operator))
-    expect(applied.body).toMatchObject({ recorded: true, stopped: { turns: 0, tasks: { stopped: 1, paused: 2 }, computer: 'off' } })
+    expect((await t.applied(leaves(operator))).body).toEqual({ recorded: true, followed: 'done' })
     expect(t.asked).toEqual([operator])
     expect(pcs.stopped).toEqual([operator])
   })
 
-  it('a computer that does not stop is said, the removal still recorded', async () => {
+  it('a computer that does not stop is said, and tried again until it does', async () => {
     const pcs = await machines(500)
     const t = await team({ machinesUrl: pcs.baseUrl })
     t.holding([{ subject: owner, role: 'owner' }])
-    expect((await t.call('POST', '/members/applied', owner, leaves(operator))).body)
-      .toMatchObject({ recorded: true, stopped: { turns: 0, computer: 'failed' } })
+    expect((await t.applied(leaves(operator))).body).toEqual({ recorded: true, followed: 'failed' })
+    pcs.state.status = 200
+    await t.memberChanges.follow()
+    expect(pcs.stopped).toEqual([operator, operator])
+    expect((await t.applied(leaves(operator))).body).toEqual({ recorded: true, followed: 'none' })
+  })
+
+  it('the gateway\'s word lost: the next pass stops all the same', async () => {
+    const pcs = await machines()
+    const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
+    t.holding([{ subject: owner, role: 'owner' }])
+    await t.memberChanges.follow()
+    expect(t.asked).toEqual([operator])
+    expect(pcs.stopped).toEqual([operator])
   })
 
   it('a change of role is no departure: nothing is stopped', async () => {
-    const t = await team()
+    const pcs = await machines()
+    const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
     t.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'viewer' }])
-    const applied = await t.call('POST', '/members/applied', owner, { subject: operator, before: 'operator', after: 'viewer' })
-    expect(applied.status).toBe(200)
-    expect(applied.body).not.toHaveProperty('stopped')
+    const applied = await t.applied({ subject: operator, before: 'operator', after: 'viewer' })
+    expect(applied.body).toEqual({ recorded: true, followed: 'done' })
+    expect(t.asked).toEqual([])
+    expect(pcs.stopped).toEqual([])
   })
 })

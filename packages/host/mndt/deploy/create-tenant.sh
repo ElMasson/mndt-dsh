@@ -106,6 +106,9 @@ app="/opt/mndt/$slug"; conf="/etc/mndt/$slug"; data="/data/mndt/$slug/live"
 # The role table: the members service's folder, beside the state and never under
 # it (the workbench mounts it read-only; it writes /state).
 members="/data/mndt/$slug/members"
+# The members service's key: outside $conf, which the sign-on proxy mounts whole (and the
+# proxy runs as the service's uid); only the gateway and the members service mount it.
+members_key="/etc/mndt-members/$slug/members_key"
 # The memory base's data: beside the state, never under it (the workbench mounts the state).
 memory_data="/data/mndt/$slug/memory-db"
 # The memory's daily backups (memory-backup): outside /state and outside the base's own folder.
@@ -276,9 +279,12 @@ case ${backup_days:-x} in ''|x|*[!0-9]*) backup_days=7 ;; esac
 if [ "$backup_days" -lt 1 ] || [ "$backup_days" -gt 30 ]; then backup_days=7; fi
 # The members service's key, shared with the gateway alone (never the workbench):
 # with it a role change is believed. Kept across reruns; read by the service (65532).
-[ -f "$root$conf/members_key" ] || ( umask 077 && openssl rand -hex 32 > "$root$conf/members_key" )
-chmod 400 "$root$conf/members_key"
-if [ "$(id -u)" = 0 ]; then chown 65532:65532 "$root$conf/members_key"; fi
+mkdir -p "$root$(dirname "$members_key")" && chmod 700 "$root$(dirname "$members_key")"
+# A key a previous version left in $conf (read by the proxy) is never reused: a new one is made, the old one removed.
+rm -f "$root$conf/members_key"
+[ -f "$root$members_key" ] || ( umask 077 && openssl rand -hex 32 > "$root$members_key" )
+chmod 400 "$root$members_key"
+if [ "$(id -u)" = 0 ]; then chown 65532:65532 "$root$members_key"; fi
 # The sign-on proxy's signing key: oauth2-proxy signs each request it relays
 # (GAP-Signature), and the gateway serves nothing else. One value, two files:
 # the gateway reads the key, the proxy its env file; neither is in the compose.
@@ -324,7 +330,7 @@ vault_lines() {
 }
 render() {
   sed -e "s|__SLUG__|$slug|g" -e "s|__DOMAIN__|$domain|g" -e "s|__OWNER__|$owner|g" \
-      -e "s|__APP__|$app|g" -e "s|__CONF__|$conf|g" -e "s|__DATA__|$data|g" -e "s|__MEMBERS__|$members|g" -e "s|__EMAIL_DOMAINS__|$email_domains|g" \
+      -e "s|__APP__|$app|g" -e "s|__CONF__|$conf|g" -e "s|__DATA__|$data|g" -e "s|__MEMBERS__|$members|g" -e "s|__MEMBERS_KEY__|$members_key|g" -e "s|__EMAIL_DOMAINS__|$email_domains|g" \
       -e "s|__TRAEFIK_NETWORK__|$traefik_network|g" -e "s|__TRUSTED_PROXY__|$trusted_proxy|g" \
       -e "s|__IMAGE__|$image|g" -e "s|__ENTRA_TENANT__|$entra_tenant|g" \
       -e "s|__CLIENT_ID__|$client_id|g" \
@@ -335,21 +341,37 @@ render() {
 }
 # The tenant's role table, in the members service's folder: the owner first; the
 # team is added from the page (Réglages > Membres), the members service writing
-# the table and the sign-in list together. Kept when it exists. An older tenant's
-# table (in the state) is copied there once, checked byte for byte. The old file
-# is left where it is, never read again: the workbench still running reads it
-# until `up -d` replaces it, and a rollback copies the new table back over it.
+# the table and the sign-in list together. An older tenant's table (in the state)
+# is moved there once: a regular file, valid JSON with a grants list, copied and
+# checked byte for byte; then the old file is renamed (grants.json.moved-to-members)
+# and never read again, and a mark says the move is done. With the mark, a missing
+# table is never made again nor taken from the state: this script stops and says so.
+moved_mark="/data/mndt/$slug/members-moved"
 mkdir -p "$root$data" "$root$members" "$root$conf/signin"
-if [ ! -f "$root$members/grants.json" ]; then
-  if [ -f "$root$data/grants.json" ]; then
-    ( umask 077 && cp "$root$data/grants.json" "$root$members/.grants.json.new" ) \
-      && cmp -s "$root$data/grants.json" "$root$members/.grants.json.new" \
-      && mv "$root$members/.grants.json.new" "$root$members/grants.json" \
-      || { rm -f "$root$members/.grants.json.new"; echo "refused: $data/grants.json could not be copied to $members; the proxy and the compose are unchanged" >&2; exit 1; }
-    echo "  the role table copied: $data/grants.json -> $members/grants.json (the old file is no longer read)"
-  else
-    ( umask 077 && printf '{\n  "grants": [\n    { "subject": "%s", "role": "owner" }\n  ]\n}\n' "$owner" > "$root$members/grants.json" )
+if [ -L "$root$members/grants.json" ]; then
+  echo "refused: $members/grants.json is a symbolic link; the proxy and the compose are unchanged" >&2; exit 1
+fi
+if [ -f "$root$members/grants.json" ]; then
+  [ -f "$root$moved_mark" ] || date -u +%FT%TZ > "$root$moved_mark"
+elif [ -e "$root$moved_mark" ]; then
+  echo "refused: the role table $members/grants.json is missing, after its move ($moved_mark): restore it from a backup (backup-state.sh keeps grants-*.json); the proxy and the compose are unchanged" >&2; exit 1
+elif [ -e "$root$data/grants.json" ] || [ -L "$root$data/grants.json" ]; then
+  if [ -L "$root$data/grants.json" ] || [ ! -f "$root$data/grants.json" ]; then
+    echo "refused: $data/grants.json is not a regular file (a symbolic link?); nothing was moved, the proxy and the compose are unchanged" >&2; exit 1
   fi
+  if ! python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); assert isinstance(t, dict) and isinstance(t.get("grants"), list)' "$root$data/grants.json" 2>/dev/null; then
+    echo "refused: $data/grants.json is not a role table (JSON with a « grants » list); nothing was moved, the proxy and the compose are unchanged" >&2; exit 1
+  fi
+  ( umask 077 && cp "$root$data/grants.json" "$root$members/.grants.json.new" ) \
+    && cmp -s "$root$data/grants.json" "$root$members/.grants.json.new" \
+    && mv "$root$members/.grants.json.new" "$root$members/grants.json" \
+    || { rm -f "$root$members/.grants.json.new"; echo "refused: $data/grants.json could not be copied to $members; the proxy and the compose are unchanged" >&2; exit 1; }
+  mv "$root$data/grants.json" "$root$data/grants.json.moved-to-members"
+  date -u +%FT%TZ > "$root$moved_mark"
+  echo "  the role table moved: $data/grants.json -> $members/grants.json (the old file renamed grants.json.moved-to-members, never read again)"
+else
+  ( umask 077 && printf '{\n  "grants": [\n    { "subject": "%s", "role": "owner" }\n  ]\n}\n' "$owner" > "$root$members/grants.json" )
+  date -u +%FT%TZ > "$root$moved_mark"
 fi
 chmod 600 "$root$members/grants.json"; chmod 700 "$root$members"; chmod 755 "$root$conf/signin"
 # The members service (65532, the proxy's user) writes both; the workbench (root) reads the table.

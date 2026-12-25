@@ -217,7 +217,7 @@ tenant_render() {
 }
 # The rendered compose, at the rehearsal's paths and images (again at step 10).
 rehearsal_compose() {
-  sed -e "s#/data/mndt/datanalysis/members#$root/data/mndt/datanalysis/members#g" -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
+  sed -e "s#/data/mndt/datanalysis/members#$root/data/mndt/datanalysis/members#g" -e "s#/etc/mndt-members/datanalysis#$root/etc/mndt-members/datanalysis#g" -e "s#/data/mndt/datanalysis/memory-db#$root/data/mndt/datanalysis/memory-db#g" -e "s#/data/mndt/datanalysis/memory-backups#$root/data/mndt/datanalysis/memory-backups#g" -e "s#/data/mndt/datanalysis/live#$data#g" -e "s#/opt/mndt/datanalysis#$app#g" -e "s#/etc/mndt/datanalysis#$root/etc/mndt/datanalysis#g" \
       -e "s#image: mndt-machines:local#image: $machines_image#" -e "s#PC_IMAGE: mndt-pc:local#PC_IMAGE: $pc_image#" \
       -e "s#image: mndt-workbench:local#image: $image#" \
       -e "s#PUBLIC_URL: https://equipe.datanalysis.re/#PUBLIC_URL: http://127.0.0.1:18080/#" \
@@ -266,8 +266,8 @@ printf '{ "grants": [ { "subject": "%s", "role": "owner" }, { "subject": "%s", "
 members_owner() { # <workbench image>
   local conf=$root/etc/mndt/datanalysis
   python3 "$deploy/tenant/render-authenticated-emails.py" "$members/grants.json" "$conf/signin/authenticated_emails" datanalysis.re --owner $owner >/dev/null || return 1
-  docker run --rm --user 0 --network none -v "$members:/m" -v "$conf:/c" --entrypoint sh "$1" -c \
-    'chown 65532:65532 /m /m/grants.json /c/signin /c/signin/authenticated_emails /c/members_key && chmod 700 /m && chmod 600 /m/grants.json' >/dev/null
+  docker run --rm --user 0 --network none -v "$members:/m" -v "$conf:/c" -v "$root/etc/mndt-members/datanalysis:/k" --entrypoint sh "$1" -c \
+    'chown 65532:65532 /m /m/grants.json /c/signin /c/signin/authenticated_emails /k/members_key && chmod 700 /m && chmod 600 /m/grants.json' >/dev/null
 }
 MNDT_EMAILS_UNPRIVILEGED=1 members_owner "$image" || die members-owner "the members service's folders could not be given to its uid"
 rehearsal_compose
