@@ -294,6 +294,8 @@ export interface TurnSchedulerOptions {
    * Absent: every server runs on the space's own account, as before.
    */
   readonly connections?: { readonly missing: (actor: string, servers: readonly string[]) => Promise<readonly string[]> }
+  /** How long a turn waits for its actor's connections (tests); past it, they are all lacking. */
+  readonly connectionsWaitMs?: number
   /**
    * The secrets to mask in a turn's trace before it is written (traces.ts): the actor's own
    * keys, and those the process already holds. Called for every turn, an actor or none ('').
@@ -1257,12 +1259,12 @@ export class TurnScheduler {
       return
     }
     const now = new Date().toISOString()
-    // Loaded once: the reading below is synchronous (service.stateNow).
+    // Loaded once: the reading below is synchronous (service.publishedSpendNow).
     await service.snapshot()
     // What was spent, plus what its turns and task runs in flight reserved, read and its
     // estimate reserved in one step (spend-reservations.ts reserveWithin): never two passing
     // on one reading. Its estimate: never more than what remains.
-    const held = reserveWithin(agent.id, () => spentThisMonth(service.stateNow()?.messages ?? [], agent.id, now), (spent) => {
+    const held = reserveWithin(agent.id, () => service.publishedSpendNow(agent.id, now), (spent) => {
       const refused = ceilingRefusal(agent, prices, spent)
       return refused !== undefined ? { refused } : { eur: Math.min(TURN_RESERVE_EUR, Math.max(0, agent.eurPerMonth - spent)) }
     })
@@ -1293,43 +1295,46 @@ export class TurnScheduler {
       agentHandle: agent.handle,
       controller,
     })
-    const actor = message.author.kind === 'human' ? message.author.email : ''
-    if (actor !== '') ran = { actor, channelId: channel.id }
-    // The connections the turn's actor lacks: those servers are left out, and the turn says so (§5).
-    // Every catalog connection the actor lacks is left out of every step (a worker's servers too);
-    // the turn names those its agent would have used. A vault that cannot be read lacks them all.
-    const catalog = CONNECTIONS.map(entry => entry.connector)
-    const lacking = new Set(this.#options.connections === undefined
-      ? []
-      : await this.#options.connections.missing(actor, catalog).catch(() => catalog))
-    const missing = turnServers(agent, channel).filter(server => lacking.has(server))
-    const missingSentence = missing.length === 0
-      ? ''
-      : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
-    await service.updateTurn(messageId, turn.id, {
-      status: 'running',
-      startedAt: now,
-      ...(actor === '' ? {} : { actor }),
-      ...(missing.length === 0 ? {} : { missingConnection: [...missing] }),
-    })
-    if (this.#options.traces !== false) {
-      // The actor's keys for the masking: unread, the trace keeps no content (fails closed).
-      let known: readonly string[] | undefined = []
-      if (this.#options.traceKeys !== undefined) {
-        known = await this.#options.traceKeys(actor).catch((error: unknown) => {
-          this.#log(`mndt: trace of turn ${turn.id} kept without content: its actor's keys were not read (${error instanceof Error ? error.name : 'error'})`)
-          return undefined
-        })
-      }
-      const spaceServer = this.#options.spaceServer
-      trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known, undefined,
-        server => ALWAYS_SERVERS.includes(server) || spaceServer?.(server) === true)
-      liveTraceStart(turn.id, trace)
-    }
-    // Its estimate is reserved for as long as it runs (above, reserveWithin), released at its end.
+    // From its reservation on, every exit goes through the `finally` below: the reservation is
+    // always released, and a failure before the engine (the connections, the turn's own write,
+    // the trace's keys) ends the turn failed, never « running » for ever (C on 25b1a3698e).
     // What this turn's calls cost so far, by agent: not yet in the messages.
     const paid = new Map<string, number>()
     try {
+      const actor = message.author.kind === 'human' ? message.author.email : ''
+      if (actor !== '') ran = { actor, channelId: channel.id }
+      // The connections the turn's actor lacks: those servers are left out, and the turn says so (§5).
+      // Every catalog connection the actor lacks is left out of every step (a worker's servers too);
+      // the turn names those its agent would have used. A vault that cannot be read lacks them all.
+      const catalog = CONNECTIONS.map(entry => entry.connector)
+      const lacking = new Set(this.#options.connections === undefined
+        ? []
+        : await boundedRead(this.#options.connections.missing(actor, catalog), this.#options.connectionsWaitMs ?? CONNECTIONS_WAIT_MS)
+          .catch(() => catalog))
+      const missing = turnServers(agent, channel).filter(server => lacking.has(server))
+      const missingSentence = missing.length === 0
+        ? ''
+        : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
+      await service.updateTurn(messageId, turn.id, {
+        status: 'running',
+        startedAt: now,
+        ...(actor === '' ? {} : { actor }),
+        ...(missing.length === 0 ? {} : { missingConnection: [...missing] }),
+      })
+      if (this.#options.traces !== false) {
+        // The actor's keys for the masking: unread, the trace keeps no content (fails closed).
+        let known: readonly string[] | undefined = []
+        if (this.#options.traceKeys !== undefined) {
+          known = await this.#options.traceKeys(actor).catch((error: unknown) => {
+            this.#log(`mndt: trace of turn ${turn.id} kept without content: its actor's keys were not read (${error instanceof Error ? error.name : 'error'})`)
+            return undefined
+          })
+        }
+        const spaceServer = this.#options.spaceServer
+        trace = new TurnTrace({ turnId: turn.id, channelId: channel.id, actor, startedAt: now }, known, undefined,
+          server => ALWAYS_SERVERS.includes(server) || spaceServer?.(server) === true)
+        liveTraceStart(turn.id, trace)
+      }
       const history = await service.messages(channel.id)
       const agents = await service.listAgents(true)
       // The channel's stable mark (never served): the turns keep one prefix, the blocks stay closed.
@@ -1387,7 +1392,7 @@ export class TurnScheduler {
         // What its agent spent this month, its other turns and runs in flight, and this turn's calls so far.
         // Read in one step after the await: the published spend and what is in flight together.
         await service.snapshot()
-        const monthly = spentThisMonth(service.stateNow()?.messages ?? [], who.id, new Date().toISOString())
+        const monthly = service.publishedSpendNow(who.id, new Date().toISOString())
           + Math.max(0, reservedFor(who.id) - (who.id === agent.id ? ownReserve : 0)) + (paid.get(who.id) ?? 0)
         marks = await service.unreachableRoutes()
         const { fallbackFrom, unreachable, ...player } = played(who, suffix)
@@ -1698,6 +1703,25 @@ export class TurnScheduler {
       this.#running.delete(turn.id)
       liveTraceEnd(turn.id)
     }
+  }
+}
+
+/** How long a turn waits for its actor's connections: past it, they are all lacking, said by the turn. */
+export const CONNECTIONS_WAIT_MS = 10_000
+
+/**
+ * @param read - a read that may never answer. @param ms - how long it is waited for.
+ * @returns its answer, or a rejection past `ms`: a turn holding its reservation never waits for ever.
+ */
+async function boundedRead<T>(read: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error('no answer in time')) }, ms)
+  })
+  try {
+    return await Promise.race([read, late])
+  } finally {
+    clearTimeout(timer)
   }
 }
 

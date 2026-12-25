@@ -47,7 +47,7 @@ import type { MachineActivity, Mandate, MemoryProposal, MemoryScopeProposal, Con
 import type { MandateDraft } from '../mandates.ts'
 import { draftRefusal, signRefusal } from '../mandates.ts'
 import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
-import { runsOf, SLUG, freeSlug, mentionsOf, slugOf } from './conversation.ts'
+import { runsOf, SLUG, freeSlug, mentionsOf, slugOf, spentThisMonth } from './conversation.ts'
 import { isPlainAscii } from './address.ts'
 
 /**
@@ -3359,12 +3359,16 @@ export class WorkbenchService {
   }
 
   /**
-   * @returns the state as last written, read synchronously; undefined before its first load
-   * (await snapshot() once first). For a reading that must happen in the same step as a
-   * reservation (spend-reservations.ts reserveWithin).
+   * What an agent spent this month as published, read synchronously from the state as last
+   * written: for a reading made in the same step as a reservation (spend-reservations.ts
+   * reserveWithin). A number, never the state itself.
+   * @param agentId - the agent. @param now - the moment of the reading.
+   * @returns its spend this month.
+   * @throws before the state's first load (await snapshot() first): never a spend of zero by default.
    */
-  stateNow(): WorkbenchState | undefined {
-    return this.#loaded ? this.#state : undefined
+  publishedSpendNow(agentId: string, now: string): number {
+    if (!this.#loaded) throw new Error('the state is not loaded: its spend cannot be read')
+    return spentThisMonth(this.#state.messages ?? [], agentId, now)
   }
 
   /** @returns the whole state, for a page that wants one read. */

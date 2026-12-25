@@ -13,7 +13,7 @@ import { MemoryStore, SPACE_PREAMBLE, spentThisMonth, WorkbenchService } from '.
 import type { Message, PriceGrid, Schedule, ScheduleProposal, TurnMemory } from '../src/core/index.ts'
 import { createMndtApi, scheduleSpentThisMonth } from '../src/api.ts'
 import type { GrantSource } from '../src/policy.ts'
-import { CUT_BY_RESTART_TEXT, MAX_PARALLEL_RUNS, NO_RUN_TEXT, slotsOf, TaskScheduler } from '../src/task-runs.ts'
+import { CUT_BY_RESTART_TEXT, IN_FLIGHT_SENTENCE, MAX_PARALLEL_RUNS, NO_RUN_TEXT, slotsOf, TaskScheduler } from '../src/task-runs.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 import { reservedFor } from '../src/spend-reservations.ts'
@@ -447,48 +447,119 @@ describe('the ceiling, with what is in flight', () => {
     const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
     turns.launch(posted)
     await until(() => reservedFor(b.agent.id) > 0)
-    // The run's bound (0.4 €) plus the turn's reservation (0.5 €) would pass 0.6 €: refused, no model call.
+    // The run's bound (0.4 €) plus the turn's reservation (0.5 €) would pass 0.6 €: no model call;
+    // what blocks is the turn in flight, not the spend: the run waits, said, never lost.
     b.set(reunion(26, 8, 1))
     await b.pass()
     expect(b.engine.runs).toHaveLength(0)
-    expect((await b.schedule((await b.service.snapshot()).schedules?.[0]?.id ?? ''))?.lastStatus).toBe('refused')
+    expect(b.lines.some(line => line.includes(IN_FLIGHT_SENTENCE))).toBe(true)
     release()
     await turns.settled()
+    // The turn ended: the slot's run is owed and runs at the next pass.
+    b.set(reunion(26, 8, 2))
+    await b.pass()
+    expect(b.engine.runs).toHaveLength(1)
     expect(reservedFor(b.agent.id)).toBe(0)
   })
 })
 
 describe('the ceiling: read and reserved in one step (C, lot 1)', () => {
+  /** A turn scheduler of the bench's agent, its engine held until `release`. */
+  const heldTurns = (b: Awaited<ReturnType<typeof bench>>, extra: Partial<ConstructorParameters<typeof TurnScheduler>[0]> = {}) => {
+    const state = { ran: false, release: (): void => undefined }
+    const engine: TurnEngine = {
+      run: async () => {
+        state.ran = true
+        await new Promise<void>((resolve) => { state.release = resolve })
+        return { text: 'ok', tokens: { input: 1, output: 1 } }
+      },
+    }
+    const turns = new TurnScheduler({ service: b.service, engine, prices: PRICES, dataDir: '/tmp/mndt-task-runs', ...extra })
+    return { turns, state }
+  }
+
   it('a turn held between its reading and its start, a run of the same agent passing then: never both', async () => {
     const b = await bench({ eurPerMonth: 0.6 })
     await b.approve()
-    let release!: () => void
-    let turnRan = false
-    const held: TurnEngine = { run: async () => { turnRan = true; await new Promise<void>((resolve) => { release = resolve }); return { text: 'ok', tokens: { input: 1, output: 1 } } } }
     // The order forced: the turn has read its month and waits on its actor's connections,
     // the task's pass comes in exactly there, then the turn goes on.
     let reached!: () => void
     const atGate = new Promise<void>((resolve) => { reached = resolve })
     let open!: () => void
     const gate = new Promise<void>((resolve) => { open = resolve })
-    const connections = { missing: async () => { reached(); await gate; return [] } }
-    const turns = new TurnScheduler({ service: b.service, engine: held, prices: PRICES, dataDir: '/tmp/mndt-task-runs', connections })
-    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
-    turns.launch(posted)
+    const { turns, state } = heldTurns(b, { connections: { missing: async () => { reached(); await gate; return [] } } })
+    turns.launch(await b.service.postMessage(b.channel.id, operator, '@compta bonjour'))
     await atGate
     b.set(reunion(26, 8, 1))
     await b.pass()
     open()
-    await until(() => turnRan || b.engine.runs.length > 0)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await until(() => state.ran)
     // The run's bound (0.4 €) and the turn's estimate (0.5 €) together would pass 0.6 €.
-    expect(turnRan && b.engine.runs.length > 0).toBe(false)
     expect(b.engine.runs).toHaveLength(0)
-    expect((await b.schedule((await b.service.snapshot()).schedules?.[0]?.id ?? ''))?.lastStatus).toBe('refused')
-    release?.()
+    state.release()
     await turns.settled()
     await b.tasks.settled()
     expect(reservedFor(b.agent.id)).toBe(0)
+  })
+
+  it('the other order: the run holds its bound, the turn reads it and is refused', async () => {
+    const b = await bench({ eurPerMonth: 0.4 })
+    await b.approve()
+    let release!: () => void
+    b.engine.hold = new Promise((resolve) => { release = resolve })
+    b.set(reunion(26, 8, 1))
+    await b.tasks.tick()
+    await until(() => b.engine.runs.length === 1)
+    const { turns, state } = heldTurns(b)
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await turns.settled()
+    expect(state.ran).toBe(false)
+    const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
+    expect(turn?.status).toBe('refused')
+    release()
+    await b.tasks.settled()
+    expect(reservedFor(b.agent.id)).toBe(0)
+  })
+
+  it('a turn whose own write fails after its reservation: released, and the turn ends failed', async () => {
+    const b = await bench()
+    const original = b.service.updateTurn.bind(b.service)
+    let refusedOnce = false
+    Object.assign(b.service, {
+      updateTurn: async (...args: Parameters<typeof original>) => {
+        if (!refusedOnce && args[2].status === 'running') { refusedOnce = true; throw new Error('disk full') }
+        return original(...args)
+      },
+    })
+    const { turns, state } = heldTurns(b)
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await turns.settled()
+    expect(refusedOnce).toBe(true)
+    expect(state.ran).toBe(false)
+    expect(reservedFor(b.agent.id)).toBe(0)
+    const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
+    expect(turn?.status).toBe('failed')
+  })
+
+  it('connections that never answer: the turn waits a bounded time, then goes on without them', async () => {
+    const b = await bench()
+    const never = { missing: () => new Promise<readonly string[]>(() => undefined) }
+    const { turns, state } = heldTurns(b, { connections: never, connectionsWaitMs: 30 })
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await until(() => state.ran)
+    state.release()
+    await turns.settled()
+    expect(reservedFor(b.agent.id)).toBe(0)
+    const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
+    expect(turn?.missingConnection).toEqual(['attio'])
+  })
+
+  it('before the state is loaded, the spend is never read as zero', () => {
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    expect(() => service.publishedSpendNow('agt_x', new Date().toISOString())).toThrow()
   })
 })
 

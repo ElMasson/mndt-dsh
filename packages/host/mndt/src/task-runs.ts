@@ -21,7 +21,7 @@
  * that reason, checked at each pass and just before its run. Deleted tasks are forgotten after TOMBSTONE_DAYS.
  */
 import { randomUUID } from 'node:crypto'
-import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, spentThisMonth, turnPrompt, turnServers } from './core/index.ts'
+import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, turnPrompt, turnServers } from './core/index.ts'
 import type { Agent, Channel, Message, ModelPrice, PriceGrid, Schedule, TurnMemory, WorkbenchService, WorkbenchState } from './core/index.ts'
 import { memoryFields } from './turns.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
@@ -146,8 +146,21 @@ function destinationOf(schedule: Schedule, state: WorkbenchState): Channel | und
 }
 
 /** Why a task was not launched by hand, as a code. */
-export type LaunchRefusal = 'gone' | 'schedule-running' | 'agent-busy' | 'agent-retired' | 'agent-left' | 'requester-left' | 'ceiling-reached'
+export type LaunchRefusal = 'gone' | 'schedule-running' | 'agent-busy' | 'agent-retired' | 'agent-left' | 'requester-left' | 'ceiling-reached' | 'in-flight'
   | 'grants-unreadable' | 'route-unreachable' | 'policy-unreadable'
+
+/** Said when what blocks a run is another request of its agent in flight, not what it spent. */
+export const IN_FLIGHT_SENTENCE = 'Une autre demande de cet agent est en cours et peut atteindre son plafond.'
+
+/**
+ * @param over - whether a spend leaves no room for the run. @param published - what its agent spent, published.
+ * @param inFlight - what its turns and runs in flight reserved.
+ * @returns why it cannot run: its spend alone, or what is in flight (it may run once that ends); undefined when it can.
+ */
+function ceilingOf(over: (spent: number) => boolean, published: number, inFlight: number): 'ceiling-reached' | 'in-flight' | undefined {
+  if (over(published)) return 'ceiling-reached'
+  return over(published + inFlight) ? 'in-flight' : undefined
+}
 
 /**
  * The tasks' scheduler: call `tick()` every 30 s. One pass at a time; the
@@ -277,7 +290,8 @@ export class TaskScheduler {
       return error.message === ROUTE_UNREACHABLE ? 'route-unreachable' as const : 'policy-unreadable' as const
     })
     if (typeof played === 'string') return { refused: played }
-    if (played.over || played.price === undefined) return { refused: 'ceiling-reached' }
+    if (played.price === undefined) return { refused: 'ceiling-reached' }
+    if (played.over !== undefined) return { refused: played.over }
     // From here to the mark, nothing is awaited: two launches, or a launch and a
     // pass, meet on this map, then on the write.
     if (this.#running.has(id)) return { refused: 'schedule-running' }
@@ -347,10 +361,14 @@ export class TaskScheduler {
    */
   async #played(
     schedule: Schedule, agent: Agent,
-  ): Promise<{ readonly player: Agent; readonly chosen: Played; readonly price: ModelPrice | undefined; readonly over: boolean }> {
+  ): Promise<{
+    readonly player: Agent
+    readonly chosen: Played
+    readonly price: ModelPrice | undefined
+    readonly over: 'ceiling-reached' | 'in-flight' | undefined
+  }> {
     const { service, prices } = this.#options
-    const state = await service.snapshot()
-    const spent = spentThisMonth(state.messages ?? [], agent.id, this.#now().toISOString()) + reservedFor(agent.id)
+    await service.snapshot()
     // The model the task's role takes (roles.json): a policy that does not read refuses the run, said.
     const roles = this.#options.modelRoles === undefined ? undefined : await this.#options.modelRoles()
     if (roles !== undefined && !roles.ok) throw new Refusal(`la politique des modèles de l’espace ne se lit pas : ${roles.reason}`)
@@ -359,8 +377,15 @@ export class TaskScheduler {
     if (chosen.unreachable === true) throw new Refusal(ROUTE_UNREACHABLE)
     const player: Agent = { ...agent, provider: chosen.provider, model: chosen.model }
     // The ceiling is its agent's, the price its played model's (C on #178).
-    const over = ceilingRefusal(player, prices, spent) !== undefined || spent + schedule.eurPerRun > agent.eurPerMonth
+    // Read after the last await, in one step: the published spend and what is in flight together.
+    const published = service.publishedSpendNow(agent.id, this.#now().toISOString())
+    const over = ceilingOf(this.#overFor(schedule, agent, player), published, reservedFor(agent.id))
     return { player, chosen, price: priceOf(prices, player), over }
+  }
+
+  /** @returns whether a spend leaves no room for this task's run on its played model. */
+  #overFor(schedule: Schedule, agent: Agent, player: Agent): (spent: number) => boolean {
+    return spent => ceilingRefusal(player, this.#options.prices, spent) !== undefined || spent + schedule.eurPerRun > agent.eurPerMonth
   }
 
   /** @returns once every run started has settled (tests, shutdown). */
@@ -446,21 +471,31 @@ export class TaskScheduler {
       if (channel === undefined) throw new Error('its destination is gone')
       // Its agent's ceiling, and its played model's price. A refusal is not a failure:
       // the task runs again by itself next month.
-      const { player, chosen, price, over } = await this.#played(schedule, agent)
+      const { player, chosen, price } = await this.#played(schedule, agent)
       route = routeKey(player)
       if (chosen.fallbackFrom !== undefined) {
         this.#sayDaily(started, `fallback-${chosen.fallbackFrom}`, `mndt: the route « ${chosen.fallbackFrom} » is unreachable: task ${id} is played on ${route}, at its price`)
       }
       // Its bound reserved in the same step as the ceiling is read (spend-reservations.ts reserveWithin):
       // a conversation's turn of the same agent never passes on the same reading.
-      const held = over || price === undefined
+      const over = this.#overFor(schedule, agent, player)
+      const held = price === undefined
         ? undefined
-        : reserveWithin(agent.id, () => spentThisMonth(service.stateNow()?.messages ?? [], agent.id, this.#now().toISOString()), spent =>
-          (ceilingRefusal(player, this.#options.prices, spent) !== undefined || spent + schedule.eurPerRun > agent.eurPerMonth
-            ? { refused: 'ceiling-reached' }
-            : { eur: schedule.eurPerRun }))
+        : reserveWithin(agent.id, () => service.publishedSpendNow(agent.id, this.#now().toISOString()), (spent) => {
+          // In the same step: what is in flight is `spent` less what was published.
+          const why = ceilingOf(over, spent - reservedFor(agent.id), reservedFor(agent.id))
+          return why === undefined ? { eur: schedule.eurPerRun } : { refused: why }
+        })
+      // Another request of its agent in flight, not its spend: a slot's run is owed and runs at a
+      // later pass once that request ended (never lost); a run by hand is refused, said.
+      if (held !== undefined && 'refused' in held && held.refused === 'in-flight') {
+        await service.clearScheduleRun(id)
+        if (byHand === undefined) this.#owed.add(id)
+        else await service.recordScheduleRefusal(id, startedAt)
+        this.#sayDaily(started, `in-flight-${id}`, `mndt: task ${id} ${byHand === undefined ? 'waits' : 'not run'}: ${IN_FLIGHT_SENTENCE}`)
+        return
+      }
       if (held === undefined || 'refused' in held || price === undefined) {
-        if (held !== undefined && !('refused' in held)) held.release()
         await service.recordScheduleRefusal(id, startedAt)
         this.#sayDaily(started, `refused-${id}`, `mndt: task ${id} not run: its agent's ceiling is reached, or its model has no price`)
         return

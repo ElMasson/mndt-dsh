@@ -3207,6 +3207,7 @@ const LAUNCH_REFUSED: Readonly<Record<Exclude<LaunchRefusal, 'gone'>, string>> =
   'agent-left': 'l’agent de cette tâche n’est plus dans sa destination',
   'requester-left': 'la personne pour qui cette tâche agit n’a plus les droits nécessaires',
   'ceiling-reached': 'le plafond mensuel de son agent ne couvre pas ce passage, ou son modèle n’a pas de prix',
+  'in-flight': 'une autre demande de cet agent est en cours et peut atteindre son plafond : réessaie quand elle aura fini',
   'grants-unreadable': 'la table des rôles est illisible',
   'route-unreachable': ROUTE_UNREACHABLE,
   'policy-unreadable': 'la politique des modèles de l’espace ne se lit pas',
