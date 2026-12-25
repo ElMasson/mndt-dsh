@@ -40,6 +40,27 @@ function teamApi(): { api: ReturnType<typeof createMndtApi>; ran: string[]; serv
 const as = (who: string) => ({ 'x-forwarded-email': who, 'x-mndt-gateway': SECRET })
 
 describe('missions on a team instance', () => {
+  it('a private one is its author\'s alone to read and to open: absent to the admin and to the owner, marked or not', async () => {
+    const { api, service } = teamApi()
+    const old = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: operator, visibility: 'private' })
+    const nothing = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: operator, visibility: 'private' })
+    const queued = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: operator, visibility: 'private' })
+    for (const { id } of [old, nothing]) await service.startMission(id, 's')
+    service.watchPersonal(nothing.id)
+    const open = (who: string, id: string, body: object = {}) =>
+      api({ method: 'POST', path: `/missions/${id}/visibility`, headers: as(who), body: JSON.stringify({ visibility: 'team', ...body }) })
+    for (const { id } of [old, nothing, queued]) {
+      for (const who of [admin, owner]) {
+        expect((await open(who, id, { confirmPersonal: true })).status, who).toBe(404)
+        expect((await api({ method: 'GET', path: `/missions/${id}`, headers: as(who) })).status, who).toBe(404)
+      }
+      expect((await service.getMission(id))?.visibility).toBe('private')
+    }
+    expect((await open(operator, old.id)).status).toBe(409)
+    expect((await open(operator, old.id, { confirmPersonal: true })).status).toBe(200)
+    for (const { id } of [nothing, queued]) expect((await open(operator, id)).status).toBe(200)
+  })
+
   it('are started by the owner alone; any other role reads them as absent and nothing runs', async () => {
     const { api, ran } = teamApi()
     for (const who of [admin, operator]) {

@@ -52,7 +52,7 @@ export interface DshRunnerOptions {
    * The missions as they are now, and the mark of what one read of its author's
    * own. Omitted, a personal source answers to no mission.
    */
-  readonly missions?: Pick<WorkbenchService, 'missionNow' | 'notePersonalRead'>
+  readonly missions?: Pick<WorkbenchService, 'missionNow' | 'notePersonalRead' | 'watchPersonal'>
   /** Whether the servers have registered their tools; shared with the turns (one memory of a server's unavailability). */
   readonly readiness?: ToolsReadiness
   /**
@@ -314,6 +314,8 @@ export class DshMissionRunner {
   async run(mission: Mission): Promise<MissionResult> {
     // Registered before the queue: a mission waiting its turn is stopped too.
     const registered = this.#options.running?.add(mission.id, mission.createdBy)
+    // Under a policy, each personal source it reads is told first (onPersonal): watched from before its first.
+    if (this.#options.tools !== undefined) this.#options.missions?.watchPersonal(mission.id)
     try {
       // One queue with the agent turns: they publish the same actor record.
       return await exclusive(() => this.#run(mission, registered?.signal))
@@ -388,7 +390,7 @@ export class DshMissionRunner {
       },
       onPersonal: (words) => {
         void missions?.notePersonalRead(mission.id, words).catch(() => {
-          warnOperator(this.#ctx, `mndt: mission ${mission.id}: the mark of a personal source it read is not saved yet; its report stays private`)
+          warnOperator(this.#ctx, `mndt: mission ${mission.id}: the mark of a personal source it read is not saved yet; it is saved again when it ends`)
         })
       },
     }

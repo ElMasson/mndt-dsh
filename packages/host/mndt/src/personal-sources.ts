@@ -43,7 +43,7 @@ export const PERSONAL_WORDS = 'tes données personnelles'
  * @returns what a refused call answers: no promise in it.
  */
 export function personalRefusal(words: string): string {
-  return `Je ne lis ${words} que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.`
+  return `Je ne lis ${words} que là où tu es le seul à lire ma réponse, comme dans ta lane.`
 }
 
 /** The personal connectors of a catalog: by server name, and by the program it runs. */
@@ -118,6 +118,7 @@ export function personalOf(
   const own = wordsOf(descriptor.personal)
   if (known === undefined) return { words: own ?? PERSONAL_WORDS, notice: CATALOG_UNREADABLE }
   const program = programsOf(descriptor.command).find(name => known.programs.has(name)) ?? ''
+  // The catalog or the descriptor: either one saying it is personal is enough.
   const words = known.servers.get(server) ?? known.programs.get(program) ?? own
   if (words !== undefined) return { words }
   return descriptor.personal === undefined && !known.names.has(server) ? { words: PERSONAL_WORDS, notice: PERSONAL_UNANSWERED } : undefined

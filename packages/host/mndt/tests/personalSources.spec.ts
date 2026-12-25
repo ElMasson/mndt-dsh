@@ -5,7 +5,7 @@
  * for every tool, whether or not it was offered them.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -24,7 +24,7 @@ import { ACTION_CLOSED, channelPolicy, toolRefusal } from '../src/tool-policy.ts
 import { TurnScheduler } from '../src/turns.ts'
 import { engine, mounted, readiness, reads } from './support/fakeEngine.ts'
 
-const SENTENCE = 'Je ne lis tes mails et ton agenda que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.'
+const SENTENCE = 'Je ne lis tes mails et ton agenda que là où tu es le seul à lire ma réponse, comme dans ta lane.'
 const sara = 'sara@datanalysis.re'
 const paul = 'paul@datanalysis.re'
 const PRICES: PriceGrid = { 'route-a/*': { input: 1, output: 2 }, 'route-b/*': { input: 3, output: 4 } }
@@ -249,41 +249,53 @@ describe('a mission opened to the team', () => {
   }
   const sharing = (confirmed: boolean, identity = sara) => ({ identity, confirmed })
 
-  it('while it runs, its author having confirmed: the next call is refused, and the report is the team\'s', async () => {
+  it('while it runs, nothing personal read yet: opened with no question, and the source closed at once', async () => {
+    // The engine's first round asks for every tool, the mailbox included: one that read nothing is started apart.
     const { mission, brief } = await during(async ({ service, id, ask }) => {
+      const fresh = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+      await service.startMission(fresh.id, 's')
+      service.watchPersonal(fresh.id)
+      expect((await service.setMissionVisibility(fresh.id, 'team', sharing(false))).visibility).toBe('team')
+      expect((await service.completeMission(fresh.id, { title: 't', markdown: 'm' })).mission.personalRead).toEqual([])
       expect(ask(MAIL[0]!)).toBeUndefined()
+      await expect(service.setMissionVisibility(id, 'team', sharing(false))).rejects.toThrow('Cette mission a lu tes mails et ton agenda.')
       await service.setMissionVisibility(id, 'team', sharing(true))
       expect(ask(MAIL[0]!)).toBe(SENTENCE)
       expect(ask(reads('qonto')[0]!)).toBeUndefined()
     })
-    expect([mission.visibility, brief.visibility]).toEqual(['team', 'team'])
-    expect(mission.personalRead).toEqual(['tes mails et ton agenda'])
+    expect([mission.visibility, brief.visibility, mission.personalRead]).toEqual(['team', 'team', ['tes mails et ton agenda']])
   })
 
-  it('an opening already on its way when the call is let through is undone: the report stays private', async () => {
-    let release = (): void => undefined
-    let saving = (): void => undefined
-    const held = new Promise<void>((resolve) => { release = resolve })
-    const reached = new Promise<void>((resolve) => { saving = resolve })
+  it('reading and opening at the same moment: the first wins, the other is refused, none is undone', async () => {
     const store = new MemoryStore()
     const save = store.save.bind(store)
-    let hold = false
-    store.save = async (state) => {
-      if (hold) { hold = false; saving(); await held }
-      await save(state)
-    }
     const service = new WorkbenchService({ store })
-    const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
-    await service.startMission(id, 's')
-    hold = true
-    const opening = service.setMissionVisibility(id, 'team', sharing(false))
-    await reached
-    expect(service.missionNow(id)?.visibility).toBe('private')
-    const marking = service.notePersonalRead(id, 'tes mails et ton agenda')
-    release()
-    await Promise.all([opening, marking])
-    const { mission, brief } = await service.completeMission(id, { title: 't', markdown: 'm' })
-    expect([mission.visibility, brief.visibility, mission.personalRead]).toEqual(['private', 'private', ['tes mails et ton agenda']])
+    const start = async () => {
+      const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+      await service.startMission(id, 's')
+      service.watchPersonal(id)
+      return id
+    }
+    const alone = (id: string) => readByPersonAlone({ mission: service.missionNow(id)! }, sara)
+    // The opening accepted, its save still going on: the guard reads « team » already.
+    const opened = await start()
+    let seen: boolean | undefined
+    store.save = async (state) => { seen = alone(opened); await save(state) }
+    await service.setMissionVisibility(opened, 'team', sharing(false))
+    expect(seen).toBe(false)
+    // An opening that cannot be saved changes nothing.
+    store.save = save
+    const failing = await start()
+    store.save = async () => { throw new Error('disk full') }
+    await expect(service.setMissionVisibility(failing, 'team', sharing(false))).rejects.toThrow('disk full')
+    expect(alone(failing)).toBe(true)
+    store.save = save
+    // The reading let through first, its mark not saved yet: the opening asked right after is refused.
+    const read = await start()
+    const marking = service.notePersonalRead(read, 'tes mails et ton agenda')
+    await expect(service.setMissionVisibility(read, 'team', sharing(false))).rejects.toMatchObject({ code: 'personal-confirm' })
+    await marking
+    expect(alone(read)).toBe(true)
   })
 
   it('a mark that could not be saved still closes the report at its delivery', async () => {
@@ -292,6 +304,7 @@ describe('a mission opened to the team', () => {
     const service = new WorkbenchService({ store })
     const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
     await service.startMission(id, 's')
+    service.watchPersonal(id)
     store.save = async () => { throw new Error('disk full') }
     await expect(service.notePersonalRead(id, 'tes mails et ton agenda')).rejects.toThrow('disk full')
     store.save = save
@@ -300,10 +313,36 @@ describe('a mission opened to the team', () => {
     expect(mission.personalRead).toEqual(['tes mails et ton agenda'])
   })
 
-  it('one that read nothing personal is opened as before', async () => {
+  it('« read nothing » is written by a watched run alone; anything else is not known, and asks', async () => {
     const service = new WorkbenchService({ store: new MemoryStore() })
-    const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
-    expect((await service.setMissionVisibility(id, 'team', sharing(false))).visibility).toBe('team')
+    const fresh = async () => {
+      const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+      await service.startMission(id, 's')
+      return id
+    }
+    const finish = (id: string) => service.completeMission(id, { title: 't', markdown: 'm' })
+    // Before this version, or on a workstation without a policy: nobody watched.
+    const old = await fresh()
+    expect((await finish(old)).mission.personalRead).toBeUndefined()
+    await expect(service.setMissionVisibility(old, 'team', sharing(false))).rejects.toThrow('Cette mission a pu lire tes données personnelles')
+    const watched = await fresh()
+    service.watchPersonal(watched)
+    expect((await finish(watched)).mission.personalRead).toEqual([])
+    const failed = await fresh()
+    service.watchPersonal(failed)
+    expect((await service.failMission(failed, 'x')).personalRead).toEqual([])
+    for (const id of [watched, failed]) expect((await service.setMissionVisibility(id, 'team', sharing(false))).visibility).toBe('team')
+  })
+
+  it('the runner tells it: what a mission read, « nothing » included, is on it when it ends', async () => {
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const folder = mounted()
+    rmSync(join(folder, 'office365.json'))
+    const { ctx } = engine()
+    const mission = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    await service.startMission(mission.id, 's')
+    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness(), missions: service })
+    expect((await service.completeMission(mission.id, await runner.run(mission))).mission.personalRead).toEqual([])
   })
 
   it('the API: its author alone, once told what the report may hold; an administrator never', async () => {
@@ -369,7 +408,7 @@ describe('the rule and what it covers', () => {
     expect(open.get('messagerie')?.personal).toBe('tes mails et ton agenda')
     expect(open.get('odd')?.personal).toBe('tes données personnelles')
     for (const server of ['qonto', 'dolibarr', 'swing', 'approvals', 'machine', 'workbench_facts']) expect(open.get(server)?.personal, server).toBeUndefined()
-    expect(toolRefusal('mcp__fichiers__find', channelPolicy(['fichiers'], open))).toBe('Je ne lis tes fichiers que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.')
+    expect(toolRefusal('mcp__fichiers__find', channelPolicy(['fichiers'], open))).toBe('Je ne lis tes fichiers que là où tu es le seul à lire ma réponse, comme dans ta lane.')
   })
 
   it('nobody but its person enters a lane', async () => {
@@ -383,10 +422,15 @@ describe('the rule and what it covers', () => {
     const open = openTools(mounted({
       muet: { command: ['npx', 'x'], allow: ['find'] }, equipe: { command: ['npx', 'x'], allow: ['find'], personal: false },
     }))
-    expect(toolRefusal('mcp__muet__find', channelPolicy(['muet'], open))).toBe('Je ne lis tes données personnelles que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.')
+    expect(toolRefusal('mcp__muet__find', channelPolicy(['muet'], open))).toBe('Je ne lis tes données personnelles que là où tu es le seul à lire ma réponse, comme dans ta lane.')
     expect(toolRefusal('mcp__equipe__find', channelPolicy(['equipe'], open))).toBeUndefined()
     expect(personalRow(open.get('muet'))).toEqual({ personal: true, reads: 'tes données personnelles', personalNotice: PERSONAL_UNANSWERED })
     expect(personalRow(open.get('equipe'))).toEqual({ personal: false })
+    // A « oui » holds under any name, a catalog's included; a « non » never opens what the catalog holds.
+    const named = openTools(mounted({
+      qonto: { command: ['npx', 'x'], allow: ['find'], personal: true }, office365: { command: ['npx', 'x'], allow: ['find'], personal: false },
+    }))
+    for (const server of ['qonto', 'office365']) expect(personalRow(named.get(server)).personal, server).toBe(true)
     expect(personalRow(open.get('office365'))).toEqual({ personal: true, reads: 'tes mails et ton agenda' })
     for (const server of ['qonto', 'machine', 'approvals']) expect(personalRow(open.get(server)), server).toEqual({ personal: false })
     expect(Object.keys(personalRow(open.get('crm')))).toEqual(['closed'])

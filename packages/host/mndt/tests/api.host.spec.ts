@@ -292,7 +292,12 @@ describe('hybrid sharing', () => {
     const { api } = bench()
     const created = await api({ method: 'POST', path: '/missions', ...asOwner, body: JSON.stringify({ kind: 'custom', prompt: 'prepare une note' }) })
     const mission = (created.body as { mission: { id: string } }).mission
-    const shared = await api({ method: 'POST', path: `/missions/${mission.id}/visibility`, ...asOwner, body: JSON.stringify({ visibility: 'team' }) })
+    // This runner holds no policy: what the mission read is not known, so its author is asked.
+    const asked = await api({ method: 'POST', path: `/missions/${mission.id}/visibility`, ...asOwner, body: JSON.stringify({ visibility: 'team' }) })
+    expect(asked).toMatchObject({ status: 409, body: { code: 'personal-confirm' } })
+    const shared = await api({
+      method: 'POST', path: `/missions/${mission.id}/visibility`, ...asOwner, body: JSON.stringify({ visibility: 'team', confirmPersonal: true }),
+    })
     expect(shared.status).toBe(200)
     expect((shared.body as { mission: { visibility: string } }).mission.visibility).toBe('team')
 

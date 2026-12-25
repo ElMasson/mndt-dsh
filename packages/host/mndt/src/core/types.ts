@@ -77,8 +77,10 @@ export interface Mission {
   readonly model?: string
   readonly fallbackFrom?: string
   /**
-   * What of its author's own it read, in words (« tes mails et ton agenda »):
-   * its report may quote it, so its author alone opens it to the team, saying so.
+   * What of its author's own it read, in words (« tes mails et ton agenda »): its
+   * report may quote it, so its author alone opens it to the team, saying so. Empty:
+   * it read nothing of the kind. Absent: it has not ended, or it is not known (it ran
+   * before this was kept, or on a workstation that holds no policy).
    */
   readonly personalRead?: readonly string[]
 }

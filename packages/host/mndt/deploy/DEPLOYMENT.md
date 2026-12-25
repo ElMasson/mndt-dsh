@@ -970,7 +970,7 @@ jq -r 'select(any((.allow // [])[], (.read // [])[]; endswith("*"))) | input_fil
 | Canal, même avec un seul membre ; direct ; tâche publiée dans un canal ; aide ou étape d'un tour de canal | fermés |
 | Mission visible de l'équipe | fermés |
 
-L'agent répond alors : « Je ne lis tes mails et ton agenda que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse. » Aucun réglage ne rouvre l'accès, et cocher `office365` dans un canal n'y change rien.
+L'agent répond alors : « Je ne lis tes mails et ton agenda que là où tu es le seul à lire ma réponse, comme dans ta lane. » Aucun réglage ne rouvre l'accès, et cocher `office365` dans un canal n'y change rien.
 
 Pour `office365`, rien à remonter : l'hôte lit le catalogue de son image, donc un descripteur monté avant cette version est couvert, comme le même programme monté sous un autre nom.
 
@@ -982,7 +982,7 @@ for f in /data/mndt/datanalysis/live/connectors/*.json; do
 done | grep -vxE 'approvals|workbench_facts|office365|qonto|dolibarr|swing|machine'
 ```
 
-**Une mission relit sa règle à chaque appel** : ouverte à l'équipe pendant qu'elle tourne, elle ne lit plus la messagerie. Si elle l'a déjà lue, elle garde une marque : seule la personne qui l'a demandée peut l'ouvrir à l'équipe, après confirmation.
+**Une mission relit sa règle à chaque appel** : ouverte à l'équipe pendant qu'elle tourne, elle ne lit plus la messagerie. Si elle l'a lue, ou si on ne le sait pas (mission d'une version antérieure), seule la personne qui l'a demandée peut l'ouvrir à l'équipe, après confirmation.
 
 **Ouvrir un mail** (`mail_open`) : le texte seul, 20 000 caractères au plus, sans pièce jointe, sans image chargée ni lien suivi. Aucune autorisation Microsoft de plus que `Mail.Read`. Un descripteur déjà monté ne l'offre qu'après `create-tenant.sh` (qui renouvelle `office365-mcp.mjs`), puis `mount-connector.sh office365 --preset`.
 

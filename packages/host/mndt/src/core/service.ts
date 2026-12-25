@@ -633,6 +633,10 @@ export class WorkbenchService {
   #chain: Promise<unknown> = Promise.resolve()
   /** By running mission, the personal sources it read whose mark is not saved yet (notePersonalRead). */
   readonly #personalReads = new Map<string, Set<string>>()
+  /** The missions running under a policy that tells what they read (watchPersonal). */
+  readonly #watched = new Set<string>()
+  /** The missions whose opening to the team is being saved: open already to a tool's guard (missionNow). */
+  readonly #opening = new Set<string>()
 
   /** @param options - store, clock and identifier seams. */
   constructor(options: ServiceOptions) {
@@ -860,8 +864,7 @@ export class WorkbenchService {
       const found = state.missions.find(candidate => candidate.id === id)
       if (found === undefined) throw new Refusal(`no mission ${id}`)
       if (found.status !== 'running') throw new Refusal(`mission ${id} is ${found.status}; only a running mission can finish`)
-      // Who reads it is settled here again, with what it read.
-      const mission = this.#marked(found)
+      const mission = this.#settledReads(found)
       const at = this.#at()
       const brief: Brief = {
         id: this.#id('brf'),
@@ -916,8 +919,9 @@ export class WorkbenchService {
     // mission running: it fails with a reason of its own, said as « failed ».
     const detail = reason.trim() === '' ? 'the run failed without a reason' : reason.trim()
     return this.#write((state) => {
-      const mission = state.missions.find(candidate => candidate.id === id)
-      if (mission === undefined) throw new Refusal(`no mission ${id}`)
+      const found = state.missions.find(candidate => candidate.id === id)
+      if (found === undefined) throw new Refusal(`no mission ${id}`)
+      const mission = this.#settledReads(found)
       if (mission.status === 'done' || mission.status === 'failed') throw new Refusal(`mission ${id} already ${mission.status}`)
       const at = this.#at()
       const kind = missionFailureKind(detail)
@@ -955,14 +959,14 @@ export class WorkbenchService {
    */
   cancelMission(id: string, actor: string, privileged: boolean): Promise<Mission> {
     return this.#write((state) => {
-      const mission = state.missions.find(candidate => candidate.id === id)
-      if (mission === undefined) throw new Refusal(`no mission ${id}`)
-      if (!privileged && mission.createdBy !== actor) throw new Refusal(`mission ${id} belongs to someone else`)
-      if (mission.status !== 'queued' && mission.status !== 'running') {
-        throw new Refusal(`mission ${id} is ${mission.status}; only a waiting mission can be cancelled`)
+      const found = state.missions.find(candidate => candidate.id === id)
+      if (found === undefined) throw new Refusal(`no mission ${id}`)
+      if (!privileged && found.createdBy !== actor) throw new Refusal(`mission ${id} belongs to someone else`)
+      if (found.status !== 'queued' && found.status !== 'running') {
+        throw new Refusal(`mission ${id} is ${found.status}; only a waiting mission can be cancelled`)
       }
       const at = this.#at()
-      const next: Mission = { ...mission, status: 'failed', finishedAt: at, error: `cancelled by ${actor}` }
+      const next: Mission = { ...this.#settledReads(found), status: 'failed', finishedAt: at, error: `cancelled by ${actor}` }
       const missions = state.missions.map(candidate => (candidate.id === id ? next : candidate))
       const published = this.#inLane({ ...state, missions }, next, failedLine(failureSentence('cancelled', actor)), at, 'cancelled')
       return {
@@ -1903,18 +1907,34 @@ export class WorkbenchService {
   /**
    * @param id - mission id.
    * @returns the mission as last saved, read at once: a tool's guard cannot wait
-   * (undefined before the first load, or when it is unknown).
+   * (undefined before the first load, or when it is unknown). Its opening to the
+   * team counts as soon as it is accepted.
    */
   missionNow(id: string): Mission | undefined {
-    return this.#state.missions.find(mission => mission.id === id)
+    const mission = this.#state.missions.find(candidate => candidate.id === id)
+    return mission !== undefined && this.#opening.has(id) ? { ...mission, visibility: 'team' } : mission
   }
 
-  /** @param mission - as saved. @returns it with what it read and was not saved yet: private again, for its author to decide. */
+  /** @param mission - as saved. @returns it with what it read and was not saved yet. */
   #marked(mission: Mission): Mission {
     const known = mission.personalRead ?? []
     const more = [...(this.#personalReads.get(mission.id) ?? [])].filter(words => !known.includes(words))
-    // The call was let through while the mission was private: an opening saved since did not know of it.
-    return more.length === 0 ? mission : { ...mission, visibility: 'private', personalRead: [...known, ...more] }
+    return more.length === 0 ? mission : { ...mission, personalRead: [...known, ...more] }
+  }
+
+  /** @param mission - as it ends. @returns it with what it read, « nothing » included when its run was watched. */
+  #settledReads(mission: Mission): Mission {
+    const marked = this.#marked(mission)
+    return this.#watched.delete(mission.id) && marked.personalRead === undefined ? { ...marked, personalRead: [] } : marked
+  }
+
+  /**
+   * A mission runs under a policy that tells each personal source it reads, before
+   * it reads it: until then, and at its end, « nothing » is known, not guessed.
+   * @param id - mission id.
+   */
+  watchPersonal(id: string): void {
+    this.#watched.add(id)
   }
 
   /**
@@ -1939,27 +1959,45 @@ export class WorkbenchService {
 
   /**
    * Move one mission between private and shared. One that read its author's own
-   * things is opened to the team by its author alone, told what its report may hold.
+   * things, or may have, is opened to the team by its author alone, told first
+   * what its report may hold. A running one that read nothing yet is opened, and
+   * reads nothing of the kind afterwards: reading and opening each take effect at
+   * once, so the first closes the way to the other, and none is undone.
    * @param id - mission id.
    * @param visibility - where it should stand.
    * @param by - who asks, and whether they confirmed that sentence.
    * @returns the updated mission.
    */
-  setMissionVisibility(
+  async setMissionVisibility(
     id: string, visibility: Visibility, by: { readonly identity: string; readonly confirmed: boolean },
   ): Promise<Mission> {
+    try {
+      return await this.#moveMission(id, visibility, by)
+    } finally {
+      // Saved, the state says it; not saved, the mission stays as it was.
+      this.#opening.delete(id)
+    }
+  }
+
+  #moveMission(id: string, visibility: Visibility, by: { readonly identity: string; readonly confirmed: boolean }): Promise<Mission> {
     return this.#write((state) => {
       const found = state.missions.find(candidate => candidate.id === id)
       if (found === undefined) throw new Refusal(`no mission ${id}`)
       const mission = this.#marked(found)
-      if (visibility === 'team' && (mission.personalRead ?? []).length > 0) {
+      // Not started yet, or watched since its start and nothing told: it read nothing.
+      const read = mission.personalRead ?? (mission.status === 'queued' || this.#watched.has(id) ? [] : undefined)
+      if (visibility === 'team' && read?.length !== 0) {
         if (mission.createdBy.trim().toLowerCase() !== by.identity.trim().toLowerCase()) {
-          throw new PersonalMissionRefusal('personal-author-only', 'cette mission a lu des données personnelles : seule la personne qui l’a demandée peut l’ouvrir à l’équipe')
+          throw new PersonalMissionRefusal('personal-author-only', 'cette mission peut contenir des données personnelles : seule la personne qui l’a demandée peut l’ouvrir à l’équipe')
         }
         if (!by.confirmed) {
-          throw new PersonalMissionRefusal('personal-confirm', `Cette mission a lu ${mission.personalRead?.join(', ')}. Son rapport peut en contenir des extraits : toute l’équipe pourra les lire.`)
+          const what = read !== undefined
+            ? `a lu ${read.join(', ')}`
+            : 'a pu lire tes données personnelles, comme tes mails'
+          throw new PersonalMissionRefusal('personal-confirm', `Cette mission ${what}. Son rapport peut en contenir des extraits : toute l’équipe pourra les lire.`)
         }
       }
+      if (visibility === 'team') this.#opening.add(id)
       const next: Mission = { ...mission, visibility }
       return {
         state: {
