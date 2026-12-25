@@ -82,11 +82,13 @@ describe('seeding a tenant', { timeout: 30_000 }, () => {
     expect(printed).toContain('@analyste: declared on scaleway-genapi/glm-5.3, ceiling 5 euros a month; connectors not mounted yet: dolibarr')
   })
 
-  it('a new space\'s @assistant holds the computer, but no channel opens it on its own: the channel adds it (14th C)', async () => {
+  it('a new space\'s agents never hold the computer; ticked by an owner on the agent, the channel still has to add it (lot 1a)', async () => {
     const { url, service } = await realApi(['approvals', 'qonto', 'machine'])
     await seed({ MNDT_API_URL: url, MNDT_OWNER: owner, AGENTS_JSON: agentsJson, VLLM_QWEN_MODEL: 'q' })
-    const assistant = (await service.listAgents()).find(a => a.handle === 'assistant')!
-    expect(assistant.connectors).toEqual(['machine', 'qonto'])
+    const declared = await service.listAgents()
+    expect(declared.filter(a => a.connectors.includes('machine'))).toEqual([])
+    expect(declared.find(a => a.handle === 'assistant')?.connectors).toEqual(['qonto'])
+    const assistant = { ...declared.find(a => a.handle === 'assistant')!, connectors: ['machine', 'qonto'] }
     // A channel made with the agent, and the person's lane: neither holds « machine », so no turn reaches it.
     const channel = await service.createChannel({ title: 'Compta', members: [owner], agents: [assistant.id] }, owner)
     expect(channel.connectors).not.toContain('machine')

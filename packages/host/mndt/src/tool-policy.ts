@@ -3,7 +3,8 @@
  * everything it does not name is refused.
  *
  * A turn of a channel reaches the MCP servers its channel allows and the
- * approvals server (asking for a card is never an action). Nothing else: no
+ * approvals server (asking for a card is never an action), and of each server
+ * the tools its own list opens (open-tools.ts). Nothing else: no
  * shell, no file, no web, no subagent, no MCP resource browsing, no change of
  * working directory. Those tools come from the engine's default composition
  * and would follow it silently if the rule were a deny-list.
@@ -29,10 +30,27 @@ export const ALWAYS_SERVERS: readonly string[] = ['approvals']
  */
 export const ALLOWED_TOOLS: readonly string[] = []
 
+/**
+ * What a refused call answers, whatever was asked: the agent can repeat it, and
+ * it promises nothing. The tool's name stays in the run's trace.
+ */
+export const ACTION_CLOSED = 'Je ne peux pas faire cette action depuis mndt pour le moment.'
+
+/** The tools one server opens: names or prefixes (`list_*`); `deny` wins. */
+export interface ServerTools {
+  readonly allow: readonly string[]
+  readonly deny: readonly string[]
+}
+
+/** By server, the tools it opens (open-tools.ts). A server absent here opens none. */
+export type OpenTools = ReadonlyMap<string, ServerTools>
+
 /** One agent's allow-list. */
 export interface ToolPolicy {
-  /** The MCP servers allowed, or `'any'` for every mounted server. */
-  readonly servers: ReadonlySet<string> | 'any'
+  /** The MCP servers allowed. */
+  readonly servers: ReadonlySet<string>
+  /** The tools those servers open, by name: a tool no list names is refused, an unknown one included. */
+  readonly open: OpenTools
   /** The tools outside MCP allowed, by exact name. */
   readonly tools: ReadonlySet<string>
   /**
@@ -62,11 +80,12 @@ export function mcpServerOf(name: string): string | undefined {
 
 /**
  * @param servers - the servers of the channel.
+ * @param open - the tools the mounted servers open.
  * @returns the policy of a turn in that channel: its servers, the approvals, nothing else.
  */
-export function channelPolicy(servers: readonly string[]): ToolPolicy {
+export function channelPolicy(servers: readonly string[], open: OpenTools): ToolPolicy {
   // A badly named server is never allowed: its tools could not be told apart.
-  return { servers: new Set([...servers, ...ALWAYS_SERVERS].filter(isServerName)), tools: new Set(ALLOWED_TOOLS) }
+  return { servers: new Set([...servers, ...ALWAYS_SERVERS].filter(isServerName)), open, tools: new Set(ALLOWED_TOOLS) }
 }
 
 /**
@@ -74,46 +93,53 @@ export function channelPolicy(servers: readonly string[]): ToolPolicy {
  * « auteur puis vérificateur » turn): no server at all, not even the approvals,
  * no tool. A draft can carry a document's words: nothing in it may act.
  */
-export const NO_TOOLS_POLICY: ToolPolicy = { servers: new Set(), tools: new Set() }
+export const NO_TOOLS_POLICY: ToolPolicy = { servers: new Set(), open: new Map(), tools: new Set() }
 
 /**
  * @param servers - the agent's servers that the channel allows.
+ * @param open - the tools the mounted servers open.
  * @returns the policy of a step that gathers but asks for nothing: its
  * connectors, without the approvals (a worker of « en parallèle puis
  * synthèse »: up to four workers must not ask four cards for one action).
  */
-export function noCardsPolicy(servers: readonly string[]): ToolPolicy {
+export function noCardsPolicy(servers: readonly string[], open: OpenTools): ToolPolicy {
   const connectors = servers.filter(isServerName).filter(server => !ALWAYS_SERVERS.includes(server))
-  return { servers: new Set(connectors), tools: new Set(ALLOWED_TOOLS) }
+  return { servers: new Set(connectors), open, tools: new Set(ALLOWED_TOOLS) }
 }
 
 /**
- * @param read - by server, the patterns of its reading tools.
- * @returns the policy of a run that only reads (the briefing): those tools, and the approvals' cards.
+ * @param read - by server, the patterns of its reading tools (readingTools).
+ * @param open - the tools the mounted servers open.
+ * @returns the policy of a run that only reads (the briefing, a mission, an
+ * automation): those tools, and the approvals' cards.
  */
-export function readingPolicy(read: ReadonlyMap<string, readonly string[]>): ToolPolicy {
-  return { ...channelPolicy([...read.keys()]), only: read }
+export function readingPolicy(read: ReadonlyMap<string, readonly string[]>, open: OpenTools): ToolPolicy {
+  return { ...channelPolicy([...read.keys()], open), only: read }
 }
 
-/** The policy of a mission on a team instance: MCP tools only, never the engine's own. */
-export const TEAM_MISSION_POLICY: ToolPolicy = { servers: 'any', tools: new Set(ALLOWED_TOOLS) }
+/** @param tool - a tool's own name. @param patterns - names, or prefixes ending with `*`. @returns whether one names it. */
+export function names(tool: string, patterns: readonly string[]): boolean {
+  return patterns.some(pattern => (pattern.endsWith('*') ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern))
+}
+
+/** @param entry - a server's lists, if it has any. @param tool - a tool's own name. @returns whether it is open. */
+export function opens(entry: ServerTools | undefined, tool: string): boolean {
+  return entry !== undefined && names(tool, entry.allow) && !names(tool, entry.deny)
+}
 
 /**
  * @param name - a tool name.
  * @param policy - the allow-list.
- * @returns why the tool is refused, or undefined when the policy names it.
+ * @returns the refusal ({@link ACTION_CLOSED}), or undefined when the policy names the tool.
  */
 export function toolRefusal(name: string, policy: ToolPolicy): string | undefined {
   if (policy.tools.has(name)) return undefined
   const server = mcpServerOf(name)
-  if (server === undefined) return `the tool ${name} is not open to the agents of the team`
-  if (policy.servers === 'any' || policy.servers.has(server)) {
-    if (policy.only === undefined || ALWAYS_SERVERS.includes(server)) return undefined
-    const tool = name.slice(`mcp__${server}__`.length)
-    const named = (policy.only.get(server) ?? []).some(pattern => (pattern.endsWith('*') ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern))
-    return named ? undefined : `the tool ${name} does not read`
-  }
-  return `the MCP server ${server} is not allowed in this channel`
+  if (server === undefined || !policy.servers.has(server)) return ACTION_CLOSED
+  const tool = name.slice(`mcp__${server}__`.length)
+  if (!opens(policy.open.get(server), tool)) return ACTION_CLOSED
+  if (policy.only === undefined || ALWAYS_SERVERS.includes(server)) return undefined
+  return names(tool, policy.only.get(server) ?? []) ? undefined : ACTION_CLOSED
 }
 
 /** The scoped tools face of an agent being created, structurally. */
@@ -252,7 +278,11 @@ export function scopeToolPolicy(host: PolicyHostLike, rootSessionId: string, pol
     }
     return false
   }
-  const stopGuard = host.tools.guard(execution => (inLineage(execution.agent) ? toolRefusal(execution.name, policy) : undefined))
+  // A call that names no agent cannot be told from the run's own: refused while a run is on.
+  const stopGuard = host.tools.guard((execution) => {
+    if (execution.agent === undefined) return ACTION_CLOSED
+    return inLineage(execution.agent) ? toolRefusal(execution.name, policy) : undefined
+  })
   // A child is announced before its first step: hide there what it may not call.
   // A throw here fails the child's creation, so the run fails closed.
   const stopCreated = host.on('agent/created', ({ agent }) => {

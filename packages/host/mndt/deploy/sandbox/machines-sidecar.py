@@ -621,6 +621,8 @@ def act_pc(identity, kind, body):
             payload = json.loads(lines[-1]) if lines and not clipped else {}
         except ValueError:
             payload = {}
+        if isinstance(payload, dict) and payload.get('code') == 'site-closed':
+            return {'ok': False, 'siteClosed': True}
         if not isinstance(payload, dict) or payload.get('ok') is not True:
             # Docker's and the agent's own words go to this service's log; the caller reads one sentence.
             sys.stderr.write('machines-sidecar: the ' + kind + ' of ' + name + ' failed (exit ' + str(code)
@@ -792,6 +794,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {'busy': True, 'capacity': capacity()})
             if result.get('invalid') is True:
                 return self.reply(400, {'error': result.get('error')})
+            if result.get('siteClosed') is True:
+                return self.reply(403, {'error': 'the site is not open to the agents', 'code': 'site-closed'})
             if result.get('ok') is not True:
                 return self.reply(502, {'error': result.get('error', 'the action failed')})
             return self.reply(200, result)

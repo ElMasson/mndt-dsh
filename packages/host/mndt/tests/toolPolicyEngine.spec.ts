@@ -18,9 +18,11 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { mountLocalActivations, startPreparedActivation } from '../../../subagent/subagent/tests/local-activation.ts'
-import { channelPolicy, scopeToolPolicy, toolOrder, toolRefusal } from '../src/tool-policy.ts'
-import type { PolicyHostLike, ScopedToolsLike } from '../src/tool-policy.ts'
+import { ACTION_CLOSED, channelPolicy, scopeToolPolicy, toolOrder, toolRefusal } from '../src/tool-policy.ts'
+import type { OpenTools, PolicyHostLike, ScopedToolsLike } from '../src/tool-policy.ts'
 
+/** What these connectors open: their reading tools, and the cards. */
+const OPEN: OpenTools = new Map(['approvals', 'qonto', 'dolibarr', 'qonto-pro'].map(server => [server, { allow: ['list_*', 'get_*', 'request_approval'], deny: [] }]))
 const FIXTURES = join(import.meta.dirname, 'fixtures')
 const TOOLS = ['bash', 'mcp__qonto__list_transactions', 'mcp__dolibarr__get_invoices', 'mcp__approvals__request_approval']
 const ran = (): string[] => ((globalThis as { __mndtPolicyRan?: string[] }).__mndtPolicyRan ??= [])
@@ -102,7 +104,7 @@ describe('a team run\'s agents get no DSH development prompt; anyone else keeps 
   const DEV = ['DEV-SECTION-SOURCE', 'DEV-SECTION-WEB', 'DEV-SECTION-FILES', 'DEV-CONTEXT-CHECKOUT', 'DEV-CONTEXT-URL']
 
   it('the run\'s lineage, child included: the development sections and contexts are left out, the rest kept', async () => {
-    const { adapter, parent } = await host((ctx) => { scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto'])) }, 'before')
+    const { adapter, parent } = await host((ctx) => { scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto'], OPEN)) }, 'before')
     const run = await child(parent)
     expect(adapter.requests.length).toBeGreaterThan(0)
     for (const request of adapter.requests) {
@@ -116,7 +118,7 @@ describe('a team run\'s agents get no DSH development prompt; anyone else keeps 
 
   it('outside every run (the owner\'s shell): the same prompt, whole', async () => {
     // A policy scoped to another session: this agent is not of its lineage.
-    const { adapter, parent } = await host((ctx) => { scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_other', channelPolicy(['qonto'])) }, 'before')
+    const { adapter, parent } = await host((ctx) => { scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_other', channelPolicy(['qonto'], OPEN)) }, 'before')
     const run = await child(parent)
     const sent = JSON.stringify(adapter.requests[0])
     for (const mark of [...DEV, 'KEPT-SECTION', 'KEPT-CONTEXT']) expect(sent).toContain(mark)
@@ -126,18 +128,42 @@ describe('a team run\'s agents get no DSH development prompt; anyone else keeps 
 
 describe('the tool policy reaches the agent that calls the model', () => {
   it('scoped to the run\'s session lineage: the child sees and runs only what the channel allows', async () => {
-    const { adapter, parent } = await host((ctx) => { scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto'])) }, 'before')
+    const { adapter, parent } = await host((ctx) => { scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto'], OPEN)) }, 'before')
     const run = await child(parent)
     const { offered, results } = seenBy(adapter)
     for (const tools of offered) expect(tools).toEqual(['mcp__approvals__request_approval', 'mcp__qonto__list_transactions'])
     expect(ran()).toEqual(['mcp__qonto__list_transactions'])
-    expect(results).toContain('the tool bash is not open to the agents of the team')
-    expect(results).toContain('the MCP server dolibarr is not allowed in this channel')
+    // Both refusals read the same: the host's sentence, which the agent can repeat.
+    expect(results.split(ACTION_CLOSED).length - 1).toBe(2)
     await run.dispose()
   })
 
+  it('a call that names no agent is refused while a run is on, and the refusal reads as an error', async () => {
+    let stop = (): void => undefined
+    const { ctx } = await host((scoped) => {
+      stop = scopeToolPolicy(scoped as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto'], OPEN))
+    }, 'before')
+    // Registered for every agent, as a connector's tools are: only the guard stands in the way.
+    const { tools } = ctx as unknown as {
+      tools: { register(tool: never): unknown; execute(input: never): Promise<{ isError?: boolean }> }
+    }
+    tools.register({
+      name: 'mcp__qonto__get_balance', description: 'x', parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'string' }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }] },
+      execute: async () => { ran().push('mcp__qonto__get_balance'); return 'ran' },
+    } as never)
+    const call = () => tools.execute({ name: 'mcp__qonto__get_balance', arguments: {}, callId: 'c' as never, signal: new AbortController().signal } as never)
+    const refused = await call()
+    expect(ran()).toEqual([])
+    expect(refused).toMatchObject({ isError: true, error: { message: ACTION_CLOSED } })
+    // The witness: the same call runs once the run's guard is gone.
+    stop()
+    expect((await call()).isError).toBeFalsy()
+    expect(ran()).toEqual(['mcp__qonto__get_balance'])
+  })
+
   it('the differential: a restriction and a guard set on the parent alone never reach the child', async () => {
-    const policy = channelPolicy(['qonto'])
+    const policy = channelPolicy(['qonto'], OPEN)
     const { adapter, parent } = await host((_ctx, parentCtx) => {
       // The first version of #63: restrict and guard on the turn's own agent.
       const tools = (parentCtx as unknown as { tools: ScopedToolsLike }).tools
@@ -165,7 +191,7 @@ describe('a team run\'s agents are offered their tools in one order, on the real
     const sent: string[][] = []
     for (const registered of [NAMES, [...NAMES].reverse()]) {
       const { adapter, parent } = await host((ctx) => {
-        scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto', 'qonto-pro']))
+        scopeToolPolicy(ctx as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto', 'qonto-pro'], OPEN))
       }, 'before', registered)
       const run = await child(parent)
       expect(adapter.requests.length).toBeGreaterThan(0)

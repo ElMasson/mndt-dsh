@@ -53,7 +53,7 @@ describe('the checkout renderer, never a stale installed copy', { timeout: 60_00
     writeFileSync(join(live, 'home/profiles/web/cordis.patch.yml'), '# dsh\n[]\n')
     const env: Record<string, string | undefined> = { ...process.env, MNDT_HOME: live }
     delete env.RENDER_SCRIPT
-    execFileSync('bash', [join(deploy, 'mount-connector.sh'), 'facts', 'node', '/opt/mndt-tools/facts-mcp.mjs', '--no-restart'], { env })
+    execFileSync('bash', [join(deploy, 'mount-connector.sh'), 'facts', 'node', '/opt/mndt-tools/facts-mcp.mjs', '--allow', 'workbench_facts', '--no-restart'], { env })
     const rows = load(readFileSync(join(live, 'home/profiles/web/cordis.patch.yml'), 'utf8')) as { insert?: { id: string }[] }[]
     expect(rows.flatMap(row => row.insert ?? []).map(row => row.id)).toEqual(['mcp-facts'])
   })

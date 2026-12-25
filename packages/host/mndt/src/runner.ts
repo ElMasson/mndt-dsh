@@ -21,10 +21,10 @@ import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, R
 import { eurOf, MissionStopped, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
-import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, readingPolicy, scopeToolPolicy } from './tool-policy.ts'
+import { ACTION_CLOSED, ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, readingPolicy, scopeToolPolicy } from './tool-policy.ts'
 import { ToolsReadiness, TOOLS_READY_TIMEOUT_MS } from './tools-ready.ts'
 import type { ToolsRegistryLike } from './tools-ready.ts'
-import type { PolicyHostLike, ToolPolicy } from './tool-policy.ts'
+import type { OpenTools, PolicyHostLike, ToolPolicy } from './tool-policy.ts'
 import { clearOperatorWarning, warnOperator, warnOperatorOnce } from './operator-log.ts'
 import { withoutThought } from './thought-text.ts'
 import { NO_FACTS_NOTE } from './prompt-notes.ts'
@@ -43,9 +43,10 @@ export interface DshRunnerOptions {
   /**
    * The allow-list of the mission's agent. A team instance passes one (people
    * other than the owner start missions there); omitted, the mission keeps the
-   * engine's whole composition, as on a solo workstation.
+   * engine's whole composition, as on a solo workstation. Read at each mission:
+   * a connector mounted, closed or removed since counts from the next one.
    */
-  readonly tools?: ToolPolicy
+  readonly tools?: () => ToolPolicy
   /** Whether the servers have registered their tools; shared with the turns (one memory of a server's unavailability). */
   readonly readiness?: ToolsReadiness
   /**
@@ -369,7 +370,7 @@ export class DshMissionRunner {
       throw new Refusal(`outils indisponibles : ${missing.join(', ')} (démarrage en cours ou connecteur en panne) ; la mission n’a pas été lancée`)
     }
     if (isStopped()) throw new MissionStopped(nothingUsed)
-    const { created, unscope } = await createUnderPolicy(this.#ctx, this.#options.tools, mission.id, () => this.#ctx.agents.create({
+    const { created, unscope } = await createUnderPolicy(this.#ctx, this.#options.tools?.(), mission.id, () => this.#ctx.agents.create({
       // A fresh session per mission keeps runs readable and disposable.
       sessionId: mission.id as never,
       ...(selection === undefined ? {} : { agentOptions: { provider: selection.provider, model: selection.model } }),
@@ -524,6 +525,7 @@ export class DshTurnRunner implements TurnEngine {
   readonly #readiness: ToolsReadiness
 
   readonly #configured: (server: string) => boolean
+  readonly #open: () => OpenTools
 
   /**
    * The fingerprints of the last prompt of each agent in each channel
@@ -534,11 +536,13 @@ export class DshTurnRunner implements TurnEngine {
 
   /**
    * @param ctx - the host context.
+   * @param open - the tools the mounted servers open (open-tools.ts), read at each run.
    * @param readiness - the servers' readiness (shared with the missions; for tests, a fake).
    * @param configured - whether a server is configured for this space (see DshRunnerOptions.configured).
    */
-  constructor(ctx: Context, readiness?: ToolsReadiness, configured: (server: string) => boolean = () => true) {
+  constructor(ctx: Context, open: () => OpenTools, readiness?: ToolsReadiness, configured: (server: string) => boolean = () => true) {
     this.#ctx = ctx
+    this.#open = open
     this.#readiness = readiness ?? toolsReadinessOf(ctx)
     this.#configured = configured
   }
@@ -556,7 +560,9 @@ export class DshTurnRunner implements TurnEngine {
    * @param signal - the turn's stop.
    */
   async ready(servers: readonly string[], signal: AbortSignal): Promise<void> {
-    await this.#readiness.waitFor([...new Set([...servers, ...this.#always()])], signal)
+    const open = this.#open()
+    // A connector that opens no tool never registers one: not waited for.
+    await this.#readiness.waitFor([...new Set([...servers.filter(server => open.has(server)), ...this.#always()])], signal)
   }
 
   /**
@@ -596,24 +602,33 @@ export class DshTurnRunner implements TurnEngine {
     // hidden for the whole turn. The approvals are required: without them the
     // turn does not start. A channel's connector may be missing: the turn runs
     // without it, and is told so.
-    const needed = input.tools === 'none' ? [] : input.tools === 'no-cards' ? [...input.servers] : [...new Set([...input.servers, ...this.#always()])]
+    // A connector that opens no tool (mounted without a list) never registers
+    // one: it is not waited for, and the turn is told it has nothing there.
+    const open = this.#open()
+    const servers = input.servers.filter(server => open.has(server))
+    const closed = input.tools === 'none' ? [] : input.servers.filter(server => !open.has(server))
+    const needed = input.tools === 'none' ? [] : input.tools === 'no-cards' ? servers : [...new Set([...servers, ...this.#always()])]
     const { missing } = await this.#readiness.waitFor(needed, input.signal)
     if (input.signal.aborted) throw new Error('turn stopped')
     const required = missing.filter(server => input.tools !== 'no-cards' && ALWAYS_SERVERS.includes(server))
     if (required.length > 0) {
       throw new Refusal(`outils indisponibles : ${required.join(', ')} (démarrage en cours ou connecteur en panne) ; le tour n’a pas été lancé`)
     }
-    const toolsUnavailable = missing.filter(server => !required.includes(server))
-    const prompt = toolsUnavailable.length === 0 ? input.prompt
-      : `${input.prompt}\n\nOutils indisponibles pour ce tour : ${toolsUnavailable.join(', ')} (démarrage en cours ou connecteur en panne). Ne prétends pas les avoir consultés.`
+    const down = missing.filter(server => !required.includes(server))
+    const toolsUnavailable = [...down, ...closed]
+    const prompt = [
+      input.prompt,
+      ...(down.length === 0 ? [] : [`Outils indisponibles pour ce tour : ${down.join(', ')} (démarrage en cours ou connecteur en panne). Ne prétends pas les avoir consultés.`]),
+      ...(closed.length === 0 ? [] : [`Connecteurs sans aucun outil ouvert : ${closed.join(', ')}. Ne prétends pas les avoir consultés ; pour ce qui en dépend, dis : « ${ACTION_CLOSED} »`]),
+    ].join('\n\n')
     // Deny by default: the channel's servers and the approvals, nothing else.
     // A reading step (an « auteur puis vérificateur » verifier) has no server, no tool.
     // A worker of « en parallèle puis synthèse » keeps its connectors, not the approvals.
     const policy = input.tools === 'none'
       ? NO_TOOLS_POLICY
       : input.tools === 'no-cards'
-        ? noCardsPolicy(input.servers)
-        : input.read === undefined ? channelPolicy(input.servers) : readingPolicy(input.read)
+        ? noCardsPolicy(input.servers, open)
+        : input.read === undefined ? channelPolicy(input.servers, open) : readingPolicy(input.read, open)
     assertInProcessChildren(this.#ctx, engine)
     // Read before the agent exists: nothing to release if it fails (modelLimits never throws).
     const limits = await modelLimits(this.#ctx, input.agent)

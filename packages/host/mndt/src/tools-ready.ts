@@ -10,6 +10,7 @@
  * A server still absent at the bound is « unavailable »: the turns after it do
  * not wait for it again, until the registry registers it (tools/change).
  */
+import { APPROVALS_TOOLS } from './open-tools.ts'
 import { mcpServerOf } from './tool-policy.ts'
 
 /** The registry as read here: the names of the tools registered now. */
@@ -25,7 +26,7 @@ export interface ToolsRegistryLike {
  * server is ready from its first tool.
  */
 export const REQUIRED_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  approvals: ['request_approval', 'propose_agent', 'propose_context', 'propose_schedule', 'propose_memory', 'propose_memory_scope', 'ask_peers', 'list_pending_approvals', 'read_approval'],
+  approvals: APPROVALS_TOOLS,
 }
 
 /** The memory's cards: required, and offered, only where the space has a memory base (03/12). */

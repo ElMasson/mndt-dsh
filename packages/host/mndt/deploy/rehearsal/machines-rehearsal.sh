@@ -33,6 +33,13 @@ machines_rehearsal_compose() { # <compose file>
     -e "s#^      MNDT_GUARD_PC_PREFIX: .*#      MNDT_GUARD_PC_PREFIX: $machines_space-pc-#" \
     -e "s#^      MNDT_GUARD_NET_PREFIX: .*#      MNDT_GUARD_NET_PREFIX: $machines_space-pcnet-#" \
     -e "s#^      MNDT_GUARD_EGRESS: .*#      MNDT_GUARD_EGRESS: $machines_space-egress#" "$1"
+  # The owner's list of sites (25/12), beside the compose: a public page, a site that
+  # redirects off the list (iana.org to www.iana.org), and two names that lead, for the
+  # egress proxy alone, to a private address and to the metadata.
+  local sites; sites=$(dirname "$1")/etc/mndt/datanalysis/machine-sites
+  [ -d "$sites" ] || return 0
+  printf '%s\n' '# the rehearsal' example.org iana.org '*.mndt.test' > "$sites/sites.txt"
+  sed -i -e "s#^    container_name: $machines_space-egress\$#&\n    extra_hosts:\n      - \"prive.mndt.test:10.20.30.40\"\n      - \"meta.mndt.test:169.254.169.254\"#" "$1"
 }
 
 # Both images must be there: the Docker guard refuses every pull, by design.

@@ -8,11 +8,12 @@ import { DshMissionRunner, DshTurnRunner, MissionsRunning, NO_FACTS_NOTE } from 
 import { REQUIRED_TOOLS, ToolsReadiness } from '../src/tools-ready.ts'
 import { clearOperatorWarning } from '../src/operator-log.ts'
 import { soloWorkstation } from '../src/gateway.ts'
+import { APPROVALS_TOOLS } from '../src/open-tools.ts'
 import {
-  ALLOWED_TOOLS, ALWAYS_SERVERS, TEAM_MISSION_POLICY, channelPolicy, hideOutsidePolicy, isServerName, mcpServerOf,
-  noCardsPolicy, scopeToolPolicy, toolRefusal,
+  ACTION_CLOSED, ALLOWED_TOOLS, ALWAYS_SERVERS, channelPolicy, hideOutsidePolicy, isServerName, mcpServerOf,
+  noCardsPolicy, readingPolicy, scopeToolPolicy, toolRefusal,
 } from '../src/tool-policy.ts'
-import type { LineageAgentLike, ScopedToolsLike } from '../src/tool-policy.ts'
+import type { LineageAgentLike, OpenTools, ScopedToolsLike, ServerTools, ToolPolicy } from '../src/tool-policy.ts'
 import type { Mission } from '../src/core/index.ts'
 import { MissionStopped, usedWhenStopped } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached, TurnStopped } from '../src/turns.ts'
@@ -27,6 +28,14 @@ const ENGINE_DEFAULTS = [
   'working_directory', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
 ]
 const MCP = ['mcp__qonto__list_transactions', 'mcp__approvals__request_approval', 'mcp__dolibarr__get_invoices', 'mcp__office365__list_mail']
+
+/** The tools the connectors of these tests open: their reading tools, and the cards. */
+const OPEN = (): OpenTools => new Map<string, ServerTools>([
+  ['approvals', { allow: APPROVALS_TOOLS, deny: [] }],
+  ...['qonto', 'dolibarr', 'office365'].map(server => [server, { allow: ['list_*', 'get_*'], deny: [] }] as const),
+])
+/** A team mission's policy over them: one connector's reading tools. */
+const missionPolicy = (): ToolPolicy => readingPolicy(new Map([['dolibarr', ['get_*']]]), OPEN())
 
 type Guard = (execution: { readonly name: string }) => string | undefined
 type FakeTools = ScopedToolsLike & { allow: readonly string[] | undefined; deny: readonly string[] | undefined; guards: Guard[] }
@@ -61,15 +70,15 @@ describe('the allow-list of the agents of the team', () => {
   })
 
   it('refuses every tool of the engine\'s default composition to a channel turn', () => {
-    const policy = channelPolicy(['qonto'])
+    const policy = channelPolicy(['qonto'], OPEN())
     for (const name of ENGINE_DEFAULTS) expect(toolRefusal(name, policy), name).toBeDefined()
   })
 
   it('opens the channel\'s servers and the approvals, and nothing of another server', () => {
-    const policy = channelPolicy(['qonto'])
+    const policy = channelPolicy(['qonto'], OPEN())
     expect(toolRefusal('mcp__qonto__list_transactions', policy)).toBeUndefined()
     expect(toolRefusal('mcp__approvals__request_approval', policy)).toBeUndefined()
-    expect(toolRefusal('mcp__dolibarr__get_invoices', policy)).toMatch(/dolibarr is not allowed/)
+    expect(toolRefusal('mcp__dolibarr__get_invoices', policy)).toBe(ACTION_CLOSED)
     // A name that only looks like MCP is not one.
     expect(toolRefusal('mcp__qonto', policy)).toBeDefined()
     expect(toolRefusal('mcp_qonto__x', policy)).toBeDefined()
@@ -77,8 +86,8 @@ describe('the allow-list of the agents of the team', () => {
   })
 
   it('gives a team mission MCP tools only', () => {
-    expect(toolRefusal('mcp__dolibarr__get_invoices', TEAM_MISSION_POLICY)).toBeUndefined()
-    for (const name of ENGINE_DEFAULTS) expect(toolRefusal(name, TEAM_MISSION_POLICY), name).toBeDefined()
+    expect(toolRefusal('mcp__dolibarr__get_invoices', missionPolicy())).toBeUndefined()
+    for (const name of ENGINE_DEFAULTS) expect(toolRefusal(name, missionPolicy()), name).toBeDefined()
   })
 
   it('reads a server only from a well-formed name, and never allows a badly named one', () => {
@@ -88,12 +97,12 @@ describe('the allow-list of the agents of the team', () => {
     expect(isServerName('approvals_')).toBe(false)
     // mcp__approvals___x splits at the first `__`: server approvals, tool _x.
     expect(mcpServerOf('mcp__approvals___x')).toBe('approvals')
-    expect(channelPolicy(['approvals__x', 'qonto_']).servers).toEqual(new Set(['approvals']))
+    expect(channelPolicy(['approvals__x', 'qonto_'], OPEN()).servers).toEqual(new Set(['approvals']))
   })
 
   it('hides from one agent all but the allowed tools', () => {
     const face = fakeTools([...ENGINE_DEFAULTS, ...MCP])
-    const visible = hideOutsidePolicy(face, channelPolicy(['qonto']), undefined)
+    const visible = hideOutsidePolicy(face, channelPolicy(['qonto'], OPEN()), undefined)
     expect(visible).toEqual(['mcp__qonto__list_transactions', 'mcp__approvals__request_approval'])
     expect(face.allow).toEqual(visible)
     expect(face.deny).toBeUndefined()
@@ -144,7 +153,7 @@ const agentOf = (id: string, parentSession?: string): LineageAgentLike & { ctx: 
 describe('the policy follows the session lineage of a run, not the agent it is set on', () => {
   it('refuses and hides for the root, its child and the child\'s child; never for another session', () => {
     const { host, announce, refused, guards } = fakeHost()
-    const stop = scopeToolPolicy(host, 'trn_1', channelPolicy(['qonto']))
+    const stop = scopeToolPolicy(host, 'trn_1', channelPolicy(['qonto'], OPEN()))
     const root = agentOf('trn_1')
     const child = agentOf('child_1', 'trn_1')
     const grandchild = agentOf('child_2', 'child_1')
@@ -157,12 +166,13 @@ describe('the policy follows the session lineage of a run, not the agent it is s
     }
     // A child refused before it was announced is refused all the same.
     expect(refused('bash', agentOf('child_3', 'trn_1'))).toBeDefined()
-    // Another person's run, and a call with no agent: untouched.
+    // Another person's run: untouched. A call that names no agent: refused, even a tool the run has.
     const other = agentOf('trn_2')
     announce(other)
     expect(other.ctx.tools.allow).toBeUndefined()
     expect(refused('bash', other)).toBeUndefined()
-    expect(refused('bash')).toBeUndefined()
+    expect(refused('bash')).toBe(ACTION_CLOSED)
+    expect(refused('mcp__qonto__list_transactions')).toBe(ACTION_CLOSED)
     stop()
     expect(guards.size).toBe(0)
     expect(refused('bash', root)).toBeUndefined()
@@ -170,7 +180,7 @@ describe('the policy follows the session lineage of a run, not the agent it is s
 
   it('refuses a grandchild whose parent was never announced nor ran a tool', () => {
     const { host, refused } = fakeHost()
-    scopeToolPolicy(host, 'trn_race', channelPolicy(['qonto']))
+    scopeToolPolicy(host, 'trn_race', channelPolicy(['qonto'], OPEN()))
     agentOf('trn_race')
     agentOf('race_child', 'trn_race')
     const grandchild = agentOf('race_grandchild', 'race_child')
@@ -180,26 +190,26 @@ describe('the policy follows the session lineage of a run, not the agent it is s
 
   it('bounds two runs at once each to its own servers, and leaves nothing behind either', () => {
     const { host, refused, guards } = fakeHost()
-    const stopQonto = scopeToolPolicy(host, 'trn_q', channelPolicy(['qonto']))
-    const stopDolibarr = scopeToolPolicy(host, 'trn_d', channelPolicy(['dolibarr']))
+    const stopQonto = scopeToolPolicy(host, 'trn_q', channelPolicy(['qonto'], OPEN()))
+    const stopDolibarr = scopeToolPolicy(host, 'trn_d', channelPolicy(['dolibarr'], OPEN()))
     const q = agentOf('child_q', 'trn_q')
     const d = agentOf('child_d', 'trn_d')
     agentOf('trn_q')
     agentOf('trn_d')
     expect(refused('mcp__qonto__list_transactions', q)).toBeUndefined()
-    expect(refused('mcp__dolibarr__get_invoices', q)).toMatch(/dolibarr is not allowed/)
+    expect(refused('mcp__dolibarr__get_invoices', q)).toBe(ACTION_CLOSED)
     expect(refused('mcp__dolibarr__get_invoices', d)).toBeUndefined()
-    expect(refused('mcp__qonto__list_transactions', d)).toMatch(/qonto is not allowed/)
+    expect(refused('mcp__qonto__list_transactions', d)).toBe(ACTION_CLOSED)
     stopQonto()
     // The other run keeps its bound; the finished one leaves no guard.
-    expect(refused('mcp__qonto__list_transactions', d)).toMatch(/qonto is not allowed/)
+    expect(refused('mcp__qonto__list_transactions', d)).toBe(ACTION_CLOSED)
     expect(refused('mcp__dolibarr__get_invoices', q)).toBeUndefined()
     stopDolibarr()
     expect(guards.size).toBe(0)
     // A later run with the same session id starts from its own policy alone.
-    const stopNext = scopeToolPolicy(host, 'trn_q', channelPolicy(['dolibarr']))
+    const stopNext = scopeToolPolicy(host, 'trn_q', channelPolicy(['dolibarr'], OPEN()))
     expect(refused('mcp__dolibarr__get_invoices', q)).toBeUndefined()
-    expect(refused('mcp__qonto__list_transactions', q)).toMatch(/qonto is not allowed/)
+    expect(refused('mcp__qonto__list_transactions', q)).toBe(ACTION_CLOSED)
     stopNext()
   })
 })
@@ -366,29 +376,29 @@ describe('the runners scope it before the agent exists, and lift it after', () =
   it('a turn that could not reach its model route (the engine\'s TRANSPORT, TIMEOUT or SERVER) fails as RouteUnreachable; any other failure does not', async () => {
     for (const code of ['TRANSPORT', 'TIMEOUT', 'SERVER']) {
       const { ctx } = fakeCtx({ turnEnd: { kind: 'error', error: { message: `connect ECONNREFUSED (${code})`, code } } })
-      await expect(new DshTurnRunner(ctx, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn())).rejects.toBeInstanceOf(RouteUnreachable)
+      await expect(new DshTurnRunner(ctx, OPEN, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn())).rejects.toBeInstanceOf(RouteUnreachable)
     }
     for (const code of ['INVALID_REQUEST', 'AUTH', 'RATE_LIMIT', 'PI_AI_ERROR']) {
       const { ctx } = fakeCtx({ turnEnd: { kind: 'error', error: { message: 'refused', code } } })
-      const failed = await new DshTurnRunner(ctx, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn()).catch((error: unknown) => error)
+      const failed = await new DshTurnRunner(ctx, OPEN, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn()).catch((error: unknown) => error)
       expect(failed).toBeInstanceOf(Error)
       expect(failed).not.toBeInstanceOf(RouteUnreachable)
     }
     // A turn that ended aborted is not a route failure either.
     const aborted = fakeCtx({ turnEnd: { kind: 'aborted' } })
-    expect(await new DshTurnRunner(aborted.ctx, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn()).catch((error: unknown) => error)).not.toBeInstanceOf(RouteUnreachable)
+    expect(await new DshTurnRunner(aborted.ctx, OPEN, readinessOver([...APPROVALS, 'mcp__qonto__list'])).run(turn()).catch((error: unknown) => error)).not.toBeInstanceOf(RouteUnreachable)
   })
 
   it('the approvals not registered at the bound: the turn does not start, and says why', async () => {
     const { ctx, seen } = fakeCtx()
-    await expect(new DshTurnRunner(ctx, readinessOver(['mcp__qonto__list'])).run(turn()))
+    await expect(new DshTurnRunner(ctx, OPEN, readinessOver(['mcp__qonto__list'])).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals (démarrage en cours ou connecteur en panne)')
     expect(seen.root).toBeUndefined()
   })
 
   it('a channel connector not registered: the turn runs with the tools ready, told so, and records it', async () => {
     const { ctx, seen } = fakeCtx()
-    const output = await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run(turn())
+    const output = await new DshTurnRunner(ctx, OPEN, readinessOver(APPROVALS)).run(turn())
     expect(output.text).toBe('Réponse.')
     expect(output.toolsUnavailable).toEqual(['qonto'])
     expect(seen.script).toContain('Outils indisponibles pour ce tour : qonto (démarrage en cours ou connecteur en panne). Ne prétends pas les avoir consultés.')
@@ -396,7 +406,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   it('the approvals with one card tool still missing count as not ready: a partial list would freeze a partial allow-list', async () => {
     const { ctx, seen } = fakeCtx()
-    await expect(new DshTurnRunner(ctx, readinessOver([...APPROVALS.slice(1), 'mcp__qonto__list'])).run(turn()))
+    await expect(new DshTurnRunner(ctx, OPEN, readinessOver([...APPROVALS.slice(1), 'mcp__qonto__list'])).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals')
     expect(seen.root).toBeUndefined()
   })
@@ -404,7 +414,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
   it('a failure that may be the model\'s context never marks its route, judged on sizes; a prompt over the window is refused before any call', async () => {
     const failing = (code: string, options: object) => fakeCtx({ outputCap: 8192, turnEnd: { kind: 'error', error: { message: 'x', code } }, ...options })
     const run = async (made: ReturnType<typeof fakeCtx>, prompt = 'Bonjour') =>
-      new DshTurnRunner(made.ctx, readinessOver(APPROVALS)).run({ ...turn(), prompt }).then(() => undefined, (error: unknown) => error)
+      new DshTurnRunner(made.ctx, OPEN, readinessOver(APPROVALS)).run({ ...turn(), prompt })
+        .then(() => undefined, (error: unknown) => error)
     const loop = [{ input: 120_000, output: 1_000, toolCalls: 1 }]
     // A loop whose next message fills the window, then a 5xx: the context, perhaps; the route is not marked.
     expect(await run(failing('SERVER', { window: 131_072, messages: loop }))).not.toBeInstanceOf(RouteUnreachable)
@@ -429,21 +440,21 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   it('the run the tools name is the turn a step belongs to, as the turn takes it (machineActivity)', async () => {
     const { ctx, seen } = fakeCtx()
-    await new DshTurnRunner(ctx, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
+    await new DshTurnRunner(ctx, OPEN, readinessOver(APPROVALS)).run({ ...turn(), turnId: 'trn_1-w1', runId: 'trn_1' })
     expect(seen.published).toEqual({ actor: 'smarion@datanalysis.re', missionId: 'trn_1', token: expect.stringMatching(/^[0-9a-f]{48}$/) })
   })
 
   it('a mission or a turn made of thought alone is refused, and its error carries the form of the run, never a word of it', async () => {
     const thought = 'PENSEE-SECRETE du modèle sur le client\n</think>\n'
     const custom = { id: 'msn_t', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
-    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS) }
+    const options = { tools: missionPolicy, readiness: readinessOver(APPROVALS) }
     const mission = fakeCtx({ defaultModel: { provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash' }, result: { value: thought } })
     const missionError = await new DshMissionRunner(mission.ctx, options).run(custom)
       .then(() => undefined, (error: unknown) => error)
     expect(String(missionError)).toContain(`the agent returned no text (settled: object{value}, text ${thought.length} chars, <think> 0, </think> 1)`)
     expect(String(missionError)).not.toContain('PENSEE')
     const turned = fakeCtx({ result: `<think>${thought}` })
-    const turnError = await new DshTurnRunner(turned.ctx, readinessOver(APPROVALS)).run(turn())
+    const turnError = await new DshTurnRunner(turned.ctx, OPEN, readinessOver(APPROVALS)).run(turn())
       .then(() => undefined, (error: unknown) => error)
     expect(String(turnError)).toContain(`the agent returned no text (settled: string, text ${thought.length + 7} chars, <think> 1, </think> 1)`)
     expect(String(turnError)).not.toContain('PENSEE')
@@ -460,7 +471,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     }
     const policy = '{"routes": {"volume": "vllm-qwen/qwen3.5", "jugement": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "volume", "briefing": "jugement"}, "missionEurMax": 1.5}'
     const modelRoles = async () => parseModelRoles(policy, {}, prices)
-    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver([...APPROVALS, 'mcp__workbench_facts__get_facts']), prices, modelRoles }
+    const options = { tools: missionPolicy, readiness: readinessOver([...APPROVALS, 'mcp__workbench_facts__get_facts']), prices, modelRoles }
     const asMission = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 0 }] })
     expect((await new DshMissionRunner(asMission.ctx, options).run(custom)).eur).toBe(0)
     expect(asMission.seen.agentOptions).toEqual({ provider: 'vllm-qwen', model: 'qwen3.5' })
@@ -483,7 +494,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const custom = { id: 'msn_e', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
     const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 2 } }
     const policy = (bound: string) => async () => parseModelRoles(`{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}${bound}}`, {}, prices)
-    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices }
+    const options = { tools: missionPolicy, readiness: readinessOver(APPROVALS), prices }
     // 0.4 € spent, then a next message of 0.4 M tokens and its reserve would pass 0.5 €: the second is never sent.
     const long = fakeCtx({ messages: [{ input: 400_000, output: 0, toolCalls: 1 }, { input: 400_000, output: 0 }] })
     await expect(new DshMissionRunner(long.ctx, { ...options, modelRoles: policy(', "missionEurMax": 0.5') }).run(custom))
@@ -509,11 +520,11 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 1 } }
     const modelRoles = async () => parseModelRoles('{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}, "missionEurMax": 0.5}', {}, prices)
     const endless = fakeCtx({ endless: true, messages: [{ input: 400_000, output: 1000, toolCalls: 1 }] })
-    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices, modelRoles }
+    const options = { tools: missionPolicy, readiness: readinessOver(APPROVALS), prices, modelRoles }
     await expect(new DshMissionRunner(endless.ctx, options).run(custom))
       .rejects.toThrow('le coût de la mission a atteint sa borne')
     expect(endless.guards.size).toBe(0)
-    expect((await new DshTurnRunner(fakeCtx().ctx).run(turn())).text).toBe('Réponse.')
+    expect((await new DshTurnRunner(fakeCtx().ctx, OPEN).run(turn())).text).toBe('Réponse.')
   })
 
   it('a mission whose person left stops as at its bound, with what it used; another person\'s keeps running', async () => {
@@ -522,7 +533,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const modelRoles = async () => parseModelRoles('{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}, "missionEurMax": 5}', {}, prices)
     const running = new MissionsRunning()
     const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
-    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices, modelRoles, running }
+    const options = { tools: missionPolicy, readiness: readinessOver(APPROVALS), prices, modelRoles, running }
     const pending = new DshMissionRunner(endless.ctx, options).run(custom).then(() => undefined, (error: unknown) => error)
     await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
     await new Promise(resolve => setTimeout(resolve, 20))
@@ -542,7 +553,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const defaultModel = { provider: 'scaleway-genapi', model: 'deepseek-v4.1-flash' }
     const priced = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 500_000 }] })
     const prices = { 'scaleway-genapi/deepseek-v4.1-flash': { input: 0.2, output: 0.8 } }
-    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS) }
+    const options = { tools: missionPolicy, readiness: readinessOver(APPROVALS) }
     const result = await new DshMissionRunner(priced.ctx, { ...options, prices }).run(custom)
     expect(result.eur).toBeCloseTo(0.6, 6)
     const unpriced = fakeCtx({ defaultModel, messages: [{ input: 1_000_000, output: 500_000 }] })
@@ -553,15 +564,15 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const briefing = { id: 'msn_1', kind: 'briefing', prompt: 'Brief', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
     const custom = { ...briefing, id: 'msn_2', kind: 'custom' } as unknown as Mission
     const none = fakeCtx()
-    await expect(new DshMissionRunner(none.ctx, { tools: TEAM_MISSION_POLICY, readiness: readinessOver(['mcp__workbench_facts__get_facts']) }).run(briefing))
+    await expect(new DshMissionRunner(none.ctx, { tools: missionPolicy, readiness: readinessOver(['mcp__workbench_facts__get_facts']) }).run(briefing))
       .rejects.toThrow('outils indisponibles : approvals (démarrage en cours ou connecteur en panne) ; la mission n’a pas été lancée')
     expect(none.seen.root).toBeUndefined()
     const noFacts = fakeCtx()
-    await expect(new DshMissionRunner(noFacts.ctx, { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS) }).run(briefing))
+    await expect(new DshMissionRunner(noFacts.ctx, { tools: missionPolicy, readiness: readinessOver(APPROVALS) }).run(briefing))
       .rejects.toThrow('outils indisponibles : workbench_facts')
     expect(noFacts.seen.root).toBeUndefined()
     const other = fakeCtx()
-    await new DshMissionRunner(other.ctx, { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS) }).run(custom)
+    await new DshMissionRunner(other.ctx, { tools: missionPolicy, readiness: readinessOver(APPROVALS) }).run(custom)
     expect(other.seen.root).toBeDefined()
   })
 
@@ -573,7 +584,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     await new DshMissionRunner(solo.ctx, { readiness: slow(), configured: () => false }).run(briefing)
     expect(solo.seen.root).toBeDefined()
     const turnCtx = fakeCtx()
-    const output = await new DshTurnRunner(turnCtx.ctx, slow(), server => server === 'qonto').run({ ...turn(), servers: [] })
+    const output = await new DshTurnRunner(turnCtx.ctx, OPEN, slow(), server => server === 'qonto').run({ ...turn(), servers: [] })
     expect(output.toolsUnavailable).toBeUndefined()
     expect(Date.now() - started).toBeLessThan(2000)
     // Configured: required again.
@@ -589,16 +600,16 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const none = () => new ToolsReadiness(() => ({ schemas: () => [] }), () => () => undefined, () => undefined, 30)
     // A proxy (a tenant), no connectors/approvals.json: the turn fails, said.
     const tenant = fakeCtx()
-    await expect(new DshTurnRunner(tenant.ctx, none(), requiredServersRule('x-forwarded-email', empty, { DSH_MNDT_SOLO_WORKSTATION: '1' })).run(turn()))
+    await expect(new DshTurnRunner(tenant.ctx, OPEN, none(), requiredServersRule('x-forwarded-email', empty, { DSH_MNDT_SOLO_WORKSTATION: '1' })).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals')
     expect(tenant.seen.root).toBeUndefined()
     // Not declared solo, no proxy either: still required.
     const undeclared = fakeCtx()
-    await expect(new DshTurnRunner(undeclared.ctx, none(), requiredServersRule(undefined, empty, {})).run(turn()))
+    await expect(new DshTurnRunner(undeclared.ctx, OPEN, none(), requiredServersRule(undefined, empty, {})).run(turn()))
       .rejects.toThrow('outils indisponibles : approvals')
     // A declared solo workstation without the descriptor: the turn runs.
     const solo = fakeCtx()
-    const output = await new DshTurnRunner(solo.ctx, none(), requiredServersRule(undefined, empty, { DSH_MNDT_SOLO_WORKSTATION: '1' })).run({ ...turn(), servers: [] })
+    const output = await new DshTurnRunner(solo.ctx, OPEN, none(), requiredServersRule(undefined, empty, { DSH_MNDT_SOLO_WORKSTATION: '1' })).run({ ...turn(), servers: [] })
     expect(output.text).toBe('Réponse.')
   })
 
@@ -606,7 +617,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const briefing = { id: 'msn_1', kind: 'briefing', prompt: 'Brief', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
     const { ctx, seen } = fakeCtx()
     const now = new Date('2026-11-24T21:30:00Z')
-    await new DshMissionRunner(ctx, { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS.concat('mcp__workbench_facts__get_facts')), timeZone: 'Indian/Reunion', now: () => now }).run(briefing)
+    await new DshMissionRunner(ctx, { tools: missionPolicy, readiness: readinessOver(APPROVALS.concat('mcp__workbench_facts__get_facts')), timeZone: 'Indian/Reunion', now: () => now }).run(briefing)
     const sent = JSON.parse((seen.script ?? '').replace(/^return await agent\(/, '').replace(/\)$/, '')) as string
     expect(sent.endsWith('\n\nNous sommes le mercredi 25 novembre 2026, 01:30 (heure de La Réunion).')).toBe(true)
     expect(sent).toContain('Brief')
@@ -614,7 +625,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   /** @returns a team's mission runner over this readiness, the facts server mounted or not. */
   const teamMissions = (ctx: Context, readiness: ToolsReadiness, facts: boolean) =>
-    new DshMissionRunner(ctx, { tools: TEAM_MISSION_POLICY, readiness, factsConfigured: () => facts })
+    new DshMissionRunner(ctx, { tools: missionPolicy, readiness, factsConfigured: () => facts })
 
   it('a briefing on a space that mounts no facts server runs without them, and its prompt says so', async () => {
     const briefing = { id: 'msn_1', kind: 'briefing', prompt: 'Brief', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
@@ -676,7 +687,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const controller = new AbortController()
     const slow = new ToolsReadiness(() => ({ schemas: () => [] }), () => () => undefined, () => undefined, 60_000)
     const started = Date.now()
-    const running = new DshTurnRunner(ctx, slow).run({ ...turn(), signal: controller.signal })
+    const running = new DshTurnRunner(ctx, OPEN, slow).run({ ...turn(), signal: controller.signal })
     setTimeout(() => { controller.abort() }, 20)
     await expect(running).rejects.toThrow('turn stopped')
     expect(Date.now() - started).toBeLessThan(2000)
@@ -685,12 +696,12 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   it('a turn stopped during the hand-over publishes nothing, and its agent and policy are released', async () => {
     // A run just ended: the next one waits the hand-over before publishing.
-    await new DshTurnRunner(fakeCtx().ctx).run(turn())
+    await new DshTurnRunner(fakeCtx().ctx, OPEN).run(turn())
     process.env.MNDT_ACTOR_HANDOVER_MS = '400'
     try {
       const { ctx, seen, guards } = fakeCtx()
       const controller = new AbortController()
-      const running = new DshTurnRunner(ctx).run({ ...turn(), turnId: 'trn_2', signal: controller.signal })
+      const running = new DshTurnRunner(ctx, OPEN).run({ ...turn(), turnId: 'trn_2', signal: controller.signal })
       setTimeout(() => { controller.abort() }, 50)
       await expect(running).rejects.toThrow('turn stopped')
       // Published later neither: the record stays absent past the hand-over.
@@ -710,13 +721,13 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const started = Date.now()
     // A readiness that would wait a full minute: any wait at all would show, under any load.
     const slow = new ToolsReadiness(() => ({ schemas: () => [] }), () => () => undefined, () => undefined, 60_000)
-    await new DshTurnRunner(ctx, slow).run({ ...turn(), tools: 'none' })
+    await new DshTurnRunner(ctx, OPEN, slow).run({ ...turn(), tools: 'none' })
     expect(Date.now() - started).toBeLessThan(2000)
   })
 
   it('a channel turn: the root and the workflow child get its servers and the approvals, nothing else', async () => {
     const { ctx, seen, guards } = fakeCtx()
-    const output = await new DshTurnRunner(ctx).run(turn())
+    const output = await new DshTurnRunner(ctx, OPEN).run(turn())
     expect(output.text).toBe('Réponse.')
     expect(seen.guardsAtCreate).toBe(1)
     expect(seen.root?.ctx.tools.allow).toEqual(['mcp__qonto__list_transactions', 'mcp__approvals__request_approval'])
@@ -727,10 +738,10 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   it('a worker of « en parallèle puis synthèse »: its connectors, not the approvals', async () => {
     const { ctx, seen } = fakeCtx()
-    await new DshTurnRunner(ctx).run({ ...turn(), tools: 'no-cards' })
+    await new DshTurnRunner(ctx, OPEN).run({ ...turn(), tools: 'no-cards' })
     expect(seen.root?.ctx.tools.allow).toEqual(['mcp__qonto__list_transactions'])
     expect(seen.child?.ctx.tools.allow).toEqual(['mcp__qonto__list_transactions'])
-    expect(noCardsPolicy(['qonto', 'approvals']).servers).toEqual(new Set(['qonto']))
+    expect(noCardsPolicy(['qonto', 'approvals'], OPEN()).servers).toEqual(new Set(['qonto']))
   })
 
   it('a step with a cost bound stops before a message that would not fit, and says what it used', async () => {
@@ -741,7 +752,8 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const call = { input: 100_000, output: 1000, toolCalls: 1 }
     const messages = [call, call, { input: 100_000, output: 1000 }]
     const bounded = fakeCtx({ messages })
-    const error = await new DshTurnRunner(bounded.ctx).run({ ...turn(), budget: { eur: 0.25, price } }).catch((caught: unknown) => caught)
+    const error = await new DshTurnRunner(bounded.ctx, OPEN).run({ ...turn(), budget: { eur: 0.25, price } })
+      .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(TurnBudgetReached)
     // After two messages (0.202 €), a third (≥ 0.1217 €) would pass 0.25 €.
     expect(bounded.seen.messagesAtAgentDispose).toBe(2)
@@ -749,35 +761,35 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
     // Each tool called adds a result to the next message's input.
     const one = fakeCtx({ messages })
-    await new DshTurnRunner(one.ctx).run({ ...turn(), budget: { eur: 0.23, price } }).catch(() => undefined)
+    await new DshTurnRunner(one.ctx, OPEN).run({ ...turn(), budget: { eur: 0.23, price } }).catch(() => undefined)
     expect(one.seen.messagesAtAgentDispose).toBe(2)
     const two = fakeCtx({ messages: [{ ...call, toolCalls: 2 }, ...messages.slice(1)] })
-    await new DshTurnRunner(two.ctx).run({ ...turn(), budget: { eur: 0.23, price } }).catch(() => undefined)
+    await new DshTurnRunner(two.ctx, OPEN).run({ ...turn(), budget: { eur: 0.23, price } }).catch(() => undefined)
     expect(two.seen.messagesAtAgentDispose).toBe(1)
 
     // A model whose output cap is below the reserve lets the step go further.
     const uncapped = fakeCtx({ messages })
-    await new DshTurnRunner(uncapped.ctx).run({ ...turn(), budget: { eur: 0.22, price } }).catch(() => undefined)
+    await new DshTurnRunner(uncapped.ctx, OPEN).run({ ...turn(), budget: { eur: 0.22, price } }).catch(() => undefined)
     expect(uncapped.seen.messagesAtAgentDispose).toBe(1)
     const capped = fakeCtx({ messages, outputCap: 1000 })
-    await new DshTurnRunner(capped.ctx).run({ ...turn(), budget: { eur: 0.22, price } }).catch(() => undefined)
+    await new DshTurnRunner(capped.ctx, OPEN).run({ ...turn(), budget: { eur: 0.22, price } }).catch(() => undefined)
     expect(capped.seen.messagesAtAgentDispose).toBe(2)
 
     // A message that calls no tool ends the turn: its answer is kept, even with no room left.
     const answer = fakeCtx({ messages: [{ input: 100_000, output: 1000 }] })
-    expect((await new DshTurnRunner(answer.ctx).run({ ...turn(), budget: { eur: 0.15, price } })).tokens)
+    expect((await new DshTurnRunner(answer.ctx, OPEN).run({ ...turn(), budget: { eur: 0.15, price } })).tokens)
       .toMatchObject({ input: 100_000, output: 1000 })
 
     const roomy = fakeCtx({ messages })
-    const output = await new DshTurnRunner(roomy.ctx).run({ ...turn(), budget: { eur: 5, price } })
+    const output = await new DshTurnRunner(roomy.ctx, OPEN).run({ ...turn(), budget: { eur: 5, price } })
     expect(output.tokens).toMatchObject({ input: 300_000, output: 3000 })
   })
 
   it('a model that never ends: a person\'s stop ends the turn, says what it used, and gives the queue back', async () => {
     const stop = new AbortController()
     const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
-    const running = new DshTurnRunner(endless.ctx).run({ ...turn(), signal: stop.signal }).catch((caught: unknown) => caught)
-    const next = new DshTurnRunner(fakeCtx().ctx).run(turn())
+    const running = new DshTurnRunner(endless.ctx, OPEN).run({ ...turn(), signal: stop.signal }).catch((caught: unknown) => caught)
+    const next = new DshTurnRunner(fakeCtx().ctx, OPEN).run(turn())
     let nextDone = false
     void next.then(() => { nextDone = true })
     await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
@@ -793,25 +805,26 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   it('a model that never ends: the cost bound ends the turn, says what it used, and gives the queue back', async () => {
     const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
-    const error = await new DshTurnRunner(endless.ctx).run({ ...turn(), budget: { eur: 0.15, price: { input: 1, output: 1 } } })
+    const error = await new DshTurnRunner(endless.ctx, OPEN).run({ ...turn(), budget: { eur: 0.15, price: { input: 1, output: 1 } } })
       .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(TurnBudgetReached)
     expect((error as TurnBudgetReached).tokens).toMatchObject({ input: 100_000, output: 1000 })
-    expect((await new DshTurnRunner(fakeCtx().ctx).run(turn())).text).toBe('Réponse.')
+    expect((await new DshTurnRunner(fakeCtx().ctx, OPEN).run(turn())).text).toBe('Réponse.')
     expect(endless.guards.size).toBe(0)
   })
 
   it('fails closed when the agent is not created under the session its policy is keyed by', async () => {
     const { ctx, guards } = fakeCtx({ createdAs: 'another_session' })
-    await expect(new DshTurnRunner(ctx).run(turn())).rejects.toThrow(/tool policy would not apply/)
+    await expect(new DshTurnRunner(ctx, OPEN).run(turn())).rejects.toThrow(/tool policy would not apply/)
     expect(guards.size).toBe(0)
   })
 
-  it('a team mission: MCP tools only, child included; a declared solo mission keeps the whole composition', async () => {
+  it('a team mission: the reading tools and the cards only, child included; a declared solo mission keeps the whole composition', async () => {
     const mission = { id: 'msn_1', kind: 'briefing', prompt: 'Brief', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
     const team = fakeCtx()
-    await new DshMissionRunner(team.ctx, { tools: TEAM_MISSION_POLICY }).run(mission)
-    expect(team.seen.child?.ctx.tools.allow).toEqual(MCP)
+    await new DshMissionRunner(team.ctx, { tools: missionPolicy }).run(mission)
+    // The reading list and the cards: a mounted server no list names stays out.
+    expect(team.seen.child?.ctx.tools.allow).toEqual(['mcp__approvals__request_approval', 'mcp__dolibarr__get_invoices'])
     expect(team.seen.childBash).toBeDefined()
 
     const solo = fakeCtx()
@@ -822,13 +835,13 @@ describe('the runners scope it before the agent exists, and lift it after', () =
 
   it('lifts the policy last, after the workflow and the agent, and keeps it when one of them cannot be released', async () => {
     const ordered = fakeCtx()
-    await new DshTurnRunner(ordered.ctx).run(turn())
+    await new DshTurnRunner(ordered.ctx, OPEN).run(turn())
     expect(ordered.seen.guardsAtRunDispose).toBe(1)
     expect(ordered.seen.runDisposedBeforeAgent).toBe(true)
     expect(ordered.guards.size).toBe(0)
 
     const failing = fakeCtx({ agentDisposeThrows: true })
-    await expect(new DshTurnRunner(failing.ctx).run(turn())).rejects.toThrow(/dispose failed/)
+    await expect(new DshTurnRunner(failing.ctx, OPEN).run(turn())).rejects.toThrow(/dispose failed/)
     // An agent that could not be released keeps its guard: the run fails closed.
     expect(failing.guards.size).toBe(1)
   })
@@ -837,7 +850,7 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     const cases: NonNullable<FakeOptions['provider']>[] = [{ name: 'claude-code', start: () => undefined }, 'unreadable', { name: 'spawn', unregistered: true }]
     for (const provider of cases) {
       const { ctx, guards, seen } = fakeCtx({ provider })
-      await expect(new DshTurnRunner(ctx).run(turn())).rejects.toThrow(/not an in-process one/)
+      await expect(new DshTurnRunner(ctx, OPEN).run(turn())).rejects.toThrow(/not an in-process one/)
       expect(seen.root).toBeUndefined()
       expect(guards.size).toBe(0)
     }
@@ -853,17 +866,17 @@ describe('the runners scope it before the agent exists, and lift it after', () =
   it('a drafting call reasons « low » where its model offers it; any other call, and a model without it, sends none (14th A)', async () => {
     const scw = ['none', 'low', 'high', 'max']
     const drafting = fakeCtx({ efforts: scw })
-    await new DshTurnRunner(drafting.ctx).run({ ...turn(), reasoning: 'low' })
+    await new DshTurnRunner(drafting.ctx, OPEN).run({ ...turn(), reasoning: 'low' })
     expect(drafting.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model, reasoningEffort: 'low' })
     const check = fakeCtx({ efforts: scw })
-    await new DshTurnRunner(check.ctx).run(turn())
+    await new DshTurnRunner(check.ctx, OPEN).run(turn())
     expect(check.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
     // vLLM's Qwen: off and high only; no info at all: none either.
     const qwen = fakeCtx({ efforts: ['high'] })
-    await new DshTurnRunner(qwen.ctx).run({ ...turn(), reasoning: 'low' })
+    await new DshTurnRunner(qwen.ctx, OPEN).run({ ...turn(), reasoning: 'low' })
     expect(qwen.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
     const unknown = fakeCtx({})
-    await new DshTurnRunner(unknown.ctx).run({ ...turn(), reasoning: 'low' })
+    await new DshTurnRunner(unknown.ctx, OPEN).run({ ...turn(), reasoning: 'low' })
     expect(unknown.seen.agentOptions).toEqual({ provider: turn().agent.provider, model: turn().agent.model })
   })
 })

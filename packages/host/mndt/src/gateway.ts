@@ -21,7 +21,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workflow'
 import { GRANTS_UNREADABLE, startMndtApi } from './api.ts'
-import type { ModelChoice } from './api.ts'
+import type { ConnectorInfo, ModelChoice } from './api.ts'
 import { loadTokens } from './identity.ts'
 import type { GrantSource } from './policy.ts'
 import { can, roleOf } from './policy.ts'
@@ -30,11 +30,11 @@ import { withoutKept } from './visibility.ts'
 import { authorityGrants, fileGrants, localGrants } from './grants.ts'
 import { DshMissionRunner, DshTurnRunner, MissionsRunning, toolsReadinessOf } from './runner.ts'
 import type { ToolsReadiness } from './tools-ready.ts'
-import { TEAM_MISSION_POLICY } from './tool-policy.ts'
+import { closedConnectors, CONNECTOR_CLOSED, openTools } from './open-tools.ts'
 import { canReadMission } from './visibility.ts'
 import { TurnScheduler } from './turns.ts'
 import { TaskScheduler } from './task-runs.ts'
-import { migrateBriefing, readingTools } from './briefing-task.ts'
+import { migrateBriefing, missionPolicy, readingTools } from './briefing-task.ts'
 import { captureDays, capturesFolder, ownFolder, purgeCaptures } from './machine-activity.ts'
 import { purgeTraces, tracesFolder } from './traces.ts'
 import { checkToolCopies, toolCopiesLine } from './tool-copies.ts'
@@ -366,6 +366,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     void checkToolCopies(toolsDir, join(import.meta.dirname, '..', 'deploy')).then((check) => {
       warnOperator(ctx, toolCopiesLine(check, toolsDir))
     })
+    // A connector mounted without the list of its tools opens none: said once at start.
+    for (const server of closedConnectors(this.connectorsFolder())) warnOperator(ctx, `mndt: ${server} : ${CONNECTOR_CLOSED}`)
     if (memory !== undefined) {
       reconciled
         .then(() => memory.start(async () => (await this.service.snapshot()).memories, warnMemory))
@@ -384,7 +386,7 @@ export class WorkbenchGateway extends TypertRemoteService {
     const prices = readPrices(process.env.MNDT_PRICES_FILE ?? join(dirname(this.statePath), 'prices.json'))
     // One engine for the conversations' turns and the scheduled tasks' runs: one
     // at a time (its actor is published for the connectors).
-    const engine = new DshTurnRunner(ctx, this.readinessFor(ctx), this.requiredConfigured())
+    const engine = new DshTurnRunner(ctx, () => openTools(this.connectorsFolder()), this.readinessFor(ctx), this.requiredConfigured())
     // The space's models by role (roles.json beside grants.json), read at each turn.
     const modelRoles = modelRolesReader(ctx, prices)
     // The team's memory, read by each turn and each task's run as the reader its channel gives it (memory PR 2).
@@ -455,7 +457,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       prices,
       modelRoles,
       captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
-      readingTools: () => readingTools(join(dirname(this.statePath), 'connectors')),
+      readingTools: () => readingTools(this.connectorsFolder()),
       grants: this.grants,
       ...(this.proxyUserHeader === undefined || this.proxyUserHeader === '' ? {} : { standing }),
       dataDir: dirname(this.statePath),
@@ -560,7 +562,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         schedulerAt: () => this.#schedulerAt,
         ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
           ? {}
-          : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
+          : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken, sitesFile: process.env.MNDT_MACHINE_SITES_FILE } }),
         ...(this.rolesFrom === 'authority' && baseUrl !== undefined && token !== undefined
           ? { authority: { baseUrl, token } }
           : { rolesFrom: this.rolesFrom === 'file' || this.rolesFrom === 'members' ? this.rolesFrom : 'local' as const }),
@@ -709,9 +711,15 @@ export class WorkbenchGateway extends TypertRemoteService {
     }, 'mndt: scheduled automations')
   }
 
-  /** @returns the mounted MCP connectors. */
-  private connectorRows(): { module: string; server: string; enabled: boolean }[] {
-    const rows: { module: string; server: string; enabled: boolean }[] = []
+  /** @returns the folder of the connectors' descriptors (mount-connector.sh). */
+  private connectorsFolder(): string {
+    return join(dirname(this.statePath), 'connectors')
+  }
+
+  /** @returns the mounted MCP connectors; one that opens no tool says so. */
+  private connectorRows(): ConnectorInfo[] {
+    const open = openTools(this.connectorsFolder())
+    const rows: ConnectorInfo[] = []
     for (const entry of this.ctx.loader.entries()) {
       if (entry.options.group !== undefined) continue
       const module = entry.options.name
@@ -721,7 +729,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         && typeof (config as { serverName?: unknown }).serverName === 'string'
         ? (config as { serverName: string }).serverName
         : module
-      rows.push({ module, server, enabled: !entry.disabled })
+      rows.push({ module, server, enabled: !entry.disabled, ...(open.has(server) ? {} : { closed: CONNECTOR_CLOSED }) })
     }
     return rows.sort((a, b) => a.server.localeCompare(b.server))
   }
@@ -786,7 +794,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     return new DshMissionRunner(ctx, soloWorkstation(this.proxyUserHeader)
       ? { readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes, running: this.#missionsRunning }
       : {
-        tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes,
+        tools: () => missionPolicy(this.connectorsFolder()),
+        readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes,
         running: this.#missionsRunning,
       })
   }
@@ -1020,7 +1029,7 @@ export class WorkbenchGateway extends TypertRemoteService {
 
   /** @returns the mounted MCP connectors, for the connectors surface. */
   @Remote('connectors')
-  connectors(): { module: string; server: string; enabled: boolean }[] {
+  connectors(): { module: string; server: string; enabled: boolean; closed?: string }[] {
     return this.connectorRows()
   }
 }

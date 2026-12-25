@@ -12,9 +12,10 @@ The generated composition row runs the command through `sh -lc`, sourcing the
 optional env file first, so secrets stay in a protected file and never appear in
 the composition. `env` holds non-secret settings only and is written inline.
 
-A descriptor with an `allow` list is wrapped in the read-only proxy
-(`mcp-proxy.mjs`): its allow and deny lists are exported after the env file is
-sourced, so a secret file can never widen what the descriptor permits. Every
+Every connector runs behind the proxy (`mcp-proxy.mjs`): its allow and deny
+lists are exported after the env file is sourced, so a secret file can never
+widen what the descriptor permits. A descriptor without an `allow` list opens
+no tool at all, and it is said when the block is rendered. Every
 word of the command is shell-quoted. The file is rewritten through the shared
 guard (deploy/patchfile.py): only the connector rows are replaced, every other
 row is kept, including those the interface writes, and a file or a result that
@@ -43,6 +44,8 @@ ENV_NAME = re.compile(r'^[A-Z_][A-Z0-9_]*$')
 FILE_NAME = re.compile(r'^[A-Za-z0-9._-]+$')
 PATTERN = re.compile(r'^[A-Za-z0-9_.:-]+\*?$')
 MODULE = '@deepseek-ai/dsh-mcp-client'
+# Said to the operator; the same words as src/open-tools.ts (CONNECTOR_CLOSED).
+NO_LIST = 'aucun outil ouvert : ce connecteur est monté sans la liste de ses outils permis. Le remonter avec --allow, en les nommant.'
 # Every connector runs under Landlock (the workbench image's landlock-run): it
 # reads the system, the image and its tools, writes its temp and the MCP auth
 # folder, and reads nothing else: not /state (state.json, the role table, the
@@ -117,6 +120,13 @@ def patterns(value, field, server):
     return value
 
 
+def allowed_tools(data, server):
+    """@returns the tools a descriptor opens. The host's own facts server, mounted without a list before 25/12, has one tool."""
+    if data.get('allow') is None and server == 'workbench_facts':
+        return ['workbench_facts']
+    return patterns(data.get('allow'), 'allow', server)
+
+
 def script_for(data, server):
     """Build the `sh -lc` script of one descriptor.
 
@@ -130,7 +140,7 @@ def script_for(data, server):
     env_file = data.get('envFile')
     cwd = data.get('cwd')
     env = data.get('env') or {}
-    allow = patterns(data.get('allow'), 'allow', server)
+    allow = allowed_tools(data, server)
     deny = patterns(data.get('deny'), 'deny', server)
     if 'deny' in data and not allow:
         raise ValueError(f'{server}: a deny list needs an allow list')
@@ -151,11 +161,9 @@ def script_for(data, server):
         script += f'export {key}={shlex.quote(str(value))}; '
     if cwd:
         script += f'cd {shlex.quote(cwd)}; '
-    words = [shlex.quote(word) for word in command]
-    if allow:
-        script += f'export MCP_PROXY_ALLOW={shlex.quote(",".join(allow))}; '
-        script += f'export MCP_PROXY_DENY={shlex.quote(",".join(deny))}; '
-        words = [shlex.quote(NODE), shlex.quote(PROXY_IN_CONTAINER)] + words
+    script += f'export MCP_PROXY_ALLOW={shlex.quote(",".join(allow))}; '
+    script += f'export MCP_PROXY_DENY={shlex.quote(",".join(deny))}; '
+    words = [shlex.quote(word) for word in [NODE, PROXY_IN_CONTAINER, *command]]
     return script + confined(*catalog_grants(server, command)) + ' '.join(words)
 
 
@@ -201,6 +209,8 @@ def load_descriptors():
             raise ValueError(f'{name}: serverName {server!r} is not a lowercase identifier without `__` nor a final `_`')
         if not data.get('command'):
             continue
+        if not allowed_tools(data, server):
+            print(f'{server}: {NO_LIST}', file=sys.stderr)
         rows.append({
             'id': f'mcp-{server}',
             'name': MODULE,

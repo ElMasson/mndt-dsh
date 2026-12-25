@@ -28,6 +28,7 @@ import { isRefusal, publicFailure } from './public-failure.ts'
 import { dropCaptures, noteMachineAction, readCapture } from './machine-activity.ts'
 import { dropTraces, liveTrace, readTrace, servedTrace } from './traces.ts'
 import type { TraceAccess } from './traces.ts'
+import { openableAddress, SITE_CLOSED } from './machine-sites.ts'
 import { noteToolRefusal, readActor, runOfToken } from './machine-tools.ts'
 import { canonicalPath, fromGatewayItself, identityOf } from './identity.ts'
 import type { MemberChanges } from './members/changes.ts'
@@ -52,6 +53,7 @@ import type { GrantSource } from './policy.ts'
 import { mandateState, missionRefusal } from './mandates.ts'
 import type { PageState } from './types.ts'
 import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
+import { ACTION_CLOSED } from './tool-policy.ts'
 import type { TurnScheduler } from './turns.ts'
 import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur, usedWhenStopped } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
@@ -95,6 +97,8 @@ export interface ConnectorInfo {
   readonly module: string
   readonly server: string
   readonly enabled: boolean
+  /** Why it opens no tool to the agents (CONNECTOR_CLOSED); absent when it opens some. */
+  readonly closed?: string
 }
 
 /** What the API needs. */
@@ -146,7 +150,13 @@ export interface MndtApiOptions {
    * The machine service (the sidecar). timeoutMs bounds each call of « Mon
    * ordinateur » to it (a start included): 90 s unless said (tests).
    */
-  readonly machines?: { readonly baseUrl: string; readonly token: string; readonly timeoutMs?: number }
+  readonly machines?: {
+    readonly baseUrl: string
+    readonly token: string
+    readonly timeoutMs?: number
+    /** The sites the owner opened to the agents' computer (machine-sites.ts). Absent: none. */
+    readonly sitesFile?: string | undefined
+  }
   /** Where the captures of the turns' computers are kept (machine-activity.ts). Absent: none is served. */
   readonly capturesDir?: string
   /** Where the turns' traces are kept (traces.ts). Absent: only a running turn's is served. */
@@ -2334,9 +2344,22 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         if (kind !== 'browser' && kind !== 'desktop' && kind !== 'terminal') {
           return respond(400, { error: 'kind must be browser, desktop or terminal', code: 'machine-invalid' })
         }
+        // An action that can send, pay, publish or change something is refused here,
+        // whoever asks and whatever tool asked for it: a click, a key, a text typed, a
+        // command, the desktop. No card is bound to what such an action does yet.
+        if (kind !== 'browser' || typeof input.op !== 'string' || !MACHINE_OPEN_OPERATIONS.includes(input.op)) {
+          return respond(403, { error: ACTION_CLOSED, code: 'machine-action-closed' })
+        }
         // The operation's own fields only: never an identity, never a kind smuggled twice.
         const operation: Record<string, unknown> = {}
         for (const key of MACHINE_OPERATION_FIELDS) if (input[key] !== undefined) operation[key] = input[key]
+        // A page opens on a site the owner named, or not at all: an address can carry out what
+        // the turn has read. The egress proxy holds the same list where the page loads.
+        if (input.op === 'goto') {
+          const address = openableAddress(input.url, machines.sitesFile)
+          if ('refused' in address) return respond(403, { error: address.refused, code: 'machine-site-closed' })
+          operation.url = address.url
+        }
         let answer: Response
         try {
           answer = await fetch(`${machines.baseUrl.replace(/\/$/, '')}/pcs/act`, {
@@ -2352,6 +2375,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const capacity = servedCapacity(body.capacity)
           noteToolRefusal(running.missionId, { server: 'machine', reasonKind: 'busy' })
           return respond(409, { error: `les ${capacity?.max ?? MACHINE_MAX} ordinateurs sont occupés`, code: 'machines-busy', ...(capacity === undefined ? {} : { capacity }) })
+        }
+        // Refused where the page loads: a redirect to a site outside the list, or a name
+        // that leads to an address that is not public.
+        if (answer.status === 403 && body.code === 'site-closed') {
+          return respond(403, { error: SITE_CLOSED, code: 'machine-site-closed' })
         }
         // The route's list of fields, servedAction (no internal host, no query, a plain
         // bounded title), each text clipped; a refusal is the host's sentence.
@@ -3056,6 +3084,8 @@ const MACHINE_CALL_MS = 90_000
 
 /** The fields of one action a turn sends its actor's computer (browser, desktop or terminal). */
 const MACHINE_OPERATION_FIELDS = ['op', 'url', 'selector', 'text', 'key', 'x', 'y', 'full', 'command', 'timeoutSeconds'] as const
+/** What a turn may do on its actor's computer: open a page, read it, capture it, close it. Any other operation is refused. */
+const MACHINE_OPEN_OPERATIONS: readonly string[] = ['goto', 'text', 'screenshot', 'status', 'stop', 'close']
 const MACHINE_STATES = ['stopped', 'starting', 'running', 'stopping'] as const
 
 /**

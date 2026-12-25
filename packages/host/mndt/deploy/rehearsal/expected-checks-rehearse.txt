@@ -69,7 +69,9 @@ pc-run-setup
 pc-run-order
 pc-run-token-unseen
 pc-run-token-binds
-pc-run-timeout-bound
+pc-closed-actions
+pc-sites
+pc-sites-egress
 pc-runtime
 pc-start
 pc-tenant

@@ -18,6 +18,7 @@ import { clearActor, publishActor, readActor } from '../src/machine-tools.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
+import { sitesFile } from './support/sites.ts'
 
 const owner = 'duke@datanalysis.re'
 const actor = 'smarion@datanalysis.re'
@@ -72,13 +73,20 @@ async function bench(operations: readonly Record<string, unknown>[], blocked = f
     service, turns, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
     identity: { tokens: Object.fromEntries(people.map(user => [user, { user }])) },
     grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: actor, role: 'operator' }, { subject: viewer, role: 'viewer' }] }) },
-    machines: { baseUrl: await sidecar(), token: 'tok' },
+    machines: { baseUrl: await sidecar(), token: 'tok', sitesFile: sitesFile('*.example.org') },
     capturesDir: capturesFolder(dataDir),
   })
   const call = (method: string, path: string, who: string, body?: unknown) =>
     handler({ method, path, authorization: `Bearer ${who}`, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
   // As the machine connector does: with the token of the run published when the call started.
   act = async (operation) => {
+    // A text typed or a command: refused by the API since 25/12 (lot 1a), but the turns
+    // before it hold such entries, still served by reader. Noted as that API noted them.
+    const { kind, op } = operation as { kind: 'browser' | 'terminal'; op?: string }
+    if (kind === 'terminal' || op === 'fill') {
+      noteMachineAction((await readActor())?.missionId ?? '', kind, operation as Record<string, unknown>, {}, new Date().toISOString())
+      return undefined
+    }
     const token = (await readActor())?.token
     return handler({
       method: 'POST', path: '/me/machine/act', authorization: `Bearer ${actor}`, body: JSON.stringify(operation),

@@ -1,5 +1,5 @@
 {
-  "_comment": "Read-only connectors of the agentic Slack lot 1. One entry per connector: mount it with `mount-connector.sh <name> --preset`. approvals: MNDT_API stays in approvals.env as deployed today; deciding is denied twice (env and proxy). Secrets never live here: each entry names an env file under /data/mndt/live/connectors, mode 600. allow/deny are tool-name patterns (trailing * = prefix); deny wins. The proxy refuses every tool outside allow before the call reaches the server. Code and dependencies of qonto (mcp-remote, pinned by runtime/qonto.package-lock.json), dolibarr and swing (Python, pinned by runtime/*.requirements.txt) are installed under the tenant's tools folder by tenant/install-connectors.sh; nothing is fetched when the workbench starts. qonto: every tool that answers with a presigned download URL (attachments, statements) is denied. machine: « Mon ordinateur », in computer mode only (MACHINES_MODE=pc): every tool acts on the computer of the person the running turn acts for, through the API (as that person, with the gateway's secret from its file); the connector holds no machine token. A submit asks a card first. Every connector runs under Landlock (render-connectors.py): it reads the system, the image and its tools, writes /tmp and /state/mcp-auth, and reads of /state only its readPaths; gatewaySecret (approvals, machine) grants the gateway's secret, from this catalog only, to a descriptor whose command is the catalog's.",
+  "_comment": "Read-only connectors of the agentic Slack lot 1. One entry per connector: mount it with `mount-connector.sh <name> --preset`. approvals: MNDT_API stays in approvals.env as deployed today; deciding is denied twice (env and proxy). Secrets never live here: each entry names an env file under /data/mndt/live/connectors, mode 600. allow/deny are tool names (a trailing * is a prefix; none is used here: a tool a new version adds stays closed until somebody has read it and named it); deny wins. The proxy refuses every tool outside allow before the call reaches the server. Code and dependencies of qonto (mcp-remote, pinned by runtime/qonto.package-lock.json), dolibarr and swing (Python, pinned by runtime/*.requirements.txt) are installed under the tenant's tools folder by tenant/install-connectors.sh; nothing is fetched when the workbench starts. qonto: every tool that answers with a presigned download URL (attachments, statements) is denied. machine: « Mon ordinateur », in computer mode only (MACHINES_MODE=pc): every tool acts on the computer of the person the running turn acts for, through the API (as that person, with the gateway's secret from its file); the connector holds no machine token. It opens a page of a site the owner named (machine-sites/sites.txt), reads it, captures it and closes it: no click, no typing, no terminal, no desktop (the host refuses them too: MACHINE_TOOLS in src/open-tools.ts, and POST /me/machine/act). Every connector runs under Landlock (render-connectors.py): it reads the system, the image and its tools, writes /tmp and /state/mcp-auth, and reads of /state only its readPaths; gatewaySecret (approvals, machine) grants the gateway's secret, from this catalog only, to a descriptor whose command is the catalog's.",
   "office365": {
     "command": [
       "/usr/local/bin/node",
@@ -37,12 +37,58 @@
       "MCP_REMOTE_CONFIG_DIR": "/state/mcp-auth"
     },
     "allow": [
-      "list_*",
-      "get_*"
+      "get_authenticated_membership",
+      "get_client",
+      "get_client_invoice",
+      "get_credit_note",
+      "get_organization",
+      "get_payment_link",
+      "get_qonto_public_pricing",
+      "get_quote",
+      "get_subscription",
+      "get_supplier_invoice",
+      "get_transaction",
+      "list_cards",
+      "list_cash_flow_categories",
+      "list_client_invoices",
+      "list_clients",
+      "list_credit_notes",
+      "list_labels",
+      "list_memberships",
+      "list_payment_links",
+      "list_products",
+      "list_quotes",
+      "list_requests",
+      "list_supplier_invoices",
+      "list_teams",
+      "list_transactions"
     ],
     "read": [
-      "list_*",
-      "get_*"
+      "get_authenticated_membership",
+      "get_client",
+      "get_client_invoice",
+      "get_credit_note",
+      "get_organization",
+      "get_payment_link",
+      "get_qonto_public_pricing",
+      "get_quote",
+      "get_subscription",
+      "get_supplier_invoice",
+      "get_transaction",
+      "list_cards",
+      "list_cash_flow_categories",
+      "list_client_invoices",
+      "list_clients",
+      "list_credit_notes",
+      "list_labels",
+      "list_memberships",
+      "list_payment_links",
+      "list_products",
+      "list_quotes",
+      "list_requests",
+      "list_supplier_invoices",
+      "list_teams",
+      "list_transactions"
     ],
     "deny": [
       "get_attachment",
@@ -66,14 +112,48 @@
       "PYTHONPATH": "/opt/mndt-tools/dolibarr-mcp/src:/opt/mndt-tools/dolibarr-mcp/site"
     },
     "allow": [
-      "get_*",
-      "search_*",
-      "list_*"
+      "get_contact_by_id",
+      "get_contacts",
+      "get_customer_by_id",
+      "get_customers",
+      "get_invoice_by_id",
+      "get_invoices",
+      "get_order_by_id",
+      "get_orders",
+      "get_product_by_id",
+      "get_products",
+      "get_project_by_id",
+      "get_projects",
+      "get_status",
+      "get_user_by_id",
+      "get_users",
+      "list_entities",
+      "search_customers",
+      "search_products_by_label",
+      "search_products_by_ref",
+      "search_projects"
     ],
     "read": [
-      "get_*",
-      "search_*",
-      "list_*"
+      "get_contact_by_id",
+      "get_contacts",
+      "get_customer_by_id",
+      "get_customers",
+      "get_invoice_by_id",
+      "get_invoices",
+      "get_order_by_id",
+      "get_orders",
+      "get_product_by_id",
+      "get_products",
+      "get_project_by_id",
+      "get_projects",
+      "get_status",
+      "get_user_by_id",
+      "get_users",
+      "list_entities",
+      "search_customers",
+      "search_products_by_label",
+      "search_products_by_ref",
+      "search_projects"
     ],
     "deny": [
       "dolibarr_raw_api"
@@ -94,14 +174,30 @@
       "PYTHONPATH": "/opt/mndt-tools/swing/src:/opt/mndt-tools/swing/site"
     },
     "allow": [
-      "list_*",
-      "get_*",
-      "search_*"
+      "get_current_state",
+      "get_recent_decisions",
+      "get_session",
+      "get_task_detail",
+      "get_timeline",
+      "get_wiki_page",
+      "list_my_tasks",
+      "list_projects",
+      "list_sessions",
+      "list_sprints",
+      "search_wiki"
     ],
     "read": [
-      "list_*",
-      "get_*",
-      "search_*"
+      "get_current_state",
+      "get_recent_decisions",
+      "get_session",
+      "get_task_detail",
+      "get_timeline",
+      "get_wiki_page",
+      "list_my_tasks",
+      "list_projects",
+      "list_sessions",
+      "list_sprints",
+      "search_wiki"
     ],
     "deny": [
       "get_rehydration_prompt"
@@ -150,7 +246,10 @@
       "MNDT_GATEWAY_SECRET_FILE": "/run/secrets/mndt-gateway"
     },
     "allow": [
-      "machine_*"
+      "machine_browser_open",
+      "machine_browser_read",
+      "machine_browser_screenshot",
+      "machine_close"
     ],
     "deny": [],
     "readPaths": [

@@ -85,7 +85,7 @@ test('keeps read tools and hides write tools from the list', async () => {
 
 test('refuses a write call before it reaches the server', async () => {
   const result = await probe('search-records')
-  expect(result.writeError).toContain('outside the read-only allow list')
+  expect(result.writeError).toContain('Je ne peux pas faire cette action depuis mndt pour le moment.')
   expect(result.writeError).not.toContain('stub reached')
 })
 

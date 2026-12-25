@@ -173,6 +173,8 @@ services:
       WEB_HOST_ALIAS: workbench-front
       # The machine service: the members' computers (« Mon ordinateur »).
       MNDT_MACHINES_URL: http://machines-api:8796
+      # The sites the owner opened to the agents' computer (empty: none), read-only here.
+      MNDT_MACHINE_SITES_FILE: /run/mndt-machine-sites/sites.txt
       MACHINES_TOKEN_FILE: /run/secrets/mndt-machines
       # The members' personal connections (« Mes connecteurs »), rendered only when #__VAULT__
       # __CONF__/vault-reader.env exists (create-tenant.sh): the reader of the vault's #__VAULT__
@@ -201,6 +203,7 @@ services:
       # members service replaces (a rename) is seen at once.
       - __MEMBERS__:/run/mndt-members:ro
       - __CONF__/signin:/run/mndt-signin:ro
+      - __CONF__/machine-sites:/run/mndt-machine-sites:ro
       # The vault's reader (mode 600, root), when it exists: this container alone. #__VAULT__
       - __CONF__/vault-reader.env:/run/secrets/mndt-vault-reader:ro #__VAULT__
       - launch:/run/mndt-launch
@@ -349,7 +352,7 @@ services:
       - docker-guard-net
     restart: unless-stopped
 
-  # The computers' only way out: the public web over HTTP and HTTPS. The sidecar
+  # The computers' only way out: the sites the owner named, over HTTPS. The sidecar
   # attaches it to each computer's internal network (its fixed name). Refused:
   # every private, local and metadata address, and EGRESS_DENY (this host's
   # addresses, Docker's address pools), resolved once and checked.
@@ -362,10 +365,13 @@ services:
     environment:
       EGRESS_PORT: "3128"
       EGRESS_DENY: "__EGRESS_DENY__"
+      # The owner's list, the one the workbench reads: no other site is reached.
+      EGRESS_SITES_FILE: /run/mndt-machine-sites/sites.txt
       # The fingerprint of egress-proxy.mjs (create-tenant.sh): `up -d` recreates the proxy when its code changed.
       MNDT_EGRESS_CODE: "__EGRESS_CODE__"
     volumes:
       - __APP__/egress:/opt/egress:ro
+      - __CONF__/machine-sites:/run/mndt-machine-sites:ro
     networks:
       - egress-out
     restart: unless-stopped

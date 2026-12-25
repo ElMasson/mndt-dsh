@@ -86,6 +86,7 @@ for name in ['docker-guard', 'egress', 'machines']:
     args += [a for alias in first[1].get('aliases', []) for a in ('--network-alias', alias)]
     for key, value in (service.get('environment') or {}).items(): args += ['-e', f'{key}={value}']
     for volume in service.get('volumes') or []: args += ['-v', volume]
+    for host in service.get('extra_hosts') or []: args += ['--add-host', host]
     if 'user' in service: args += ['--user', str(service['user'])]
     if service.get('read_only'): args += ['--read-only']
     for cap in service.get('cap_drop') or []: args += ['--cap-drop', cap]
