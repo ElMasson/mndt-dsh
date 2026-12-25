@@ -78,6 +78,8 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
   })
   const asked: string[] = []
   const tasks = { stopRequester: async (subject: string) => { asked.push(subject); return { stopped: 1, paused: 2 } } }
+  const missionsAsked: string[] = []
+  const missions = { stop: (filter: { readonly createdBy: string }) => { missionsAsked.push(filter.createdBy); return 1 } }
   const ledgerFile = join(dir, 'changes.jsonl')
   const warnings: string[] = []
   const memberChanges = createMemberChanges({
@@ -88,7 +90,7 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
     journal: change => service.recordRoleChange(change.actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied', id: change.id }),
     stop: stopWhatTheyStarted({
       turns,
-      ...(options.tasks === true ? { tasks } : {}),
+      ...(options.tasks === true ? { tasks, missions } : {}),
       ...(options.machinesUrl === undefined ? {} : { machines: { baseUrl: options.machinesUrl, token: 'machine-token' } }),
       warn: () => undefined,
     }),
@@ -135,7 +137,9 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
       headers: { ...as(owner), [GATEWAY_OWN_HEADERS.time]: time, [GATEWAY_OWN_HEADERS.proof]: gatewayOwnProof(SECRET, '/members/applied', time, owner, text) },
     })
   }
-  return { api, call, service, engine, turns, holding, say, turnOf, asked, applied, memberChanges, changed, warnings, grantsFile }
+  return {
+    api, call, service, engine, turns, holding, say, turnOf, asked, missionsAsked, applied, memberChanges, changed, warnings, grantsFile,
+  }
 }
 
 const leaves = (subject: string) => ({ subject, before: 'operator', after: null })
@@ -181,6 +185,7 @@ describe('a member who leaves', () => {
     await t.changed(operator, 'operator', null, [{ subject: owner, role: 'owner' }])
     expect((await t.applied(leaves(operator))).body).toEqual({ recorded: true, followed: 'done' })
     expect(t.asked).toEqual([operator])
+    expect(t.missionsAsked).toEqual([operator])
     expect(pcs.stopped).toEqual([operator])
     // Once: the next passes stop them no more.
     await t.memberChanges.follow()

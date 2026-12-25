@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DshMissionRunner, DshTurnRunner, NO_FACTS_NOTE } from '../src/runner.ts'
+import { DshMissionRunner, DshTurnRunner, MissionsRunning, NO_FACTS_NOTE } from '../src/runner.ts'
 import { REQUIRED_TOOLS, ToolsReadiness } from '../src/tools-ready.ts'
 import { clearOperatorWarning } from '../src/operator-log.ts'
 import { soloWorkstation } from '../src/gateway.ts'
@@ -14,6 +14,7 @@ import {
 } from '../src/tool-policy.ts'
 import type { LineageAgentLike, ScopedToolsLike } from '../src/tool-policy.ts'
 import type { Mission } from '../src/core/index.ts'
+import { MissionStopped, usedWhenStopped } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached, TurnStopped } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
@@ -513,6 +514,27 @@ describe('the runners scope it before the agent exists, and lift it after', () =
       .rejects.toThrow('le coût de la mission a atteint sa borne')
     expect(endless.guards.size).toBe(0)
     expect((await new DshTurnRunner(fakeCtx().ctx).run(turn())).text).toBe('Réponse.')
+  })
+
+  it('a mission whose person left stops as at its bound, with what it used; another person\'s keeps running', async () => {
+    const custom = { id: 'msn_l', kind: 'custom', prompt: 'Fais le point', createdBy: 'stephane@datanalysis.re' } as unknown as Mission
+    const prices = { 'scaleway-genapi/glm-5.3': { input: 1, output: 1 } }
+    const modelRoles = async () => parseModelRoles('{"routes": {"j": "scaleway-genapi/glm-5.3"}, "roles": {"mission": "j"}, "missionEurMax": 5}', {}, prices)
+    const running = new MissionsRunning()
+    const endless = fakeCtx({ endless: true, messages: [{ input: 100_000, output: 1000, toolCalls: 1 }] })
+    const options = { tools: TEAM_MISSION_POLICY, readiness: readinessOver(APPROVALS), prices, modelRoles, running }
+    const pending = new DshMissionRunner(endless.ctx, options).run(custom).then(() => undefined, (error: unknown) => error)
+    await vi.waitFor(() => { expect(endless.seen.child).toBeDefined() })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(running.stop({ createdBy: 'autre@datanalysis.re' })).toBe(0)
+    expect(running.stop({ createdBy: 'Stephane@datanalysis.re' })).toBe(1)
+    const error = await pending
+    expect(error).toBeInstanceOf(MissionStopped)
+    expect(usedWhenStopped(error)).toMatchObject({ tokens: { input: 100_000, output: 1000 } })
+    expect(usedWhenStopped(error)?.eur).toBeCloseTo(0.101, 6)
+    expect(endless.guards.size).toBe(0)
+    // Settled: forgotten, nothing more to stop.
+    expect(running.stop({ createdBy: 'stephane@datanalysis.re' })).toBe(0)
   })
 
   it('a mission reports its cost when its model\'s price is known, and none when it is not', async () => {

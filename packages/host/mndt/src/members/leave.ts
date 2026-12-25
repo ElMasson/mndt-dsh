@@ -1,7 +1,7 @@
 /**
  * What a member who leaves takes with them, besides their domains and connections
- * (members/changes.ts): their turns waiting or running stop, their tasks' runs stop
- * and their tasks pause, their computer is turned off. Each step is without effect
+ * (members/changes.ts): their turns waiting or running stop, their missions stop,
+ * their tasks' runs stop and their tasks pause, their computer is turned off. Each step is without effect
  * done twice; one that fails throws, and the members' changes follower tries it again.
  * A turn that slips through is refused at its next step all the same (turns.ts reads
  * its author's role again).
@@ -10,6 +10,8 @@
 /** The parts of the workbench a departure stops. */
 export interface Leaving {
   readonly turns?: { stop(filter: { readonly author: string }): number }
+  /** The missions they started (runner.ts): each fails « stopped », what it used counted. */
+  readonly missions?: { stop(filter: { readonly createdBy: string }): number }
   readonly tasks?: { stopRequester(subject: string): Promise<{ readonly stopped: number; readonly paused: number }> }
   readonly machines?: { readonly baseUrl: string; readonly token: string; readonly timeoutMs?: number }
   readonly warn: (line: string) => void
@@ -25,6 +27,7 @@ const COMPUTER_STOP_MS = 15_000
 export function stopWhatTheyStarted(parts: Leaving): (subject: string) => Promise<void> {
   return async (subject) => {
     const turns = parts.turns?.stop({ author: subject }) ?? 0
+    const missions = parts.missions?.stop({ createdBy: subject }) ?? 0
     const failed: string[] = []
     let tasks = ''
     if (parts.tasks !== undefined) {
@@ -45,7 +48,9 @@ export function stopWhatTheyStarted(parts: Leaving): (subject: string) => Promis
       }).then(answer => answer.ok, () => false)
       if (!off) failed.push('their computer')
     }
-    if (turns > 0 || tasks !== '') parts.warn(`mndt members: ${subject} left: ${turns} turn(s) stopped${tasks}`)
+    if (turns > 0 || missions > 0 || tasks !== '') {
+      parts.warn(`mndt members: ${subject} left: ${turns} turn(s) stopped, ${missions} mission(s) stopped${tasks}`)
+    }
     if (failed.length > 0) throw new Error(`${failed.join(' and ')} could not be stopped`)
   }
 }

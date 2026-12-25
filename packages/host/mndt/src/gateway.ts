@@ -11,7 +11,7 @@ import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { Context } from '@deepseek-ai/cordis'
-import { instanceTimeZone, JsonFileStore, wallClock, WorkbenchService } from './core/index.ts'
+import { instanceTimeZone, JsonFileStore, usedWhenStopped, wallClock, WorkbenchService } from './core/index.ts'
 import { reconcileInterrupted } from './reconcile.ts'
 import type { Agent, ApprovalState, Channel, Message, MissionKind, TurnMemory } from './core/index.ts'
 import type { Mission, PageState } from './types.ts'
@@ -28,7 +28,7 @@ import { can, roleOf } from './policy.ts'
 import { searchState } from './search.ts'
 import { withoutKept } from './visibility.ts'
 import { authorityGrants, fileGrants, localGrants } from './grants.ts'
-import { DshMissionRunner, DshTurnRunner, toolsReadinessOf } from './runner.ts'
+import { DshMissionRunner, DshTurnRunner, MissionsRunning, toolsReadinessOf } from './runner.ts'
 import type { ToolsReadiness } from './tools-ready.ts'
 import { TEAM_MISSION_POLICY } from './tool-policy.ts'
 import { canReadMission } from './visibility.ts'
@@ -280,6 +280,8 @@ export class WorkbenchGateway extends TypertRemoteService {
 
   /** The team authority's token, when one is configured: masked in the turns' traces. */
   readonly #authorityToken: string | undefined
+  /** The missions running, whichever runner started them: a departure stops its person's. */
+  readonly #missionsRunning = new MissionsRunning()
 
   /**
    * When the automations' scheduler last made a pass (every 30 s), served on
@@ -491,6 +493,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         stop: stopWhatTheyStarted({
           turns,
           tasks,
+          missions: this.#missionsRunning,
           ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
             ? {}
             : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
@@ -776,8 +779,11 @@ export class WorkbenchGateway extends TypertRemoteService {
       reached: (key: string) => this.service.clearRouteUnreachable(key),
     }
     return new DshMissionRunner(ctx, soloWorkstation(this.proxyUserHeader)
-      ? { readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes }
-      : { tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes })
+      ? { readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes, running: this.#missionsRunning }
+      : {
+        tools: TEAM_MISSION_POLICY, readiness, configured, timeZone, factsConfigured, prices, modelRoles, routes,
+        running: this.#missionsRunning,
+      })
   }
 
   /**
@@ -873,7 +879,7 @@ export class WorkbenchGateway extends TypertRemoteService {
     } catch (error) {
       // The runtime's words, for failMission: it serves the host's sentence and logs these.
       const raw = error instanceof Error ? error.message : String(error)
-      await this.service.failMission(mission.id, raw).catch(() => undefined)
+      await this.service.failMission(mission.id, raw, usedWhenStopped(error)).catch(() => undefined)
       const stored = await this.service.getMission(mission.id)
       // The host's sentence, as on the mission: the runtime's words are in the operator's log.
       return JSON.stringify({ ok: false, error: stored?.error ?? 'Erreur pendant l’exécution.', ...(stored === undefined ? {} : { value: { mission: stored } }) })
@@ -943,7 +949,7 @@ export class WorkbenchGateway extends TypertRemoteService {
     } catch (error) {
       // The runtime's words, for failMission: it serves the host's sentence and logs these.
       const raw = error instanceof Error ? error.message : String(error)
-      await this.service.failMission(mission.id, raw).catch(() => undefined)
+      await this.service.failMission(mission.id, raw, usedWhenStopped(error)).catch(() => undefined)
       return JSON.stringify({ ok: false, error: (await this.service.getMission(mission.id))?.error ?? 'Erreur pendant l’exécution.' })
     }
   }

@@ -53,7 +53,7 @@ import { mandateState, missionRefusal } from './mandates.ts'
 import type { PageState } from './types.ts'
 import type { LaunchRefusal, TaskScheduler } from './task-runs.ts'
 import type { TurnScheduler } from './turns.ts'
-import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur } from './core/index.ts'
+import { ROUTE_UNREACHABLE, routeKey, spentThisMonth, unattributedCouncilEur, usedWhenStopped } from './core/index.ts'
 import type { Channel, ConnectionProposal, MemoryProposal, MemoryScopeProposal } from './core/index.ts'
 import { ConnectionBusy, connectionEntry, keyShape, keysOf, MAX_MASKED_LENGTH, maskPastedKeys, myConnections, stateOf, teamConnections, TooManyConnections, VaultDamaged, VaultUnavailable } from './connections/index.ts'
 import type { PersonalConnections } from './connections/index.ts'
@@ -510,7 +510,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
     } catch (error) {
       // The runtime's words go to the operator's log (failMission); the caller
       // reads the host's sentence for the failure, as on the mission.
-      await service.failMission(started.id, messageOf(error))
+      await service.failMission(started.id, messageOf(error), usedWhenStopped(error))
       const failed = await service.getMission(started.id)
       return respond(502, { error: failed?.error ?? 'Erreur pendant l’exécution.', mission: failed })
     }
