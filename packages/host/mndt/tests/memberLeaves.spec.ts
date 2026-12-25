@@ -10,12 +10,12 @@ import type { AddressInfo } from 'node:net'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { Message, PriceGrid } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import { fileGrants } from '../src/grants.ts'
-import { roleOf } from '../src/policy.ts'
+import { standingReader } from '../src/members/standing.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import { GATEWAY_OWN_HEADERS, gatewayOwnProof } from '../src/identity.ts'
 import { createMemberChanges, workbenchTidying } from '../src/members/changes.ts'
@@ -47,13 +47,16 @@ afterEach(() => { for (const server of servers.splice(0)) server.close() })
 /** @returns a machine service that records the computers it is asked to stop. */
 async function machines(initial = 200) {
   const stopped: string[] = []
-  const state = { status: initial }
+  const state: { status: number; gate?: Promise<void> } = { status: initial }
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', (chunk: Buffer) => { body += chunk.toString() })
     request.on('end', () => {
-      if (request.url === '/pcs/stop' && request.headers['x-machine-token'] === 'machine-token') stopped.push((JSON.parse(body) as { identity: string }).identity)
-      response.writeHead(state.status, { 'content-type': 'application/json' }).end('{}')
+      void (async () => {
+        if (state.gate !== undefined) await state.gate
+        if (request.url === '/pcs/stop' && request.headers['x-machine-token'] === 'machine-token') stopped.push((JSON.parse(body) as { identity: string }).identity)
+        response.writeHead(state.status, { 'content-type': 'application/json' }).end('{}')
+      })()
     })
   })
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
@@ -61,7 +64,7 @@ async function machines(initial = 200) {
   return { stopped, state, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
 }
 
-async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
+async function team(options: { machinesUrl?: string; tasks?: boolean; work?: (subject: string) => Promise<void> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'leaves-'))
   const grantsFile = join(dir, 'grants.json')
   const holding = (rows: readonly unknown[]) => { writeFileSync(grantsFile, JSON.stringify({ grants: rows })) }
@@ -72,8 +75,8 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
   const turns = new TurnScheduler({
     service, engine, prices: PRICES, dataDir: dir,
     authorHolds: async (subject) => {
-      const table = await grants.grants()
-      return table.ok ? roleOf(table.grants, subject.trim().toLowerCase()) !== undefined : undefined
+      const now = await standingReader(grants, grantsFile)(subject)
+      return now.kind === 'unsure' ? undefined : now.kind === 'holds'
     },
   })
   const asked: string[] = []
@@ -88,12 +91,18 @@ async function team(options: { machinesUrl?: string; tasks?: boolean } = {}) {
     ledgerFile,
     file: join(dir, 'member-changes.json'),
     journal: change => service.recordRoleChange(change.actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied', id: change.id }),
-    stop: stopWhatTheyStarted({
-      turns,
-      ...(options.tasks === true ? { tasks, missions } : {}),
-      ...(options.machinesUrl === undefined ? {} : { machines: { baseUrl: options.machinesUrl, token: 'machine-token' } }),
-      warn: () => undefined,
-    }),
+    stop: (() => {
+      const stopping = stopWhatTheyStarted({
+        turns,
+        ...(options.tasks === true ? { tasks, missions } : {}),
+        ...(options.machinesUrl === undefined ? {} : { machines: { baseUrl: options.machinesUrl, token: 'machine-token' } }),
+        warn: () => undefined,
+      })
+      const extra = options.work
+      if (extra === undefined) return stopping
+      const work = async (subject: string, before: number): Promise<void> => { await extra(subject); await stopping.work(subject, before) }
+      return { ...stopping, work }
+    })(),
     ...workbenchTidying({ domainsFile: join(dir, 'member-domains.json') }),
     warn: (line) => { warnings.push(line) },
   })
@@ -197,10 +206,12 @@ describe('a member who leaves', () => {
     const t = await team({ machinesUrl: pcs.baseUrl })
     await t.changed(operator, 'operator', null, [{ subject: owner, role: 'owner' }])
     await t.applied(leaves(operator))
-    expect(t.warnings.join('\n')).toContain('could not all be stopped')
+    expect(t.warnings.join('\n')).toContain('the computer of jdoe@datanalysis.re could not be stopped')
     pcs.state.status = 200
     await t.memberChanges.follow()
     expect(pcs.stopped).toEqual([operator, operator])
+    // The work was stopped once: the computer alone is tried again (a restart in between, the same).
+    expect(t.asked).toEqual([])
     await t.memberChanges.follow()
     expect(pcs.stopped).toHaveLength(2)
   })
@@ -214,10 +225,10 @@ describe('a member who leaves', () => {
     expect(pcs.stopped).toEqual([operator])
   })
 
-  it('a role lost without a removal (an invalid row, a table edited): stopped all the same, it is reversible', async () => {
+  it('a role lost without a removal (a table edited by hand): stopped all the same, it is reversible', async () => {
     const pcs = await machines()
     const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
-    t.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operatr' }])
+    t.holding([{ subject: owner, role: 'owner' }])
     await t.memberChanges.follow()
     expect(pcs.stopped).toEqual([operator])
     // Back: stopped again only if they lose it again.
@@ -253,5 +264,100 @@ describe('a member who leaves', () => {
     expect(applied.body).toEqual({ recorded: true, followed: 'done' })
     expect(t.asked).toEqual([])
     expect(pcs.stopped).toEqual([])
+  })
+
+  it('B1: a table empty, without an owner, or naming them on an invalid row: nobody stopped, nothing paused, nothing new starts; repaired, it starts', async () => {
+    for (const broken of [
+      [],
+      [{ subject: operator, role: 'operator' }],
+      [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operatr' }],
+    ]) {
+      const pcs = await machines()
+      const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
+      let release = (): void => undefined
+      t.engine.hold = new Promise((resolve) => { release = resolve })
+      const running = await t.say(operator, '@assistant longue tâche')
+      const later = await t.say(operator, '@assistant ensuite')
+      await new Promise(resolve => setTimeout(resolve, 20))
+      t.holding(broken)
+      await t.memberChanges.follow()
+      expect(t.engine.seen[0]?.signal.aborted, JSON.stringify(broken)).toBe(false)
+      expect(t.asked).toEqual([])
+      expect(t.missionsAsked).toEqual([])
+      expect(pcs.stopped).toEqual([])
+      release()
+      await t.turns.settled()
+      // The turn under way went to its end; the new one did not start.
+      expect((await t.turnOf(running))?.status).toBe('done')
+      expect(await t.turnOf(later)).toMatchObject({ status: 'cancelled', reason: 'Les rôles de cet espace ne peuvent pas être lus : rien ne démarre.' })
+      t.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
+      const repaired = await t.say(owner, '@assistant et maintenant')
+      await t.turns.settled()
+      expect((await t.turnOf(repaired))?.status).toBe('done')
+    }
+  })
+
+  it('B2: the table is read again just before each stop: a person put back meanwhile is not stopped, nor their computer', async () => {
+    const second = 'second@datanalysis.re'
+    const pcs = await machines()
+    const late: { t?: Awaited<ReturnType<typeof team>> } = {}
+    const t = await team({
+      machinesUrl: pcs.baseUrl, tasks: true,
+      // While the first is stopped, the second is put back (the page, at that very moment).
+      work: async (subject) => { if (subject === operator) late.t?.holding([{ subject: owner, role: 'owner' }, { subject: second, role: 'operator' }]) },
+    })
+    late.t = t
+    t.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: second, role: 'operator' }])
+    await t.memberChanges.follow()
+    t.holding([{ subject: owner, role: 'owner' }])
+    await t.memberChanges.follow()
+    expect(t.asked).toEqual([operator])
+    expect(pcs.stopped).toEqual([operator])
+  })
+
+  it('B2: a person put back between their stop and their computer\'s keeps their computer', async () => {
+    const pcs = await machines()
+    const late: { t?: Awaited<ReturnType<typeof team>> } = {}
+    const t = await team({
+      machinesUrl: pcs.baseUrl, tasks: true,
+      work: async () => { late.t?.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }]) },
+    })
+    late.t = t
+    t.holding([{ subject: owner, role: 'owner' }])
+    await t.memberChanges.follow()
+    expect(t.asked).toEqual([operator])
+    expect(pcs.stopped).toEqual([])
+  })
+
+  it('B2: a slow computer never delays the stop of another person\'s work', async () => {
+    const second = 'second@datanalysis.re'
+    const pcs = await machines()
+    const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
+    t.holding([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }, { subject: second, role: 'operator' }])
+    await t.memberChanges.follow()
+    let open = (): void => undefined
+    pcs.state.gate = new Promise((resolve) => { open = resolve })
+    t.holding([{ subject: owner, role: 'owner' }])
+    const pass = t.memberChanges.follow()
+    await vi.waitFor(() => { expect(t.asked).toEqual([operator, second]) })
+    expect(pcs.stopped).toEqual([])
+    open()
+    await pass
+    expect(pcs.stopped).toEqual([operator, second])
+  })
+
+  it('B2: only the turns launched before the reading stop: one launched after it goes on', async () => {
+    const t = await team()
+    let release = (): void => undefined
+    t.engine.hold = new Promise((resolve) => { release = resolve })
+    const earlier = await t.say(operator, '@assistant d’abord')
+    await new Promise(resolve => setTimeout(resolve, 5))
+    const before = performance.now()
+    const after = await t.say(operator, '@assistant ensuite')
+    expect(t.turns.stop({ author: operator, before })).toBe(1)
+    release()
+    await t.turns.settled()
+    expect((await t.turnOf(earlier))?.status).toBe('cancelled')
+    expect((await t.turnOf(after))?.status).toBe('done')
   })
 })

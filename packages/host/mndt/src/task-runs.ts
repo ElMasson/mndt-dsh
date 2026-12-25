@@ -25,6 +25,8 @@ import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, 
 import type { Agent, Channel, Message, ModelPrice, PriceGrid, Schedule, TurnMemory, WorkbenchService, WorkbenchState } from './core/index.ts'
 import { memoryFields } from './turns.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
+import { standingInTable } from './members/standing.ts'
+import type { Standing } from './members/standing.ts'
 import { turnFailure } from './public-failure.ts'
 import { reservedFor, reserveSpend } from './spend-reservations.ts'
 import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
@@ -79,6 +81,11 @@ export interface TaskSchedulerOptions {
   readonly prices: PriceGrid
   /** The role table: a requester gone from it, or now a viewer, no longer acts. */
   readonly grants: GrantSource
+  /**
+   * A requester's standing, read again at each check (members/standing.ts): the raw
+   * table when the space keeps one. Absent: read on `grants`.
+   */
+  readonly standing?: (subject: string) => Promise<Standing>
   /** Where each channel's folder lives (the run's working directory). */
   /** How many days a computer's capture is kept (machine-activity.ts). */
   readonly captureDays?: number
@@ -154,7 +161,12 @@ export class TaskScheduler {
   /** The agents with a run going on. */
   readonly #busyAgents = new Set<string>()
   /** The runs at their engine, by task: whose they are, and how to stop them. */
-  readonly #engines = new Map<string, { readonly requester: string; readonly controller: AbortController }>()
+  readonly #engines = new Map<string, { readonly requester: string; readonly controller: AbortController; readonly at: number }>()
+  /**
+   * The tasks whose due run was held back because the roles could not be read: it runs
+   * once they can, whatever its window, and only once. In memory: a restart forgets it.
+   */
+  readonly #owed = new Set<string>()
   #ticking = false
   #purgedOn: string | undefined
   /** The reasons said today: once a day each. */
@@ -174,10 +186,7 @@ export class TaskScheduler {
       const now = this.#now()
       await this.#purge(now)
       const table = await this.#options.grants.grants()
-      if (!table.ok) {
-        this.#sayDaily(now, 'grants', 'mndt: scheduled tasks skipped: the role table cannot be read')
-        return
-      }
+      if (!table.ok) this.#sayDaily(now, 'grants', 'mndt: scheduled tasks wait: the role table cannot be read')
       const state = await service.snapshot()
       for (const schedule of state.schedules ?? []) {
         if (schedule.deletedAt !== undefined || this.#running.has(schedule.id)) continue
@@ -197,13 +206,29 @@ export class TaskScheduler {
           warn(`mndt: task ${schedule.id} paused: ${gone.reason}`)
           continue
         }
-        const left = requesterGone(schedule, state, table)
+        // Roles that cannot be read: nothing paused, nothing started; a run due now is owed.
+        const standing = await this.#standingOf(schedule.requestedBy, table)
+        if (standing.kind === 'unsure') {
+          if (slotsOf(schedule, now, timeZone).run !== undefined) this.#owed.add(schedule.id)
+          this.#sayDaily(now, `unsure-${schedule.id}`, `mndt: task ${schedule.id} waits: the roles cannot be read (${standing.reason}); a run due runs once they can`)
+          continue
+        }
+        const left = standing.kind === 'gone' ? 'no longer in the role table' : requesterGone(schedule, state, table)
         if (left !== undefined) {
+          this.#owed.delete(schedule.id)
           await service.pauseScheduleBecause(schedule.id, 'requester-left')
           warn(`mndt: task ${schedule.id} paused: its requester is ${left}`)
           continue
         }
-        const { run, missed, last } = slotsOf(schedule, now, timeZone)
+        const slots = slotsOf(schedule, now, timeZone)
+        let { run, missed } = slots
+        let { last } = slots
+        // A run owed since the roles could not be read: once, whatever its window.
+        if (this.#owed.has(schedule.id) && run === undefined) {
+          last ??= schedule.lastSlotAt === undefined ? undefined : new Date(schedule.lastSlotAt)
+          run = last
+          missed = Math.max(0, missed - 1)
+        }
         if (last === undefined) continue
         // Its agent already running, or every place taken: the slot waits for a
         // later pass (it stays due within its window), never reserved for nothing.
@@ -213,6 +238,7 @@ export class TaskScheduler {
         if (reserved === undefined) continue
         if (missed > 0) warn(`mndt: task ${schedule.id}: ${missed} slot(s) missed, never run`)
         if (run === undefined) continue
+        this.#owed.delete(schedule.id)
         const agentId = gone.agent.id
         this.#busyAgents.add(agentId)
         const work = this.#run(reserved.id)
@@ -241,10 +267,11 @@ export class TaskScheduler {
     const table = await this.#options.grants.grants()
     const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
     if (schedule === undefined) return { refused: 'gone' }
-    if (!table.ok) return { refused: 'grants-unreadable' }
+    const standing = await this.#standingOf(schedule.requestedBy, table)
+    if (standing.kind === 'unsure') return { refused: 'grants-unreadable' }
     const gone = agentGone(schedule, state)
     if ('reason' in gone) return { refused: gone.reason }
-    if (requesterGone(schedule, state, table) !== undefined) return { refused: 'requester-left' }
+    if (standing.kind === 'gone' || requesterGone(schedule, state, table) !== undefined) return { refused: 'requester-left' }
     const played = await this.#played(schedule, gone.agent).catch((error: unknown) => {
       if (!(error instanceof Refusal)) throw error
       return error.message === ROUTE_UNREACHABLE ? 'route-unreachable' as const : 'policy-unreadable' as const
@@ -277,6 +304,14 @@ export class TaskScheduler {
   }
 
   /**
+   * @param subject - a requester. @param table - the role table read for this pass.
+   * @returns their standing, read again (the raw table when the space keeps one).
+   */
+  async #standingOf(subject: string, table: GrantTable): Promise<Standing> {
+    return this.#options.standing === undefined ? standingInTable(table, subject) : await this.#options.standing(subject)
+  }
+
+  /**
    * A person left the space: their tasks' runs at their engine stop now (each is
    * published as stopped, its spend counted), and their active tasks not running
    * are paused (« requester-left »); one that was running is paused by the next
@@ -284,11 +319,12 @@ export class TaskScheduler {
    * @param subject - the person.
    * @returns how many runs were stopped and tasks paused.
    */
-  async stopRequester(subject: string): Promise<{ readonly stopped: number; readonly paused: number }> {
+  async stopRequester(subject: string, before?: number): Promise<{ readonly stopped: number; readonly paused: number }> {
     const who = subject.toLowerCase()
     let stopped = 0
     for (const run of this.#engines.values()) {
-      if (run.requester !== who) continue
+      // Only what started before the role table was read (before): a person put back since keeps their new runs.
+      if (run.requester !== who || (before !== undefined && run.at >= before)) continue
       run.controller.abort()
       stopped += 1
     }
@@ -387,14 +423,17 @@ export class TaskScheduler {
       // Checked again just before it starts: its agent and its requester, now.
       const state = await service.snapshot()
       const table = await this.#options.grants.grants()
-      // The table read again cannot say who holds a role: nothing new starts.
-      if (!table.ok) {
+      // The roles read again cannot say: nothing new starts, nothing is paused, and a
+      // slot's run is owed: it runs once they can (tick).
+      const standing = await this.#standingOf(schedule.requestedBy, table)
+      if (standing.kind === 'unsure') {
         await service.clearScheduleRun(id)
-        warn(`mndt: task ${id} not started: the role table cannot be read`)
+        if (byHand === undefined) this.#owed.add(id)
+        warn(`mndt: task ${id} not started: the roles cannot be read (${standing.reason})`)
         return
       }
       const gone = agentGone(schedule, state)
-      const left = requesterGone(schedule, state, table)
+      const left = standing.kind === 'gone' ? 'no longer in the role table' : requesterGone(schedule, state, table)
       if ('reason' in gone || left !== undefined) {
         await service.pauseScheduleBecause(id, 'reason' in gone ? gone.reason : 'requester-left')
         // Already paused, by hand: nothing to pause, its mark goes.
@@ -449,7 +488,7 @@ export class TaskScheduler {
       ran = { actor: schedule.requestedBy, channelId: channel.id }
       // Stoppable while it runs: its requester leaving the space stops it (stopRequester).
       const controller = new AbortController()
-      this.#engines.set(id, { requester: schedule.requestedBy.toLowerCase(), controller })
+      this.#engines.set(id, { requester: schedule.requestedBy.toLowerCase(), controller, at: performance.now() })
       const output = await engine.run({
         turnId: runId,
         runId,

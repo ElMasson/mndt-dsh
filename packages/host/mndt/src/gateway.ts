@@ -51,6 +51,7 @@ import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memo
 import { membersDomains, seedMemberDomains } from './memory/domains.ts'
 import { createMemberChanges, workbenchTidying } from './members/changes.ts'
 import { stopWhatTheyStarted } from './members/leave.ts'
+import { standingReader } from './members/standing.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
@@ -415,6 +416,9 @@ export class WorkbenchGateway extends TypertRemoteService {
     const enforced = process.env.MNDT_PERSONAL_CONNECTIONS === '1'
     // The secrets this process holds, for the traces' masking: completed as they are read below.
     const held: { secrets: readonly string[] } = { secrets: knownSecrets({ authorityToken: this.#authorityToken }) }
+    // A person's standing (holds, gone, unsure), read again at each check: on the raw table
+    // when the space keeps one, as the departures' follower reads it (members/standing.ts).
+    const standing = standingReader(this.grants, this.rolesFrom === 'members' || this.rolesFrom === 'file' ? grantsFile : undefined)
     const turns = new TurnScheduler({
       service: this.service,
       engine,
@@ -439,8 +443,8 @@ export class WorkbenchGateway extends TypertRemoteService {
         ? {}
         : {
           authorHolds: async (subject: string) => {
-            const table = await this.grants.grants()
-            return table.ok ? roleOf(table.grants, subject.trim().toLowerCase()) !== undefined : undefined
+            const now = await standing(subject)
+            return now.kind === 'unsure' ? undefined : now.kind === 'holds'
           },
         }),
     })
@@ -453,6 +457,7 @@ export class WorkbenchGateway extends TypertRemoteService {
       captureDays: captureDays(process.env.MNDT_CAPTURE_DAYS, () => undefined),
       readingTools: () => readingTools(join(dirname(this.statePath), 'connectors')),
       grants: this.grants,
+      ...(this.proxyUserHeader === undefined || this.proxyUserHeader === '' ? {} : { standing }),
       dataDir: dirname(this.statePath),
       timeZone: this.timeZoneFor(ctx),
       warn: (line) => { warnOperator(ctx, line) },

@@ -568,7 +568,30 @@ describe('the pauses the host makes', () => {
     expect(b.engine.runs).toHaveLength(0)
     expect(await b.schedule(task.id)).toMatchObject({ state: 'active' })
     expect((await b.schedule(task.id))?.runningSince).toBeUndefined()
-    expect(b.lines.some(line => line.includes('the role table cannot be read'))).toBe(true)
+    expect(b.lines.some(line => line.includes('not started: the roles cannot be read'))).toBe(true)
+  })
+
+  it('B1: roles that cannot be read (empty, no owner, a row set aside): not paused, not run; repaired past its window, its due run goes once', async () => {
+    for (const broken of [
+      [],
+      [{ subject: operator, role: 'operator' as const }],
+    ]) {
+      const b = await bench()
+      const task = await b.approve()
+      b.setGrants(broken)
+      b.set(reunion(26, 8, 1))
+      await b.pass()
+      expect(b.engine.runs, JSON.stringify(broken)).toHaveLength(0)
+      expect(await b.schedule(task.id)).toMatchObject({ state: 'active' })
+      expect((await b.schedule(task.id))?.pausedBecause).toBeUndefined()
+      // Repaired an hour later, out of its window: the run owed goes, once.
+      b.setGrants([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
+      b.set(reunion(26, 9, 0))
+      await b.pass()
+      expect(b.engine.runs).toHaveLength(1)
+      await b.pass()
+      expect(b.engine.runs).toHaveLength(1)
+    }
   })
 
   it('resumed: the slots that fell while it was paused are not missed', async () => {

@@ -31,6 +31,9 @@ import { forgetMemberDomains } from '../memory/domains.ts'
 import type { GrantSource } from '../policy.ts'
 import type { LedgerChange } from './ledger.ts'
 import { presenceIn, readLedger } from './ledger.ts'
+import { standingInFile } from './standing.ts'
+import type { Standing } from './standing.ts'
+import type { Stopping } from './leave.ts'
 
 /** How far the following went. */
 interface Progress {
@@ -39,8 +42,10 @@ interface Progress {
   readonly said: readonly string[]
   /** Who held a role at the last pass. */
   readonly seen: readonly string[]
-  /** The people without a role whose turns, tasks and computer were stopped. */
+  /** The people without a role whose turns, missions and tasks were stopped. */
   readonly stopped?: readonly string[]
+  /** The people without a role whose computer was turned off. */
+  readonly off?: readonly string[]
 }
 
 /**
@@ -68,10 +73,13 @@ export interface MemberChangesOptions {
   readonly journal: (change: LedgerChange) => Promise<void>
   /**
    * Stop what a person without a role started (members/leave.ts): reversible, so it follows
-   * any loss of role, removal or not, at once when the gateway names them. Throws when a
-   * part could not: tried again at the next pass.
+   * any loss of role, removal or not, at once when the gateway names them. The table is read
+   * again just before each stop, and only what started before that reading is stopped; the
+   * work of everyone first, then the computers. A part that throws is tried again next pass.
    */
-  readonly stop?: (subject: string) => Promise<void>
+  readonly stop?: Stopping
+  /** The clock of `Stopping.work`'s `before` (tests). Default: performance.now(). */
+  readonly clock?: () => number
   /** Clear a person's domains (member-domains.json). */
   readonly clearDomains?: (subject: string) => Promise<void>
   /**
@@ -113,10 +121,10 @@ function lastApplied(changes: readonly LedgerChange[], subject: string): LedgerC
 /** @param value - parsed JSON. @returns the progress, or undefined when it is not one. */
 function progressOf(value: unknown): Progress | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { done, said, seen, stopped } = value as { done?: unknown; said?: unknown; seen?: unknown; stopped?: unknown }
+  const { done, said, seen, stopped, off } = value as { done?: unknown; said?: unknown; seen?: unknown; stopped?: unknown; off?: unknown }
   const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string')
   if (!strings(done) || !strings(said) || !strings(seen)) return undefined
-  return { done, said, seen, ...(strings(stopped) ? { stopped } : {}) }
+  return { done, said, seen, ...(strings(stopped) ? { stopped } : {}), ...(strings(off) ? { off } : {}) }
 }
 
 /**
@@ -173,25 +181,70 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
       return said === undefined ? 'none' : 'pending'
     }
     if (ledger.damaged > 0) options.warn(`mndt members: ${ledger.damaged} line(s) of ${options.ledgerFile} cannot be read: nothing is erased until it is repaired`)
-    let state: Progress = { done: [...done], said: progress?.said ?? [], seen: progress?.seen ?? [], stopped: progress?.stopped ?? [] }
-    // First what is reversible: whoever holds no role in the table read now stops. An
-    // unreadable table stops nobody (nothing new starts anyway: turns.ts, task-runs.ts).
+    let state: Progress = {
+      done: [...done], said: progress?.said ?? [], seen: progress?.seen ?? [], stopped: progress?.stopped ?? [], off: progress?.off ?? [],
+    }
+    // First what is reversible: whoever is gone (a sound table that does not name them)
+    // stops. Unsure (members/standing.ts: unreadable, empty, no owner, an invalid row of
+    // theirs) stops nobody; nothing new starts anyway (turns.ts, task-runs.ts).
     const table = await options.grants.grants()
-    if (table.ok && options.stop !== undefined) {
-      const now = new Set(table.grants.map(grant => grant.subject.trim().toLowerCase()))
-      const named = new Set([...state.seen, ...ledger.changes.filter(change => change.state === 'applied').map(change => change.subject)])
+    if (options.stop !== undefined) {
+      const stop = options.stop
+      const clock = options.clock ?? (() => performance.now())
+      const standing = async (subject: string): Promise<Standing> =>
+        standingInFile(await readFile(options.grantsFile, 'utf8').catch(() => undefined), subject)
+      const named = new Set([
+        ...state.seen, ...(state.stopped ?? []), ...(state.off ?? []),
+        ...ledger.changes.filter(change => change.state === 'applied').map(change => change.subject),
+      ])
       if (said !== undefined) named.add(said.subject.trim().toLowerCase())
-      const stopped = new Set((state.stopped ?? []).filter(subject => !now.has(subject)))
+      const stopped = new Set(state.stopped ?? [])
+      const off = new Set(state.off ?? [])
+      const unsure = new Set<string>()
+      // The work of everyone first: a slow computer never delays another person's stop.
       for (const subject of named) {
-        if (now.has(subject) || stopped.has(subject)) continue
+        // Taken before the reading: whatever started after it passed its own role check later.
+        const before = clock()
+        const now = await standing(subject)
+        if (now.kind === 'holds') {
+          stopped.delete(subject)
+          off.delete(subject)
+          continue
+        }
+        if (now.kind === 'unsure') {
+          unsure.add(subject)
+          continue
+        }
+        if (stopped.has(subject)) continue
         try {
-          await options.stop(subject)
+          await stop.work(subject, before)
           stopped.add(subject)
         } catch (error) {
           options.warn(`mndt members: what ${subject} started could not all be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
         }
       }
-      state = { ...state, stopped: [...stopped] }
+      state = { ...state, stopped: [...stopped], off: [...off] }
+      if (unsure.size > 0) options.warn(`mndt members: the roles cannot be read: nobody is stopped (${unsure.size} person(s) left as they are)`)
+      if (stop.computer !== undefined) {
+        // Kept before the computers: a restart in between stops the work no more, only what is left.
+        await write(state).catch(() => undefined)
+        for (const subject of stopped) {
+          if (off.has(subject)) continue
+          // Read again just before: a person put back meanwhile keeps their computer.
+          const now = await standing(subject)
+          if (now.kind !== 'gone') {
+            if (now.kind === 'holds') stopped.delete(subject)
+            continue
+          }
+          try {
+            await stop.computer(subject)
+            off.add(subject)
+          } catch (error) {
+            options.warn(`mndt members: the computer of ${subject} could not be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
+          }
+        }
+        state = { ...state, stopped: [...stopped], off: [...off] }
+      }
     }
     for (const change of ledger.changes) {
       if (change.state !== 'applied' || done.has(change.id)) continue
@@ -222,8 +275,10 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
         options.warn(`mndt members: the change of ${change.subject} (${change.id}) is not fully followed yet (${error instanceof Error ? error.name : 'error'}): tried again`)
       }
     }
-    // Who lost their role without a removal: said once, nothing erased.
-    if (table.ok) {
+    // Who lost their role without a removal: said once, nothing erased. Only on a sound
+    // table: an empty one, or one without an owner, says nothing of anyone.
+    const sound = standingInFile(await readFile(options.grantsFile, 'utf8').catch(() => undefined), '\u0000').kind !== 'unsure'
+    if (table.ok && sound) {
       const now = new Set(table.grants.map(grant => grant.subject.trim().toLowerCase()))
       const missing = state.seen.filter(subject => !now.has(subject) && lastApplied(ledger.changes, subject)?.after !== null)
       const fresh = missing.filter(subject => !state.said.includes(subject))

@@ -122,24 +122,24 @@ const MISSION_OVER_BOUND = 'le coût de la mission a atteint sa borne'
 
 /** The missions running or waiting to run, by id: whose they are, and how to stop them. */
 export class MissionsRunning {
-  readonly #runs = new Map<string, { readonly createdBy: string; readonly controller: AbortController }>()
+  readonly #runs = new Map<string, { readonly createdBy: string; readonly controller: AbortController; readonly at: number }>()
 
   /** @returns the signal of this mission's stop, and how to forget it once settled. */
   add(id: string, createdBy: string): { readonly signal: AbortSignal; readonly done: () => void } {
     const controller = new AbortController()
-    this.#runs.set(id, { createdBy: createdBy.trim().toLowerCase(), controller })
+    this.#runs.set(id, { createdBy: createdBy.trim().toLowerCase(), controller, at: performance.now() })
     return { signal: controller.signal, done: () => { this.#runs.delete(id) } }
   }
 
   /**
-   * Stop the missions a person started (they left the space).
+   * Stop the missions a person started (they left the space), before `before` (performance.now()) when given.
    * @returns how many were stopped.
    */
-  stop(filter: { readonly createdBy: string }): number {
+  stop(filter: { readonly createdBy: string; readonly before?: number }): number {
     const who = filter.createdBy.trim().toLowerCase()
     let stopped = 0
     for (const run of this.#runs.values()) {
-      if (run.createdBy !== who || run.controller.signal.aborted) continue
+      if (run.createdBy !== who || run.controller.signal.aborted || (filter.before !== undefined && run.at >= filter.before)) continue
       run.controller.abort()
       stopped += 1
     }

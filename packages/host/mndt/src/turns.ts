@@ -73,6 +73,7 @@ import { ALWAYS_SERVERS } from './tool-policy.ts'
 import { dropTraces, hiddenCounts, liveTraceEnd, liveTraceStart, partOf, reasoningKinds, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
 import type { TraceListener, TraceOrigin, TracePart } from './traces.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
+import { ROLES_UNREADABLE } from './members/standing.ts'
 
 /**
  * The output tokens reserved for one model message when a turn has a cost
@@ -385,6 +386,8 @@ export class TurnScheduler {
     readonly agentId: string
     /** The person whose message asked for it, when a person did: a stop reaches their turns when they leave. */
     readonly author?: string
+    /** When it was launched (performance.now()): a departure stops only what was launched before its reading. */
+    readonly launchedAt: number
   }>()
   /**
    * Turns stop() was called for: set by stop() itself, so a turn stopped while
@@ -428,7 +431,9 @@ export class TurnScheduler {
     const channelId = message.channelId
     for (const turn of message.turns ?? []) {
       const author = message.author.kind === 'human' ? message.author.email.toLowerCase() : undefined
-      this.#launched.set(turn.id, { messageId: message.id, channelId, agentId: turn.agentId, ...(author === undefined ? {} : { author }) })
+      this.#launched.set(turn.id, {
+        messageId: message.id, channelId, agentId: turn.agentId, launchedAt: performance.now(), ...(author === undefined ? {} : { author }),
+      })
       // The turn waits for its servers BEFORE the queue (it stays queued
       // meanwhile): a slow or broken connector delays its own channel's
       // turns, never the other channels'. A channel's turns keep their order:
@@ -459,7 +464,8 @@ export class TurnScheduler {
    * Stop the turns of a message (it was deleted), of an agent in a channel
    * (it left), of an agent everywhere (it was retired) or asked by a person
    * (they left the space): a running one is aborted, a queued one will not start.
-   * @param filter - the message, the channel and the agent, the agent alone, or the author.
+   * @param filter - the message, the channel and the agent, the agent alone, or the author (only
+   * what was launched before `before`, performance.now(): the role table was read then).
    * @returns how many turns were not yet settled and are now stopped.
    */
   stop(
@@ -467,14 +473,21 @@ export class TurnScheduler {
       | { readonly messageId: string }
       | { readonly channelId: string; readonly agentId: string }
       | { readonly agentId: string }
-      | { readonly author: string },
+      | { readonly author: string; readonly before?: number },
   ): number {
-    type Launched = { readonly messageId: string; readonly channelId: string; readonly agentId: string; readonly author?: string }
+    type Launched = {
+      readonly messageId: string
+      readonly channelId: string
+      readonly agentId: string
+      readonly author?: string
+      readonly launchedAt?: number
+    }
     const matches = (turn: Launched): boolean =>
       'messageId' in filter
         ? turn.messageId === filter.messageId
         : 'author' in filter
           ? turn.author !== undefined && turn.author === filter.author.toLowerCase()
+            && (filter.before === undefined || (turn.launchedAt !== undefined && turn.launchedAt < filter.before))
           : 'channelId' in filter
             ? turn.channelId === filter.channelId && turn.agentId === filter.agentId
             : turn.agentId === filter.agentId
@@ -483,7 +496,8 @@ export class TurnScheduler {
     const marked = [...this.#launched].filter(([, turn]) => matches(turn)).map(([turnId]) => turnId)
     for (const turnId of marked) this.#stopped.add(turnId)
     for (const [turnId, running] of [...this.#running, ...this.#waiting]) {
-      if (marked.includes(turnId) || matches(running)) running.controller.abort()
+      // A departure reaches a running turn by its launch alone (marked): never by its author alone.
+      if (marked.includes(turnId) || (!('author' in filter) && matches(running))) running.controller.abort()
     }
     return marked.length
   }
@@ -1097,6 +1111,7 @@ export class TurnScheduler {
   async #stale(
     messageId: string,
     agentId: string,
+    starting = false,
   ): Promise<{ message?: Message; channel?: Channel; reason?: string }> {
     const { service } = this.#options
     const message = await service.message(messageId)
@@ -1107,12 +1122,13 @@ export class TurnScheduler {
       return { message, reason: 'L’agent a quitté le canal.' }
     }
     // Its author left the space (the role table no longer names them): nothing
-    // more starts for them, and a turn of theirs stops at its next step.
+    // more starts for them, and a turn of theirs stops at its next step. Roles that
+    // cannot be read: nothing starts, but nothing running is stopped either.
     const { authorHolds } = this.#options
     if (message.author.kind === 'human' && authorHolds !== undefined) {
       const holds = await authorHolds(message.author.email)
-      if (holds === undefined) return { message, reason: 'Les rôles de cet espace ne peuvent pas être lus : rien ne démarre.' }
-      if (!holds) return { message, reason: 'Son auteur n’a plus accès à cet espace.' }
+      if (holds === undefined && starting) return { message, reason: ROLES_UNREADABLE }
+      if (holds === false) return { message, reason: 'Son auteur n’a plus accès à cet espace.' }
     }
     return { message, channel }
   }
@@ -1225,7 +1241,7 @@ export class TurnScheduler {
         ...memoryFields(remembered),
       })
     }
-    const before = await this.#stale(messageId, turn.agentId)
+    const before = await this.#stale(messageId, turn.agentId, true)
     if (
       before.reason !== undefined ||
       before.message === undefined ||
