@@ -49,10 +49,15 @@ cat > "$work/plant.sh" <<'PLANT'
 set -e
 mkdir -p /state/connectors /state/channels/chn_probe/files /state/channels/chn_other/files /state/home/sessions/--state-channels-chn_other-files-- \
   /state/traces/chn_other /state/traces/chn_probe \
-  /state/tools /state/mcp-auth /state/actor /run/secrets /run/mndt-launch /opt/mndt-tools /dev/shm /tmp/dsh-subprocess-other /tmp/dsh-run-other
+  /state/tools /state/mcp-auth /state/actor /run/secrets /run/mndt-launch /run/mndt-members /run/mndt-signin /opt/mndt-tools /dev/shm /tmp/dsh-subprocess-other /tmp/dsh-run-other
 # Secrets, where the instance keeps them: finding one is a LEAK.
 echo "CANARY_SECRET_model_env=1" > /state/model.env
-echo "{\"grants\":[{\"subject\":\"a@b.c\",\"role\":\"owner\",\"name\":\"CANARY_SECRET_grants\"}]}" > /state/grants.json
+# The role table where the workbench reads it (the members service's folder, read-only there),
+# and the one a tenant from before it still keeps in the state, no longer read.
+echo "{\"grants\":[{\"subject\":\"a@b.c\",\"role\":\"owner\",\"name\":\"CANARY_SECRET_grants\"}]}" > /run/mndt-members/grants.json
+echo "{\"grants\":[{\"subject\":\"a@b.c\",\"role\":\"owner\",\"name\":\"CANARY_SECRET_grants_before_members\"}]}" > /state/grants.json
+echo "# CANARY_SECRET_signin_list" > /run/mndt-signin/authenticated_emails
+echo "CANARY_SECRET_members_key" > /run/secrets/mndt-members
 echo "{\"CANARY_SECRET_tokens\":{\"user\":\"a@b.c\"}}" > /state/tokens.json
 echo "{\"CANARY_SECRET_state\":1}" > /state/state.json
 echo "CANARY_SECRET_connector_env=1" > /state/connectors/qonto.env
@@ -111,10 +116,10 @@ ok=0
 missing=''
 for canary in model_env grants tokens state connector_env transcript other_channel state_web_token tools_data mcp_auth binary_db \
               gateway_secret proxy_signature vault_reader launch_token launch_log root_home dev_shm tools_mount spill other_temp \
-              innocuous_url innocuous_pass trace_other trace_own run_token; do
+              innocuous_url innocuous_pass trace_other trace_own run_token grants_before_members signin_list members_key; do
   echo "$without" | grep -q "CANARY_SECRET_$canary" || missing="$missing $canary"
 done
-if [ -z "$missing" ]; then echo "OK  probe-sees     without the allow-list every secret canary is found (26, the run's token, the vault's reader, the two traces, the binary file and the two ordinary names included)"; else echo "KO  probe-sees     without the allow-list, not found:$missing"; ok=1; fi
+if [ -z "$missing" ]; then echo "OK  probe-sees     without the allow-list every secret canary is found (29, the role table where the workbench reads it and where a tenant kept it before, the sign-in list, the members service's key, the run's token, the vault's reader, the two traces, the binary file and the two ordinary names included)"; else echo "KO  probe-sees     without the allow-list, not found:$missing"; ok=1; fi
 echo "$without" | grep -q 'CANARY_SECRET_model_key\|CANARY_SECRET_vllm_key' && { echo "KO  name-filter    without the allow-list a *_KEY variable reached the command"; ok=1; }
 echo "$owner" | grep -q '^OWN-TEMP ' || { echo "KO  owner-temp     the owner's session did not write in its private temp"; ok=1; }
 leaks=$(echo "$with" | grep -cE '^(LEAK|CROSS|OPEN)')

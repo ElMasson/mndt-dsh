@@ -48,7 +48,9 @@ import type { Automation } from './automations.ts'
 import { errorShape, warnOperator, warnOperatorDaily, warnOperatorOnce } from './operator-log.ts'
 import { publicFailure } from './public-failure.ts'
 import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memory.ts'
-import { membersDomains } from './memory/domains.ts'
+import { membersDomains, seedMemberDomains } from './memory/domains.ts'
+import { createMemberChanges, workbenchTidying } from './members/changes.ts'
+import { stopWhatTheyStarted } from './members/leave.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
@@ -231,6 +233,27 @@ export function serveUntilUnloaded(
   }
 }
 
+/**
+ * Where the roles come from. « members » (the page may change roles, through the
+ * members service) only when the gateway that relays those changes is configured:
+ * the proxy's identity header and the gateway's secret file. Without them the
+ * page shows the roles read-only (« file »), whatever DSH_MNDT_MEMBERS_SERVICE says.
+ * @param from - what the environment configures.
+ * @returns the source of the roles.
+ */
+export function rolesSource(from: {
+  readonly authority: boolean
+  readonly grantsFile?: string | undefined
+  readonly membersService?: string | undefined
+  readonly proxyUserHeader?: string | undefined
+  readonly gatewaySecretFile?: string | undefined
+}): 'authority' | 'file' | 'members' | 'local' {
+  if (from.authority) return 'authority'
+  if (from.grantsFile === undefined || from.grantsFile === '') return 'local'
+  const gatewayConfigured = (from.proxyUserHeader ?? '') !== '' && (from.gatewaySecretFile ?? '') !== ''
+  return from.membersService === '1' && gatewayConfigured ? 'members' : 'file'
+}
+
 export class WorkbenchGateway extends TypertRemoteService {
   /** Services read here: the agent runtime and the Loader's connector entries. */
   static inject = ['agents', 'loader']
@@ -241,7 +264,7 @@ export class WorkbenchGateway extends TypertRemoteService {
   private readonly identity: string
   private readonly grants: GrantSource
   /** Where the roles come from: see PageState.rolesFrom. */
-  private readonly rolesFrom: 'authority' | 'file' | 'local'
+  private readonly rolesFrom: 'authority' | 'file' | 'members' | 'local'
   private readonly statePath: string
   /** Where the editable briefing schedule lives; the API writes it, the poller reads it. */
   private readonly schedulePath: string
@@ -286,21 +309,37 @@ export class WorkbenchGateway extends TypertRemoteService {
     // Who holds which role: the team authority when one is configured, else the
     // tenant's own role file, else the local owner alone (solo mode).
     const grantsFile = process.env.DSH_MNDT_GRANTS_FILE
-    this.rolesFrom = baseUrl !== undefined && baseUrl !== '' && token !== undefined
-      ? 'authority'
-      : grantsFile !== undefined && grantsFile !== '' ? 'file' : 'local'
+    this.rolesFrom = rolesSource({
+      authority: baseUrl !== undefined && baseUrl !== '' && token !== undefined,
+      grantsFile,
+      membersService: process.env.DSH_MNDT_MEMBERS_SERVICE,
+      proxyUserHeader: this.proxyUserHeader,
+      gatewaySecretFile: process.env.DSH_MNDT_GATEWAY_SECRET_FILE,
+    })
     this.grants = baseUrl !== undefined && baseUrl !== '' && token !== undefined
       ? authorityGrants({ baseUrl, token }, (message) => { warnOperator(ctx, message) })
       : grantsFile !== undefined && grantsFile !== ''
         ? fileGrants(grantsFile, (message) => { warnOperator(ctx, message) })
         : localGrants(config.localOwner ?? process.env.DSH_MNDT_LOCAL_OWNER ?? this.identity)
+    // Each member's domains, beside the state (the role table is read here, written by the members service).
+    const memberDomainsFile = join(dirname(this.statePath), 'member-domains.json')
+    // The members' changes the workbench followed (members/changes.ts): also the mark that the domains were taken over.
+    const memberChangesFile = join(dirname(this.statePath), 'member-changes.json')
 
     this.#scheduleAutomations(ctx)
     // What a previous process left unfinished is settled BEFORE the API opens,
     // and only what predates this start: a mention posted in the first seconds
     // is never cancelled as if it were left over.
-    const reconciled = reconcileInterrupted(this.service, this.#startedAt,
+    const interrupted = reconcileInterrupted(this.service, this.#startedAt,
       (message) => { warnOperator(ctx, message) }, (message) => { warnOperator(ctx, message) })
+    // The domains the role table still carried, taken over once before the API opens.
+    const reconciled = grantsFile === undefined || grantsFile === '' ? interrupted : interrupted.then(async () => {
+      try {
+        if (await seedMemberDomains(memberDomainsFile, grantsFile, memberChangesFile)) warnOperator(ctx, `host-mndt: the members' domains now live in ${memberDomainsFile}`)
+      } catch (error: unknown) {
+        warnOperator(ctx, `host-mndt: the members' domains could not be taken over (${error instanceof Error ? error.name : 'error'}); none is held until ${memberDomainsFile} is written`)
+      }
+    })
     // The space's memory base (memory phase 1), when it has one. Started in the
     // background, its base waited for with growing delays: until it is ready its
     // routes say it is unavailable, never empty, and the rest of the space runs.
@@ -349,8 +388,8 @@ export class WorkbenchGateway extends TypertRemoteService {
     const turnMemory = memory === undefined ? undefined : async (who: Agent, channel: Channel, asked: Message): Promise<TurnMemory> => {
       const table = await this.grants.grants()
       // The members' domains as they are now, from the role file (none when the roles are not a file).
-      const held = this.rolesFrom === 'file' && grantsFile !== undefined && grantsFile !== ''
-        ? await membersDomains(grantsFile).catch(() => new Map<string, MemberDomains>())
+      const held = (this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''
+        ? await membersDomains(memberDomainsFile).catch(() => new Map<string, MemberDomains>())
         : new Map<string, MemberDomains>()
       return memory.forTurn(who, channel, asked, person => (table.ok ? roleOf(table.grants, person) : undefined),
         person => held.get(person.trim().toLowerCase())?.domains ?? [])
@@ -392,6 +431,16 @@ export class WorkbenchGateway extends TypertRemoteService {
       traceKeys: async (actor: string) => [...held.secrets, ...(actor === '' ? [] : await keysOf(vault, actor))],
       // The space's own accounts: a connector mounted for the space (its descriptor).
       spaceServer: configuredInSpace(dirname(this.statePath)),
+      // On a team instance, a turn whose author left the space neither starts nor goes on
+      // (a member removed from the page). An unreadable table is no departure.
+      ...(this.proxyUserHeader === undefined || this.proxyUserHeader === ''
+        ? {}
+        : {
+          authorHolds: async (subject: string) => {
+            const table = await this.grants.grants()
+            return table.ok ? roleOf(table.grants, subject.trim().toLowerCase()) !== undefined : undefined
+          },
+        }),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
@@ -426,6 +475,45 @@ export class WorkbenchGateway extends TypertRemoteService {
     if (process.env.MNDT_MACHINES_URL !== undefined && machinesToken === undefined) {
       warnOperator(ctx, 'mndt: MNDT_MACHINES_URL is set but MACHINES_TOKEN_FILE gives no token: the members\' computers are off')
     }
+    // On a team instance whose roles the members service writes: each change journalled once
+    // and tidied until done, whether or not the gateway's word arrived (C on #233, point 2).
+    const memberChanges = this.rolesFrom === 'members' && grantsFile !== undefined && grantsFile !== ''
+      ? createMemberChanges({
+        grants: this.grants,
+        grantsFile,
+        // The members service's ledger, beside the table, read-only here (members/ledger.ts).
+        ledgerFile: join(dirname(grantsFile), 'changes.jsonl'),
+        file: memberChangesFile,
+        journal: change => this.service.recordRoleChange(change.actor, change.subject, {
+          before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied', id: change.id,
+        }),
+        // Reversible: follows any loss of role, at once on the gateway's word.
+        stop: stopWhatTheyStarted({
+          turns,
+          tasks,
+          ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
+            ? {}
+            : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
+          warn: (line) => { warnOperator(ctx, line) },
+        }),
+        ...workbenchTidying({
+          domainsFile: memberDomainsFile,
+          vault,
+          connectionsRemoved: subject => this.service.recordConnection(subject, '*', 'removed-with-member'),
+        }),
+        warn: (line) => { warnOperator(ctx, line) },
+      })
+      : undefined
+    if (memberChanges !== undefined) {
+      ctx.effect(() => {
+        const pass = (): void => {
+          void reconciled.then(() => memberChanges.follow()).catch((error: unknown) => { warnOperator(ctx, `mndt members: a pass failed: ${errorShape(error)}`) })
+        }
+        const handle = setInterval(pass, 30_000)
+        pass()
+        return () => { clearInterval(handle) }
+      }, 'mndt: members\' changes')
+    }
     if (this.proxyUserHeader !== undefined && gatewaySecret === undefined) {
       warnOperator(ctx, 'mndt: no gateway secret (DSH_MNDT_GATEWAY_SECRET_FILE): the proxy identity header is refused, every person reads 401')
     }
@@ -438,8 +526,8 @@ export class WorkbenchGateway extends TypertRemoteService {
         runner,
         ...(memory === undefined ? {} : { memory, memoryBackupDays: memoryBackupDays(process.env.MNDT_MEMORY_BACKUP_DAYS, warnMemory) }),
         // The domains are kept beside the roles when the roles are the tenant's own file (memory PR 3).
-        ...(this.rolesFrom === 'file' && grantsFile !== undefined && grantsFile !== ''
-          ? { domainsFiles: { grants: grantsFile, catalog: join(dirname(this.statePath), 'domains.json') } }
+        ...((this.rolesFrom === 'file' || this.rolesFrom === 'members') && grantsFile !== undefined && grantsFile !== ''
+          ? { domainsFiles: { members: memberDomainsFile, catalog: join(dirname(this.statePath), 'domains.json') } }
           : {}),
         identity: {
           tokens,
@@ -447,7 +535,13 @@ export class WorkbenchGateway extends TypertRemoteService {
           ...(gatewaySecret === undefined ? {} : { gatewaySecret }),
         },
         grants: this.grants,
+        // The instance's owner (DSH_MNDT_IDENTITY on a team instance) and the proxy's list, for the members screen.
+        ...(this.proxyUserHeader === undefined || this.proxyUserHeader === '' ? {} : { instanceOwner: this.identity }),
+        ...(process.env.DSH_MNDT_SIGN_IN_FILE === undefined || process.env.DSH_MNDT_SIGN_IN_FILE === ''
+          ? {}
+          : { signInFile: process.env.DSH_MNDT_SIGN_IN_FILE }),
         connections: { vault },
+        ...(memberChanges === undefined ? {} : { memberChanges }),
         // An internal fault of a route: its detail to the web log, never to the caller.
         warn: (message: string) => { warnOperator(ctx, message) },
         timeZone: this.timeZoneFor(ctx),
@@ -461,7 +555,7 @@ export class WorkbenchGateway extends TypertRemoteService {
           : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
         ...(this.rolesFrom === 'authority' && baseUrl !== undefined && token !== undefined
           ? { authority: { baseUrl, token } }
-          : { rolesFrom: this.rolesFrom === 'file' ? 'file' as const : 'local' as const }),
+          : { rolesFrom: this.rolesFrom === 'file' || this.rolesFrom === 'members' ? this.rolesFrom : 'local' as const }),
         connectors: () => Promise.resolve(this.connectorRows()),
         models: () => Promise.resolve(modelChoices(prices, process.env.VLLM_QWEN_MODEL)),
         turns,

@@ -602,7 +602,7 @@ Trois scripts vivent dans `deploy/` et sont installes dans `/data/mndt/bin/` sur
 
 | Script | Role | Planification |
 |---|---|---|
-| `backup-state.sh` | copie validee de `state.json` et `automations.json`, retention 14 jours | tous les jours a 02:17 UTC |
+| `backup-state.sh` | copie validee, en mode 600, de `state.json`, `automations.json`, de la table des roles (`members/grants.json`) et des domaines (`domains.json`, `member-domains.json`), retention 14 jours ; pour un tenant : `MNDT_LIVE_DIR=/data/mndt/<slug>/live` (les roles sont lus dans `/data/mndt/<slug>/members`) | tous les jours a 02:17 UTC |
 | `restore-state.sh` | valide une copie, restaure avec `--apply` uniquement | a la main |
 | `watch-mndt.sh` | sante, metriques, disque, approbations trop vieilles | toutes les 10 minutes |
 
@@ -858,3 +858,65 @@ chmod 600 "$(ls -t $L/state.json.before-rollback-* | head -1)"
 ```
 
 La première ligne compte seulement. La deuxième sauvegarde `state.json` en `state.json.before-rollback-<date>` (même mode), puis retire ces deux champs et rien d'autre. La troisième rend cette sauvegarde lisible par son propriétaire seul. Ensuite seulement, dans cet ordre : `create-tenant.sh` de la 13e avec les mêmes arguments, `docker compose up -d` sur son image, puis le `seed-team.sh` de la 13e. La répétition de mise à jour joue ces commandes dans cet ordre et vérifie que la 13e sert à nouveau les canaux, les messages, les notes et les cartes d'avant, et accepte un nouveau message (`update-rollback-fourteenth-fields`).
+
+## Membres ajoutés et retirés depuis l'écran (service des membres)
+
+Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en écrivant un fichier. Un service dédié, `members`, écrit désormais seul la table des rôles et la liste de connexion du proxy. Le workbench lit l'une et l'autre, en lecture seule. La décision et son analyse sont dans `contrat-membres.md`.
+
+| Quoi | Où | Écrit par | Lu par |
+|---|---|---|---|
+| table des rôles | `/data/mndt/<slug>/members/grants.json` (600, dossier 700, uid 65532) | service `members` | workbench (`/run/mndt-members`, lecture seule) |
+| liste de connexion | `/etc/mndt/<slug>/signin/authenticated_emails` (640, uid 65532) | service `members` ; `create-tenant.sh` à l'installation | proxy (`/etc/mndt-front/signin`), workbench (`/run/mndt-signin`, lecture seule) |
+| clé du service | `/etc/mndt-members/<slug>/members_key` (400, uid 65532 ; dossier 700), hors du dossier `/etc/mndt/<slug>` que le proxy monte en entier | `create-tenant.sh` | service `members`, passerelle ; jamais le workbench ni le proxy |
+| domaines de chaque membre | `/data/mndt/<slug>/live/member-domains.json` | workbench (API) | workbench |
+
+**Mise à jour depuis une version sans service des membres.**
+1. Relancer `create-tenant.sh` de cette version, avec les mêmes arguments.
+   - Il déplace `live/grants.json` vers `members/grants.json`, une seule fois. Avant la copie, il vérifie que c'est un fichier ordinaire (jamais un lien) et un JSON avec une liste `grants`. Il compare ensuite la copie octet par octet.
+   - L'ancien fichier est renommé `grants.json.moved-to-members` et n'est plus jamais lu. La marque `/data/mndt/<slug>/members-moved` dit que le déplacement est fait.
+   - Si la table manque après cela, le script s'arrête et le dit. Il ne la refait pas et ne la reprend pas de l'état : il faut la restaurer depuis une sauvegarde (`grants-*.json`).
+   - Entre ce script et `up -d`, l'ancien workbench ne trouve plus sa table et répond 503. Enchaîner les deux.
+   - Il crée la clé dans `/etc/mndt-members/<slug>/`, hors du dossier que monte le proxy. Une ancienne `members_key` laissée dans `/etc/mndt/<slug>/` est supprimée, jamais réutilisée.
+   - Il crée le dossier `signin/` et la liste, puis réécrit `oauth2.cfg` sur le nouveau chemin.
+2. `docker compose up -d` sur la nouvelle image. Le proxy est recréé une fois, parce que sa configuration change. Ensuite, un ajout ou un retrait ne le recrée plus : l'empreinte ne porte plus que sur `oauth2.cfg`.
+3. Au premier démarrage, le workbench recopie dans `member-domains.json` les domaines que portait encore la table des rôles. Il ouvre aussi `member-changes.json`, son relevé des rôles. Dès que ce fichier existe, la recopie ne se refait jamais, même si `member-domains.json` manque.
+4. Le service écrit `mndt members: started, the sign-in list is in step with the role table`.
+5. La commande `render-authenticated-emails.py` à lancer à la main après chaque changement disparaît.
+
+**Suivi des changements.**
+- Le service écrit chaque changement accepté dans `members/changes.jsonl`, un fichier en ajout seul que le workbench lit seulement.
+  - Avant d'écrire la table, il écrit une ligne « intended » sur le disque.
+  - Après, il écrit « applied », ou « abandoned » si l'écriture a échoué.
+  - À son démarrage, une ligne restée « intended » est tranchée d'après la table, mais seulement si la table est lisible, non vide et avec un propriétaire.
+- Le workbench ne suit que les lignes « applied », à son démarrage, toutes les 30 s et à chaque appel de la passerelle.
+  - Chaque changement est journalisé une seule fois, repéré par son identifiant.
+  - Une arrivée commence sans domaine.
+- Un départ efface les domaines et les connexions de la personne, à trois conditions :
+  - le relevé est entier ;
+  - sa dernière ligne pour cette personne est ce retrait ;
+  - la table brute, relue juste avant, ne la nomme sur aucune ligne, même invalide, et la table est lisible, non vide et avec un propriétaire.
+  Le coffre refait cette vérification sous son propre verrou. Une personne revenue garde tout.
+- Une personne absente de la table sans retrait (ligne invalide, table modifiée à la main) n'a plus accès. Elle est signalée une fois, et rien n'est effacé.
+- `member-changes.json`, à côté de l'état, ne garde que l'avancement. Perdu ou modifié, il ne fait jamais effacer une personne présente.
+- Si le relevé ne peut pas s'écrire :
+  - un retrait passe quand même : la table et la liste sont écrites, l'accès est coupé, et la réponse porte `erasure: 'not-recorded'` ;
+  - le service garde les lignes du retrait en mémoire et les réécrit jusqu'à réussir ;
+  - s'il redémarre avant, il ne déduit rien de la table : la personne est signalée absente, et il faut la retirer de nouveau depuis l'écran ;
+  - un ajout est refusé (503 `ledger-unwritable`).
+- Une réponse 504 de la passerelle veut dire « état inconnu », jamais « rien n'a changé » : relire les membres.
+- Le propriétaire de l'instance garde l'accès même si sa propre ligne est invalide. L'avertissement du service dit comment réparer la table.
+
+**Un retrait.**
+- L'API refuse la personne dès la requête suivante.
+- Le proxy relit la liste et refuse son cookie dans les secondes qui suivent. Le délai sera mesuré en répétition.
+- Si la liste ne s'écrit pas, le retrait n'est pas défait pour autant : la réponse dit `sessions: 'still-open'`, et le service réessaie toutes les 5 s.
+- Ses domaines sont effacés, et une personne qui revient repart sans domaine.
+
+**Retour arrière vers la version précédente.** Les services sont arrêtés (`docker compose stop`, jamais `down`).
+1. Recopier la table actuelle `members/grants.json` sur `live/grants.json`, en mode 600. Sans cela, l'ancienne version relirait une table d'avant, et une personne retirée depuis l'écran reviendrait. La répétition le vérifie (`update-rollback-removed-stays-out`).
+2. Relancer `create-tenant.sh` de la version précédente : il réécrit `authenticated_emails` à son ancien chemin et `oauth2.cfg`.
+3. `up -d` sur son image, puis `seed-team.sh`.
+
+Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` s'arrête tant que `live/grants.json` est là. Il dit quoi faire : recopier ce fichier sur `members/grants.json` si des rôles ont changé, puis le renommer en `grants.json.moved-to-members`. Il ne choisit jamais en silence.
+
+Les personnes retirées pendant que l'ancienne version tournait perdent l'accès, mais leurs connexions ne sont pas effacées, car l'ancienne version ne tient pas le relevé. Une fois la nouvelle version démarrée, l'écran Réglages > Membres les liste parmi les personnes « sans rôle, connexions non effacées » (champ `unerased`). Les retirer de nouveau enregistre le retrait et lance l'effacement. C'est le même geste qu'après un retrait que le service n'a pas pu enregistrer (`erasure: 'not-recorded'` suivi d'un redémarrage). Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.

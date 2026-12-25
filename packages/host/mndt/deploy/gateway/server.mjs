@@ -83,6 +83,50 @@ const GATEWAY_SECRET = (() => {
 })()
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
+// The members service (contrat-membres.md): the only writer of the role table
+// and of the sign-in list. A role change from the page goes there, signed with
+// a key the workbench does not hold, never to the workbench. Unset: the API's
+// own answer (an authority, or 503 no-authority), as before.
+const MEMBERS_URL = (process.env.MEMBERS_URL ?? '').replace(/\/$/, '')
+const MEMBERS_KEY = (() => {
+  const path = process.env.MEMBERS_KEY_FILE ?? ''
+  if (path === '') return ''
+  try { return readFileSync(path, 'utf8').trim() } catch { return '' }
+})()
+// The page's own origin (https://<domain>): a role change comes from it, or from nowhere.
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN ?? '').replace(/\/$/, '')
+const MEMBERS_TIMEOUT_MS = Number(process.env.MEMBERS_TIMEOUT_MS ?? 10_000)
+// A subject, a role and a name: a role change never needs more.
+const MAX_MEMBERS_BODY = 4096
+const MEMBERS_ROUTES = new Map([['/members/grant', '/grant'], ['/members/revoke', '/revoke']])
+
+/**
+ * One spelling of an API path for every comparison that decides a route, the
+ * same as the API's (src/identity.ts canonicalPath): percent escapes decoded
+ * (twice at most), lower case, backslashes as slashes, empty and « . »
+ * segments dropped, « .. » resolved.
+ * @param {string} raw - the path as received. @returns {string} its canonical form.
+ */
+function canonicalPath(raw) {
+  let path = raw
+  for (let round = 0; round < 3; round += 1) {
+    let decoded
+    try { decoded = decodeURIComponent(path) } catch { break }
+    if (decoded === path) break
+    path = decoded
+  }
+  const segments = []
+  for (const segment of path.toLowerCase().replaceAll('\\', '/').split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') { segments.pop(); continue }
+    segments.push(segment)
+  }
+  return `/${segments.join('/')}`
+}
+
+/** The headers of a call the gateway makes in its own name (src/identity.ts GATEWAY_OWN_HEADERS). */
+const GATEWAY_OWN_HEADERS = { time: 'x-mndt-gateway-time', proof: 'x-mndt-gateway-proof' }
+
 /** Sessions this gateway opened, keyed by its own cookie value. */
 const sessions = new Map()
 /** Shell targets per identity, so a page load does not ask every time. */
@@ -382,9 +426,24 @@ const server = createServer((req, res) => {
 function serve(req, res) {
   // A browser never speaks for the gateway.
   delete req.headers[GATEWAY_SECRET_HEADER]
+  delete req.headers[GATEWAY_OWN_HEADERS.time]
+  delete req.headers[GATEWAY_OWN_HEADERS.proof]
   const url = new URL(req.url ?? '/', 'http://gateway')
   if (url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`)) {
     const rest = url.pathname.slice(API_PREFIX.length) || '/'
+    // Each decision on the canonical path: a trailing slash, a doubled one, an escape or
+    // a change of case never takes a request round it.
+    const route = canonicalPath(rest)
+    // Said to the API by this gateway alone, after the members service applied a change.
+    if (route === '/members/applied') {
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ error: 'not found' }))
+      return
+    }
+    if (MEMBERS_URL !== '' && req.method === 'POST' && MEMBERS_ROUTES.has(route)) {
+      void relayMemberChange(req, res, MEMBERS_ROUTES.get(route))
+      return
+    }
     // Only the approvals connector, inside the workbench, names the agent run a
     // card belongs to: a browser that sends it could file a card in the thread
     // of another channel's turn.
@@ -493,6 +552,134 @@ function serve(req, res) {
     return
   }
   forward(req, res, WORKBENCH, `${shellPath}${url.search}`)
+}
+
+/**
+ * The signature of a request to the members service (src/members/service.ts,
+ * membersSignature): method, path, identity, time, nonce, each on its line, then the body.
+ * @param parts - what is signed besides the body. @param body - the body bytes.
+ * @returns the HMAC-SHA256, hexadecimal.
+ */
+function membersSignature(parts, body) {
+  return createHmac('sha256', MEMBERS_KEY)
+    .update(`mndt-members/1\n${parts.method}\n${parts.path}\n${parts.identity}\n${parts.time}\n${parts.nonce}\n`)
+    .update(body)
+    .digest('hex')
+}
+
+/**
+ * @param res - outgoing response. @param status - HTTP status. @param body - JSON body.
+ */
+function answerJson(res, status, body) {
+  if (res.headersSent || res.destroyed) return
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+/**
+ * A role change from the page, to the members service. Refused unless it comes
+ * from the page itself (same origin), as JSON, small, from a proven person; then
+ * signed (method, path, identity, time, a nonce, the body) and relayed. Once
+ * applied, the API is told, to journal it and tidy what the person leaves.
+ * @param req - incoming request, its body read. @param res - outgoing response.
+ * @param target - /grant or /revoke.
+ */
+async function relayMemberChange(req, res, target) {
+  if (PUBLIC_ORIGIN === '' || MEMBERS_KEY === '') {
+    answerJson(res, 503, { code: 'members-unconfigured', error: 'the members service is not configured on this gateway' })
+    return
+  }
+  const fetchSite = firstHeader(req.headers['sec-fetch-site'])
+  if (firstHeader(req.headers.origin) !== PUBLIC_ORIGIN || (fetchSite !== '' && fetchSite !== 'same-origin')) {
+    answerJson(res, 403, { code: 'cross-origin', error: 'a role change comes from the team page itself' })
+    return
+  }
+  const type = firstHeader(req.headers['content-type']).split(';')[0].trim().toLowerCase()
+  if (type !== 'application/json') {
+    answerJson(res, 415, { code: 'not-json', error: 'a role change is sent as JSON' })
+    return
+  }
+  const body = req.bufferedBody ?? Buffer.alloc(0)
+  if (body.length > MAX_MEMBERS_BODY) {
+    answerJson(res, 413, { code: 'too-large', error: 'the request is too large' })
+    return
+  }
+  const raw = firstHeader(req.headers['x-forwarded-email']).trim()
+  if (raw === '' || !/^[\x21-\x7e]+$/.test(raw)) {
+    answerJson(res, 401, { code: 'no-identity', error: 'no proven identity' })
+    return
+  }
+  const identity = raw.trim().toLowerCase()
+  const time = String(Date.now())
+  const nonce = randomUUID()
+  const signature = membersSignature({ method: 'POST', path: target, identity, time, nonce }, body)
+  let status
+  let answer
+  try {
+    const response = await fetch(`${MEMBERS_URL}${target}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-mndt-members-identity': identity,
+        'x-mndt-members-time': time,
+        'x-mndt-members-nonce': nonce,
+        'x-mndt-members-signature': signature,
+      },
+      body,
+      signal: AbortSignal.timeout(MEMBERS_TIMEOUT_MS),
+    })
+    status = response.status
+    answer = await response.json().catch(() => ({}))
+  } catch (error) {
+    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+    // Only a connection never made says nothing changed: once the request may have reached
+    // the service, the state is unknown (the workbench follows whatever it did, members/changes.ts).
+    const cause = error instanceof Error && typeof error.cause === 'object' && error.cause !== null ? error.cause.code : undefined
+    const neverSent = !timedOut && (cause === 'ECONNREFUSED' || cause === 'ENOTFOUND' || cause === 'EAI_AGAIN')
+    answerJson(res, timedOut ? 504 : 502, timedOut
+      ? { code: 'members-timeout', state: 'unknown', error: 'the members service did not answer in time: the change may be done; read the members again to see what holds' }
+      : neverSent
+        ? { code: 'members-unreachable', state: 'unchanged', error: 'the members service is unreachable: nothing changed' }
+        : { code: 'members-unreachable', state: 'unknown', error: 'the members service broke off: the change may be done; read the members again to see what holds' })
+    return
+  }
+  if ((status === 200 || status === 202) && typeof answer === 'object' && answer !== null && typeof answer.member === 'object' && answer.member !== null) {
+    answer = { ...answer, recorded: await tellApplied(identity, answer) }
+  }
+  answerJson(res, status, answer)
+}
+
+/**
+ * Tell the API a role change was applied: its follower journals it and tidies what a
+ * person who leaves leaves behind, from the members service's ledger, now rather than
+ * at its next pass. Its own check: the table must say the same.
+ * @param identity - who made the change. @param applied - the members service's answer.
+ * @returns whether the API took it.
+ */
+async function tellApplied(identity, applied) {
+  if (GATEWAY_SECRET === '') return false
+  const body = JSON.stringify({ subject: applied.member.subject, before: applied.before ?? null, after: applied.member.role ?? null })
+  const time = String(Date.now())
+  // In its own name: the secret it adds to what it relays does not open this route.
+  const proof = createHmac('sha256', GATEWAY_SECRET).update(`mndt-gateway-own/1\n/members/applied\n${time}\n${identity}\n`).update(body).digest('hex')
+  try {
+    const response = await fetch(`${API.replace(/\/$/, '')}/members/applied`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-email': identity,
+        [GATEWAY_SECRET_HEADER]: GATEWAY_SECRET,
+        [GATEWAY_OWN_HEADERS.time]: time,
+        [GATEWAY_OWN_HEADERS.proof]: proof,
+      },
+      body,
+      signal: AbortSignal.timeout(MEMBERS_TIMEOUT_MS),
+    })
+    // True once journalled and tidied; false while the workbench's follower still has it to do.
+    return response.status === 200 && (await response.json().catch(() => ({}))).recorded === true
+  } catch {
+    return false
+  }
 }
 
 server.on('upgrade', (req, socket, head) => {

@@ -190,16 +190,13 @@ describe.skipIf(unavailable !== undefined)('the domains (memory PR 3): the catal
   let db: TestMemoryBase
   let memory: TeamMemory
   let api: ReturnType<typeof createMndtApi>
-  let files: { catalog: string; grants: string }
+  let files: { catalog: string; members: string }
   beforeAll(async () => {
     db = await startMemoryBase()
     expect(db.migrate().status).toBe(0)
     const dir = mkdtempSync(join(tmpdir(), 'mndt-memdomains-'))
     writeFileSync(join(dir, 'app'), db.appPassword)
-    files = { catalog: join(dir, 'domains.json'), grants: join(dir, 'grants.json') }
-    writeFileSync(files.grants, JSON.stringify({ grants: [
-      { subject: owner, role: 'owner', domains: [], domainsVersion: 0 }, { subject: viewer, role: 'viewer' }, { subject: 'adm@datanalysis.re', role: 'admin' },
-    ] }))
+    files = { catalog: join(dir, 'domains.json'), members: join(dir, 'member-domains.json') }
     memory = TeamMemory.fromEnv({ MNDT_MEMORY_HOST: db.host, DSH_MNDT_ORG_SLUG: 'datanalysis', MNDT_MEMORY_APP_FILE: join(dir, 'app') }, () => undefined) as TeamMemory
     const service = new WorkbenchService({ store: new MemoryStore() })
     expect(await memory.start(async () => [], () => undefined, quick)).toEqual({ ok: true })
