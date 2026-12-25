@@ -11,7 +11,7 @@ import {
 import type { Message, PriceGrid, Verdict } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
-import { TurnScheduler } from '../src/turns.ts'
+import { TurnScheduler, TurnStopped } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -438,6 +438,24 @@ describe('a coordinated turn stopped midway', () => {
     expect(turn?.steps?.map(step => step.role)).toEqual(['author'])
     expect(turn?.eur).toBe(1)
     expect(spentThisMonth((await b.service.snapshot()).messages ?? [], author, new Date().toISOString())).toBe(1)
+  })
+
+  it('what the call cut by the stop had used counts too, for the agent that made it', async () => {
+    const b = bench()
+    const { author, verifier, channel } = await team(b)
+    await b.call('POST', `/channels/${channel}/coordination`, 'owner', { mode: 'author-verifier', author, verifier })
+    b.engine.before = (input) => {
+      if (!input.turnId.endsWith('-v')) return
+      b.turns.stop({ channelId: channel, agentId: author })
+      throw new TurnStopped({ input: 100_000, output: 0 })
+    }
+    const { asked } = await ask(b, channel, '@auteur fais le point')
+    const turn = asked?.turns?.[0]
+    expect(turn?.status).toBe('cancelled')
+    expect(turn?.steps?.[1]).toMatchObject({ role: 'verifier', agentId: verifier, verdict: 'skipped', notes: ['tour arrêté'], eur: 0.3 })
+    expect(turn?.eur).toBe(1.3)
+    const messages = (await b.service.snapshot()).messages ?? []
+    expect([author, verifier].map(id => spentThisMonth(messages, id, new Date().toISOString()))).toEqual([1, 0.3])
   })
 })
 

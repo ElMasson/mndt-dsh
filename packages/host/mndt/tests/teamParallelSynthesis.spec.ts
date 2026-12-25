@@ -4,7 +4,7 @@ import type { Channel, Message, PriceGrid } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import type { MissionRunner } from '../src/api.ts'
 import { Refusal } from '../src/core/index.ts'
-import { SYNTHESIS_NOT_RUN, TurnBudgetReached, TurnScheduler } from '../src/turns.ts'
+import { SYNTHESIS_NOT_RUN, TurnBudgetReached, TurnScheduler, TurnStopped } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -273,7 +273,7 @@ describe('« en parallèle puis synthèse »: a turn', () => {
     b.engine.before = (input) => {
       if (!input.turnId.endsWith('-w2')) return
       b.turns.stop({ channelId: channel, agentId: synthesizer })
-      throw new Error('turn stopped')
+      throw new TurnStopped({ input: 0, output: 0 })
     }
     const { asked, replies } = await ask(b, channel, '@synthese fais le point')
     const turn = asked?.turns?.[0]
