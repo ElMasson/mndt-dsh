@@ -153,6 +153,8 @@ export class TaskScheduler {
   readonly #running = new Map<string, Promise<void>>()
   /** The agents with a run going on. */
   readonly #busyAgents = new Set<string>()
+  /** The runs at their engine, by task: whose they are, and how to stop them. */
+  readonly #engines = new Map<string, { readonly requester: string; readonly controller: AbortController }>()
   #ticking = false
   #purgedOn: string | undefined
   /** The reasons said today: once a day each. */
@@ -272,6 +274,32 @@ export class TaskScheduler {
     if (await mark) return { runId }
     const now = (await service.snapshot()).schedules?.find(candidate => candidate.id === id && candidate.deletedAt === undefined)
     return { refused: now === undefined ? 'gone' : 'schedule-running' }
+  }
+
+  /**
+   * A person left the space: their tasks' runs at their engine stop now (each is
+   * published as stopped, its spend counted), and their active tasks not running
+   * are paused (« requester-left »); one that was running is paused by the next
+   * pass, as any task whose requester is gone.
+   * @param subject - the person.
+   * @returns how many runs were stopped and tasks paused.
+   */
+  async stopRequester(subject: string): Promise<{ readonly stopped: number; readonly paused: number }> {
+    const who = subject.toLowerCase()
+    let stopped = 0
+    for (const run of this.#engines.values()) {
+      if (run.requester !== who) continue
+      run.controller.abort()
+      stopped += 1
+    }
+    const { service } = this.#options
+    let paused = 0
+    for (const schedule of (await service.snapshot()).schedules ?? []) {
+      if (schedule.deletedAt !== undefined || schedule.state !== 'active' || schedule.requestedBy.toLowerCase() !== who) continue
+      if (this.#running.has(schedule.id)) continue
+      if (await service.pauseScheduleBecause(schedule.id, 'requester-left') !== undefined) paused += 1
+    }
+    return { stopped, paused }
   }
 
   /**
@@ -413,6 +441,9 @@ export class TaskScheduler {
       // Its bound is reserved for as long as it runs: a conversation's turn of the same agent sees it.
       release = reserveSpend(agent.id, schedule.eurPerRun)
       ran = { actor: schedule.requestedBy, channelId: channel.id }
+      // Stoppable while it runs: its requester leaving the space stops it (stopRequester).
+      const controller = new AbortController()
+      this.#engines.set(id, { requester: schedule.requestedBy.toLowerCase(), controller })
       const output = await engine.run({
         turnId: runId,
         runId,
@@ -429,8 +460,8 @@ export class TaskScheduler {
         ...(read === undefined ? {} : { read }),
         servers: read !== undefined ? [...read.keys()].sort() : schedule.destination.kind === 'lane' ? [...agent.connectors].sort() : turnServers(agent, channel),
         budget: { eur: schedule.eurPerRun, price },
-        signal: new AbortController().signal,
-      })
+        signal: controller.signal,
+      }).finally(() => { if (this.#engines.get(id)?.controller === controller) this.#engines.delete(id) })
       // The route it played on answered: its mark, if any, is lifted (turns.ts).
       await service.clearRouteUnreachable(route)
       const eur = output.tokens === undefined ? undefined : eurOf(output.tokens, price)

@@ -183,8 +183,8 @@ export interface MndtApiOptions {
   readonly connections?: PersonalConnections
   /** Agent turns of mentions; without it, a mention queues a turn nobody runs. */
   readonly turns?: TurnScheduler
-  /** Runs a task by hand (POST /schedules/:id/run). */
-  readonly tasks?: Pick<TaskScheduler, 'launch'>
+  /** Runs a task by hand (POST /schedules/:id/run); stops a departed member's runs (POST /members/applied). */
+  readonly tasks?: Pick<TaskScheduler, 'launch'> & Partial<Pick<TaskScheduler, 'stopRequester'>>
   /** The organisation the top bar names: its name, its slug and, when declared, its environment (prod, preprod). */
   readonly org?: { readonly name: string; readonly slug: string; readonly env?: string }
   /** The instance's owner (create-tenant.sh --owner): never removed nor demoted from the screen. */
@@ -2888,6 +2888,34 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             domainsCleared = false
           }
         }
+        // A person who leaves starts nothing more and leaves nothing running: their
+        // turns waiting or running stop (turns.ts reads their role again at each
+        // step, so one that slips through stops there), their tasks' runs stop and
+        // their tasks pause, their computer is turned off. Each said when it fails.
+        let stopped: Record<string, unknown> | undefined
+        if (after === undefined) {
+          const turnsStopped = options.turns?.stop({ author: subject }) ?? 0
+          let tasks: { readonly stopped: number; readonly paused: number } | 'failed' | undefined
+          if (options.tasks?.stopRequester !== undefined) {
+            tasks = await options.tasks.stopRequester(subject).catch((error: unknown) => {
+              warnInternal(`mndt: the tasks of ${subject}, who left, could not be stopped (${error instanceof Error ? error.name : 'error'}): the next pass pauses them`)
+              return 'failed' as const
+            })
+          }
+          let computer: 'off' | 'failed' | undefined
+          const machines = options.machines
+          if (machines !== undefined) {
+            computer = await fetch(`${machines.baseUrl.replace(/\/$/, '')}/pcs/stop`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-machine-token': machines.token },
+              body: JSON.stringify({ identity: subject }),
+              // Its container removed, nothing more: never as long as a start (the gateway waits on this answer).
+              signal: AbortSignal.timeout(Math.min(machines.timeoutMs ?? MACHINE_CALL_MS, 15_000)),
+            }).then(answer => (answer.ok ? 'off' as const : 'failed' as const), () => 'failed' as const)
+            if (computer === 'failed') warnInternal(`mndt: the computer of ${subject}, who left, could not be turned off: it stops when idle`)
+          }
+          stopped = { turns: turnsStopped, ...(tasks === undefined ? {} : { tasks }), ...(computer === undefined ? {} : { computer }) }
+        }
         if (after === undefined && options.connections !== undefined) {
           try {
             const removed = await options.connections.vault.removeMember(subject)
@@ -2898,7 +2926,11 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
             await service.recordConnection(subject, '*', 'removal-failed')
           }
         }
-        return respond(200, { recorded: true, ...(domainsCleared === undefined ? {} : { domainsCleared }) })
+        return respond(200, {
+          recorded: true,
+          ...(domainsCleared === undefined ? {} : { domainsCleared }),
+          ...(stopped === undefined ? {} : { stopped }),
+        })
       }
 
       if (request.method === 'POST' && (path === '/members/grant' || path === '/members/revoke')) {

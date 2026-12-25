@@ -721,3 +721,30 @@ describe('a task\'s run reads the team\'s memory (memory PR 2)', () => {
     expect([published?.mission?.status, published?.mission?.memoryUnavailable]).toEqual(['done', true])
   })
 })
+
+describe('a requester who leaves the space (POST /members/applied)', () => {
+  it('their run at its engine is stopped, their other active tasks pause; nothing for someone else', async () => {
+    const b = await bench()
+    const running = await b.approve()
+    const waiting = await b.approve({ title: 'Point hebdo', cadence: { every: 'day', at: '18:00' } })
+    let release = (): void => undefined
+    b.engine.hold = new Promise((resolve) => { release = resolve })
+    b.set(reunion(26, 8, 2))
+    await b.tasks.tick()
+    await until(() => b.engine.runs.length === 1)
+    expect(await b.tasks.stopRequester(viewer)).toEqual({ stopped: 0, paused: 0 })
+    expect(b.engine.runs[0]?.signal.aborted).toBe(false)
+    expect(await b.tasks.stopRequester(operator.toUpperCase())).toEqual({ stopped: 1, paused: 1 })
+    expect(b.engine.runs[0]?.signal.aborted).toBe(true)
+    expect(await b.schedule(waiting.id)).toMatchObject({ state: 'paused', pausedBecause: 'requester-left' })
+    // The running one is not cut under its run: the next pass pauses it, its requester gone.
+    expect((await b.schedule(running.id))?.state).toBe('active')
+    release()
+    await b.tasks.settled()
+    b.setGrants([{ subject: owner, role: 'owner' }])
+    b.set(reunion(26, 8, 3))
+    await b.pass()
+    expect(await b.schedule(running.id)).toMatchObject({ state: 'paused', pausedBecause: 'requester-left' })
+    expect(b.engine.runs).toHaveLength(1)
+  })
+})

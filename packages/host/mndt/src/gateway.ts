@@ -403,6 +403,16 @@ export class WorkbenchGateway extends TypertRemoteService {
       traceKeys: async (actor: string) => [...held.secrets, ...(actor === '' ? [] : await keysOf(vault, actor))],
       // The space's own accounts: a connector mounted for the space (its descriptor).
       spaceServer: configuredInSpace(dirname(this.statePath)),
+      // On a team instance, a turn whose author left the space neither starts nor goes on
+      // (a member removed from the page). An unreadable table is no departure.
+      ...(this.proxyUserHeader === undefined || this.proxyUserHeader === ''
+        ? {}
+        : {
+          authorHolds: async (subject: string) => {
+            const table = await this.grants.grants()
+            return !table.ok || roleOf(table.grants, subject.trim().toLowerCase()) !== undefined
+          },
+        }),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
     const tasks = new TaskScheduler({
