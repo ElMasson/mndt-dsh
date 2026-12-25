@@ -14,11 +14,12 @@ import type { Message, PriceGrid, Schedule, ScheduleProposal, TurnMemory } from 
 import { createMndtApi, scheduleSpentThisMonth } from '../src/api.ts'
 import type { GrantSource } from '../src/policy.ts'
 import { CUT_BY_RESTART_TEXT, IN_FLIGHT_SENTENCE, MAX_PARALLEL_RUNS, NO_RUN_TEXT, slotsOf, TaskScheduler } from '../src/task-runs.ts'
-import { TurnScheduler } from '../src/turns.ts'
+import { CONNECTIONS_UNVERIFIED_SENTENCE, TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 import { reservedFor } from '../src/spend-reservations.ts'
 import { parseModelRoles, readModelRoles } from '../src/model-roles.ts'
 import type { ModelRolesRead } from '../src/model-roles.ts'
+import { VaultUnavailable } from '../src/connections/vault.ts'
 
 const ZONE = 'Indian/Reunion'
 const owner = 'duke@datanalysis.re'
@@ -455,10 +456,16 @@ describe('the ceiling, with what is in flight', () => {
     expect(b.lines.some(line => line.includes(IN_FLIGHT_SENTENCE))).toBe(true)
     release()
     await turns.settled()
-    // The turn ended: the slot's run is owed and runs at the next pass.
+    // Written on the task, once, with its reason: the screen says « En attente ».
+    const waiting = (await b.schedule((await b.service.snapshot()).schedules?.[0]?.id ?? ''))?.waiting
+    expect(waiting).toMatchObject({ slotAt: reunion(26, 8, 0).toISOString(), reason: 'in-flight' })
+    // The turn ended: the slot's run is owed and runs at the next pass, after a restart too.
     b.set(reunion(26, 8, 2))
-    await b.pass()
+    const restarted = b.scheduler()
+    await restarted.tick()
+    await restarted.settled()
     expect(b.engine.runs).toHaveLength(1)
+    expect((await b.schedule((await b.service.snapshot()).schedules?.[0]?.id ?? ''))?.waiting).toBeUndefined()
     expect(reservedFor(b.agent.id)).toBe(0)
   })
 })
@@ -466,10 +473,12 @@ describe('the ceiling, with what is in flight', () => {
 describe('the ceiling: read and reserved in one step (C, lot 1)', () => {
   /** A turn scheduler of the bench's agent, its engine held until `release`. */
   const heldTurns = (b: Awaited<ReturnType<typeof bench>>, extra: Partial<ConstructorParameters<typeof TurnScheduler>[0]> = {}) => {
-    const state = { ran: false, release: (): void => undefined }
+    const state = { ran: false, release: (): void => undefined, prompts: [] as string[], servers: [] as (readonly string[])[] }
     const engine: TurnEngine = {
-      run: async () => {
+      run: async (input) => {
         state.ran = true
+        state.prompts.push(input.prompt)
+        state.servers.push(input.servers)
         await new Promise<void>((resolve) => { state.release = resolve })
         return { text: 'ok', tokens: { input: 1, output: 1 } }
       },
@@ -543,7 +552,7 @@ describe('the ceiling: read and reserved in one step (C, lot 1)', () => {
     expect(turn?.status).toBe('failed')
   })
 
-  it('connections that never answer: the turn waits a bounded time, then goes on without them', async () => {
+  it('connections that never answer: the turn waits a bounded time, then goes on without them, « not verified »', async () => {
     const b = await bench()
     const never = { missing: () => new Promise<readonly string[]>(() => undefined) }
     const { turns, state } = heldTurns(b, { connections: never, connectionsWaitMs: 30 })
@@ -554,12 +563,132 @@ describe('the ceiling: read and reserved in one step (C, lot 1)', () => {
     await turns.settled()
     expect(reservedFor(b.agent.id)).toBe(0)
     const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
+    // Not verified is not missing: no field, no proposal to connect, the agent says it.
+    expect(turn?.missingConnection).toBeUndefined()
+    expect(state.prompts.at(-1)).toContain(CONNECTIONS_UNVERIFIED_SENTENCE)
+    expect(state.prompts.at(-1)).not.toContain('propose_connection')
+    expect(state.servers.at(-1)).not.toContain('attio')
+  })
+
+  it('a vault that cannot be read: the same « not verified », never « missing »', async () => {
+    const b = await bench()
+    const closed = { missing: async () => { throw new VaultUnavailable() } }
+    const { turns, state } = heldTurns(b, { connections: closed })
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await until(() => state.ran)
+    state.release()
+    await turns.settled()
+    const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
+    expect(turn?.missingConnection).toBeUndefined()
+    expect(state.prompts.at(-1)).toContain(CONNECTIONS_UNVERIFIED_SENTENCE)
+  })
+
+  it('a missing connection stays missing: named, proposed, on the turn', async () => {
+    const b = await bench()
+    const { turns, state } = heldTurns(b, { connections: { missing: async () => ['attio'] } })
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await until(() => state.ran)
+    state.release()
+    await turns.settled()
+    const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
     expect(turn?.missingConnection).toEqual(['attio'])
+    expect(state.prompts.at(-1)).toContain('propose_connection')
+    expect(state.prompts.at(-1)).not.toContain(CONNECTIONS_UNVERIFIED_SENTENCE)
+  })
+
+  it('a turn whose end cannot be written either: said to the operator, its end written again, never « running »', async () => {
+    const b = await bench()
+    const original = b.service.updateTurn.bind(b.service)
+    let refusals = 0
+    Object.assign(b.service, {
+      updateTurn: async (...args: Parameters<typeof original>) => {
+        if (refusals < 2 && (args[2].status === 'running' || args[2].status === 'failed')) { refusals += 1; throw new Error('disk full') }
+        return original(...args)
+      },
+    })
+    const warned: string[] = []
+    const { turns } = heldTurns(b, { endRetryMs: [0, 0], warn: (line: string) => { warned.push(line) } })
+    const posted = await b.service.postMessage(b.channel.id, operator, '@compta bonjour')
+    turns.launch(posted)
+    await turns.settled()
+    expect(refusals).toBe(2)
+    expect(reservedFor(b.agent.id)).toBe(0)
+    expect(warned.some(line => line.includes('its end could not be written'))).toBe(true)
+    const turn = (await b.service.messages(b.channel.id)).find(message => message.id === posted.id)?.turns?.[0]
+    expect(turn?.status).toBe('failed')
   })
 
   it('before the state is loaded, the spend is never read as zero', () => {
     const service = new WorkbenchService({ store: new MemoryStore() })
     expect(() => service.publishedSpendNow('agt_x', new Date().toISOString())).toThrow()
+  })
+})
+
+describe('a slot\'s run that waits, written on the task (C on 043416fc51)', () => {
+  /** The bench with a conversation's turn of its agent held running (it reserves 0.5 €), and a task (0.4 €). */
+  const blocked = async () => {
+    const b = await bench({ eurPerMonth: 0.6 })
+    const task = await b.approve()
+    let release!: () => void
+    const held: TurnEngine = { run: async () => { await new Promise<void>((resolve) => { release = resolve }); return { text: 'ok', tokens: { input: 1, output: 1 } } } }
+    const turns = new TurnScheduler({ service: b.service, engine: held, prices: PRICES, dataDir: '/tmp/mndt-task-runs' })
+    turns.launch(await b.service.postMessage(b.channel.id, operator, '@compta bonjour'))
+    await until(() => reservedFor(b.agent.id) > 0)
+    b.set(reunion(26, 8, 1))
+    await b.pass()
+    return { b, task, turns, release: () => { release() } }
+  }
+
+  it('written once: the passes that find it still blocked write nothing', async () => {
+    const { b, task, turns, release } = await blocked()
+    const since = (await b.schedule(task.id))?.waiting?.since
+    let reservations = 0
+    const reserve = b.service.reserveScheduleSlot.bind(b.service)
+    const wait = b.service.waitScheduleRun.bind(b.service)
+    Object.assign(b.service, {
+      reserveScheduleSlot: async (...args: Parameters<typeof reserve>) => { reservations += 1; return reserve(...args) },
+      waitScheduleRun: async (...args: Parameters<typeof wait>) => { reservations += 1; return wait(...args) },
+    })
+    for (const minute of [2, 3, 4]) {
+      b.set(reunion(26, 8, minute))
+      await b.pass()
+    }
+    expect(reservations).toBe(0)
+    expect((await b.schedule(task.id))?.waiting?.since).toBe(since)
+    const events = (await b.service.snapshot()).events.filter(event => event.action === 'schedule.waiting' && event.subject === task.id)
+    expect(events).toHaveLength(1)
+    release()
+    await turns.settled()
+  })
+
+  it('past its bound (the next slot came and went): not run, its reason on the task, the wait gone', async () => {
+    const { b, task, turns, release } = await blocked()
+    b.set(reunion(27, 9, 0))
+    await b.pass()
+    expect(b.engine.runs).toHaveLength(0)
+    const after = await b.schedule(task.id)
+    expect(after?.waiting).toBeUndefined()
+    expect(after?.notRun).toMatchObject({ slotAt: reunion(26, 8, 0).toISOString(), reason: 'in-flight' })
+    release()
+    await turns.settled()
+  })
+
+  it('a pause, a deletion or a departure ends the wait: never caught up', async () => {
+    for (const end of ['pause', 'delete', 'left'] as const) {
+      const { b, task, turns, release } = await blocked()
+      if (end === 'left') await b.service.pauseScheduleBecause(task.id, 'requester-left')
+      else await b.service.changeSchedule(task.id, end, operator)
+      const kept = ((await b.service.snapshot()).schedules ?? []).find(item => item.id === task.id)
+      expect(kept?.waiting, end).toBeUndefined()
+      release()
+      await turns.settled()
+      if (end !== 'delete') await b.service.changeSchedule(task.id, 'resume', owner)
+      b.set(reunion(26, 8, 5))
+      await b.pass()
+      expect(b.engine.runs, end).toHaveLength(0)
+    }
   })
 })
 
@@ -689,12 +818,18 @@ describe('the pauses the host makes', () => {
       expect(b.engine.runs, JSON.stringify(broken)).toHaveLength(0)
       expect(await b.schedule(task.id)).toMatchObject({ state: 'active' })
       expect((await b.schedule(task.id))?.pausedBecause).toBeUndefined()
-      // Repaired an hour later, out of its window: the run owed goes, once.
+      // Written on the task, once: a restart keeps it.
+      expect((await b.schedule(task.id))?.waiting).toMatchObject({ slotAt: reunion(26, 8, 0).toISOString(), reason: 'roles-unreadable' })
+      // Repaired an hour later, out of its window, after a restart (a new scheduler): the run owed goes, once.
       b.setGrants([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
       b.set(reunion(26, 9, 0))
-      await b.pass()
+      const restarted = b.scheduler()
+      await restarted.tick()
+      await restarted.settled()
       expect(b.engine.runs).toHaveLength(1)
-      await b.pass()
+      expect((await b.schedule(task.id))?.waiting).toBeUndefined()
+      await restarted.tick()
+      await restarted.settled()
       expect(b.engine.runs).toHaveLength(1)
     }
   })

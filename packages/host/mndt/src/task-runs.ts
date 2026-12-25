@@ -21,7 +21,7 @@
  * that reason, checked at each pass and just before its run. Deleted tasks are forgotten after TOMBSTONE_DAYS.
  */
 import { randomUUID } from 'node:crypto'
-import { ceilingRefusal, dateLine, eurOf, isLaneOf, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, turnPrompt, turnServers } from './core/index.ts'
+import { ceilingRefusal, dateLine, eurOf, isLaneOf, MAX_SCHEDULE_WAIT_MS, nextRuns, priceOf, Refusal, ROUTE_UNREACHABLE, routeKey, skillsOf, turnPrompt, turnServers } from './core/index.ts'
 import type { Agent, Channel, Message, ModelPrice, PriceGrid, Schedule, TurnMemory, WorkbenchService, WorkbenchState } from './core/index.ts'
 import { memoryFields } from './turns.ts'
 import type { GrantSource, GrantTable } from './policy.ts'
@@ -175,11 +175,6 @@ export class TaskScheduler {
   readonly #busyAgents = new Set<string>()
   /** The runs at their engine, by task: whose they are, and how to stop them. */
   readonly #engines = new Map<string, { readonly requester: string; readonly controller: AbortController; readonly at: number }>()
-  /**
-   * The tasks whose due run was held back because the roles could not be read: it runs
-   * once they can, whatever its window, and only once. In memory: a restart forgets it.
-   */
-  readonly #owed = new Set<string>()
   #ticking = false
   #purgedOn: string | undefined
   /** The reasons said today: once a day each. */
@@ -219,16 +214,19 @@ export class TaskScheduler {
           warn(`mndt: task ${schedule.id} paused: ${gone.reason}`)
           continue
         }
-        // Roles that cannot be read: nothing paused, nothing started; a run due now is owed.
+        // Roles that cannot be read: nothing paused, nothing started; a run due now waits,
+        // written on the task once (a restart keeps it, the screen says it).
         const standing = await this.#standingOf(schedule.requestedBy, table)
         if (standing.kind === 'unsure') {
-          if (slotsOf(schedule, now, timeZone).run !== undefined) this.#owed.add(schedule.id)
+          const due = slotsOf(schedule, now, timeZone).run
+          if (due !== undefined && schedule.waiting?.reason !== 'roles-unreadable') {
+            await service.waitScheduleRun(schedule.id, due.toISOString(), 'roles-unreadable')
+          }
           this.#sayDaily(now, `unsure-${schedule.id}`, `mndt: task ${schedule.id} waits: the roles cannot be read (${standing.reason}); a run due runs once they can`)
           continue
         }
         const left = standing.kind === 'gone' ? 'no longer in the role table' : requesterGone(schedule, state, table)
         if (left !== undefined) {
-          this.#owed.delete(schedule.id)
           await service.pauseScheduleBecause(schedule.id, 'requester-left')
           warn(`mndt: task ${schedule.id} paused: its requester is ${left}`)
           continue
@@ -236,11 +234,27 @@ export class TaskScheduler {
         const slots = slotsOf(schedule, now, timeZone)
         let { run, missed } = slots
         let { last } = slots
-        // A run owed since the roles could not be read: once, whatever its window.
-        if (this.#owed.has(schedule.id) && run === undefined) {
-          last ??= schedule.lastSlotAt === undefined ? undefined : new Date(schedule.lastSlotAt)
-          run = last
-          missed = Math.max(0, missed - 1)
+        // A slot's run waiting (written on the task): run once, whatever its window, once its
+        // reason is gone; several slots due make one catch-up. Past its bound, or once a later
+        // slot came and went, it is not run, said on the task.
+        const waiting = schedule.waiting
+        if (waiting !== undefined && run === undefined) {
+          const slot = new Date(waiting.slotAt)
+          if (now.getTime() - slot.getTime() >= MAX_SCHEDULE_WAIT_MS || (last !== undefined && last.getTime() > slot.getTime())) {
+            await service.endScheduleWait(schedule.id)
+            warn(`mndt: task ${schedule.id}: the run of ${waiting.slotAt} waited past its bound (${waiting.reason}), never run`)
+            // That slot is counted once, by the end of its wait.
+            if (last !== undefined && last.getTime() === slot.getTime()) missed = Math.max(0, missed - 1)
+          } else {
+            // Still blocked by a request in flight: nothing written, it waits for a later pass.
+            if (waiting.reason === 'in-flight') {
+              const pre = await this.#played(schedule, gone.agent).catch(() => undefined)
+              if (pre?.over === 'in-flight') continue
+            }
+            last ??= schedule.lastSlotAt === undefined ? undefined : new Date(schedule.lastSlotAt)
+            run = last
+            missed = Math.max(0, missed - 1)
+          }
         }
         if (last === undefined) continue
         // Its agent already running, or every place taken: the slot waits for a
@@ -251,7 +265,6 @@ export class TaskScheduler {
         if (reserved === undefined) continue
         if (missed > 0) warn(`mndt: task ${schedule.id}: ${missed} slot(s) missed, never run`)
         if (run === undefined) continue
-        this.#owed.delete(schedule.id)
         const agentId = gone.agent.id
         this.#busyAgents.add(agentId)
         const work = this.#run(reserved.id)
@@ -452,8 +465,9 @@ export class TaskScheduler {
       // slot's run is owed: it runs once they can (tick).
       const standing = await this.#standingOf(schedule.requestedBy, table)
       if (standing.kind === 'unsure') {
-        await service.clearScheduleRun(id)
-        if (byHand === undefined) this.#owed.add(id)
+        // A slot's run waits, written on the task (a restart keeps it); a run by hand just does not start.
+        if (byHand === undefined) await service.waitScheduleRun(id, schedule.lastSlotAt ?? startedAt, 'roles-unreadable')
+        else await service.clearScheduleRun(id)
         warn(`mndt: task ${id} not started: the roles cannot be read (${standing.reason})`)
         return
       }
@@ -489,14 +503,14 @@ export class TaskScheduler {
       // Another request of its agent in flight, not its spend: a slot's run is owed and runs at a
       // later pass once that request ended (never lost); a run by hand is refused, said.
       if (held !== undefined && 'refused' in held && held.refused === 'in-flight') {
-        await service.clearScheduleRun(id)
-        if (byHand === undefined) this.#owed.add(id)
-        else await service.recordScheduleRefusal(id, startedAt)
+        // One write: its mark goes and its wait is written on the task (a restart keeps it).
+        if (byHand === undefined) await service.waitScheduleRun(id, schedule.lastSlotAt ?? startedAt, 'in-flight')
+        else await service.recordScheduleRefusal(id, startedAt, false)
         this.#sayDaily(started, `in-flight-${id}`, `mndt: task ${id} ${byHand === undefined ? 'waits' : 'not run'}: ${IN_FLIGHT_SENTENCE}`)
         return
       }
       if (held === undefined || 'refused' in held || price === undefined) {
-        await service.recordScheduleRefusal(id, startedAt)
+        await service.recordScheduleRefusal(id, startedAt, byHand === undefined)
         this.#sayDaily(started, `refused-${id}`, `mndt: task ${id} not run: its agent's ceiling is reached, or its model has no price`)
         return
       }

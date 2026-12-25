@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { PriceGrid, Turn } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
-import { TurnScheduler } from '../src/turns.ts'
+import { CONNECTIONS_UNVERIFIED_SENTENCE, TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
 
 const owner = 'duke@datanalysis.re'
@@ -59,11 +59,13 @@ describe('a turn and its actor\'s personal connections', () => {
     expect(b.engine.seen[0]?.prompt).toContain('propose_connection')
   })
 
-  it('a vault that cannot be read: every catalog server is left out, the others kept', async () => {
+  it('a vault that cannot be read: every catalog server is left out, the others kept; « not verified », never « missing »', async () => {
     const b = await bench({ missing: async () => { throw new Error('closed') } })
     const turn = await b.ask()
-    expect(turn.missingConnection).toEqual(['brevo', 'qonto'])
+    expect(turn.missingConnection).toBeUndefined()
     expect(b.engine.seen[0]?.servers).toEqual(['swing'])
+    expect(b.engine.seen[0]?.prompt).toContain(CONNECTIONS_UNVERIFIED_SENTENCE)
+    expect(b.engine.seen[0]?.prompt).not.toContain('propose_connection')
   })
 
   it('not enforced: every server, no missingConnection, the prompt unchanged', async () => {

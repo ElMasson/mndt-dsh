@@ -130,12 +130,13 @@ export async function teamConnections(
 /**
  * The connections a turn needed and its actor does not hold alive (§5): the turn's
  * servers that are catalog entries, for which the actor's connection is missing,
- * expired, or unusable (the vault closed).
+ * expired, or locked (its key not loaded).
  * @param vault - the space's vault.
  * @param actor - the person the turn acts for (none: every catalog server is missing).
  * @param servers - the turn's servers (the agent's, allowed by the channel).
  * @param now - the instant.
  * @returns the missing connectors, without duplicates, in the servers' order.
+ * @throws VaultUnavailable when the vault cannot be read: not verified, never « missing ».
  */
 export async function missingConnections(
   vault: ConnectionVault,
@@ -145,9 +146,10 @@ export async function missingConnections(
 ): Promise<readonly string[]> {
   const needed = [...new Set(servers)].filter(server => connectionEntry(server) !== undefined)
   if (needed.length === 0) return []
+  // A vault that cannot be read says nothing of the actor's connections: not verified, never « missing ».
+  if (actor.trim() !== '' && !vault.usable()) throw new VaultUnavailable()
   const held = actor.trim() === '' ? new Map<string, ConnectionRecord>() : await vault.connectionsOf(actor)
-  const usable = vault.usable()
-  return needed.filter(server => !usable || held.get(server)?.locked === true || stateOf(held.get(server), now) !== 'connected')
+  return needed.filter(server => held.get(server)?.locked === true || stateOf(held.get(server), now) !== 'connected')
 }
 
 /** A writer who holds more connection files than the masking reads: refused, never masked for a part. */

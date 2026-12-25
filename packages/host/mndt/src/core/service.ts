@@ -9,7 +9,7 @@
  */
 import { DirectRefusal, Refusal } from './refusal.ts'
 import { ScheduleRefusal } from './schedule.ts'
-import type { Schedule, ScheduleCadence, ScheduleProposal } from './schedule.ts'
+import type { Schedule, ScheduleCadence, ScheduleProposal, ScheduleWaitReason } from './schedule.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { coordinationAgents, DIRECT_CARDS, emptyState, isMissionKind, needsApproval } from './types.ts'
 import type {
@@ -1422,7 +1422,8 @@ export class WorkbenchService {
       if (change === 'delete' && schedule.kind === 'briefing') throw new ScheduleRefusal('briefing-is-kept', 'le briefing de l’espace se suspend, il ne se supprime pas')
       if (change === 'delete') {
         // Kept, never served: its journal lines keep their readers.
-        const gone: Schedule = { ...schedule, state: 'paused', deletedAt: at, deletedBy: actor.trim() }
+        const { waiting: _deleted, ...kept } = schedule
+        const gone: Schedule = { ...kept, state: 'paused', deletedAt: at, deletedBy: actor.trim() }
         return {
           state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? gone : candidate)) },
           event: { at, actor: actor.trim(), action: 'schedule.deleted', subject: id, detail: schedule.title },
@@ -1433,7 +1434,8 @@ export class WorkbenchService {
       // host's reason (three failures, an agent gone), nor repeats itself.
       if (change === 'pause' && schedule.state === 'paused') return { state, event: [], value: schedule }
       if (change === 'resume' && schedule.state === 'active') return { state, event: [], value: schedule }
-      const { pausedBecause: _was, ...rest } = schedule
+      // A pause, by hand, ends a wait: the slot is not run later.
+      const { pausedBecause: _was, waiting: _wait, ...rest } = schedule
       const next: Schedule = change === 'pause'
         ? { ...rest, state: 'paused', pausedBecause: 'owner' }
         // Resumed from now: the slots that fell while it was paused are not missed, they were paused.
@@ -1489,7 +1491,8 @@ export class WorkbenchService {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
       if (schedule === undefined || schedule.state !== 'active') return { state, event: [], value: undefined }
       // A run reserved and not started (it was checked again just before) is not cut: it never began.
-      const { runningSince: _never, ...rest } = schedule
+      // A slot's run waiting goes too: a departure or a pause is never caught up.
+      const { runningSince: _never, waiting: _wait, ...rest } = schedule
       const next: Schedule = { ...rest, state: 'paused', pausedBecause: reason }
       const at = this.#at()
       return {
@@ -1576,6 +1579,51 @@ export class WorkbenchService {
     })
   }
 
+  /**
+   * A slot's run starts waiting (another request of its agent in flight, roles unreadable):
+   * written once. Already waiting: nothing written, unless its reason changed (its slot kept:
+   * several slots due make one catch-up). A paused or deleted task never waits.
+   * @param id - the task. @param slotAt - the slot due. @param reason - why it waits.
+   * @returns the task as it now is, or undefined when it cannot wait.
+   */
+  waitScheduleRun(id: string, slotAt: string, reason: ScheduleWaitReason): Promise<Schedule | undefined> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id && candidate.deletedAt === undefined)
+      if (schedule === undefined || schedule.state !== 'active') return { state, event: [], value: undefined }
+      if (schedule.waiting?.reason === reason && schedule.runningSince === undefined) return { state, event: [], value: schedule }
+      const at = this.#at()
+      // Its mark of a run reserved goes in the same write: one write when it starts waiting.
+      const { runningSince: _never, ...rest } = schedule
+      const waiting = { slotAt: schedule.waiting?.slotAt ?? slotAt, reason, since: schedule.waiting?.since ?? at }
+      const next: Schedule = { ...rest, waiting }
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at, actor: 'mndt', action: 'schedule.waiting', subject: id, detail: reason },
+        value: next,
+      }
+    })
+  }
+
+  /**
+   * A slot's run that waited past its bound: not run, said on the task, counted missed.
+   * @param id - the task. @returns the task, or undefined when it was not waiting.
+   */
+  endScheduleWait(id: string): Promise<Schedule | undefined> {
+    return this.#write((state) => {
+      const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
+      if (schedule?.waiting === undefined) return { state, event: [], value: undefined }
+      const at = this.#at()
+      const { waiting, ...rest } = schedule
+      const notRun = { slotAt: waiting.slotAt, reason: waiting.reason, at }
+      const next: Schedule = { ...rest, notRun, missed: (schedule.missed ?? 0) + 1 }
+      return {
+        state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
+        event: { at, actor: 'mndt', action: 'schedule.missed', subject: id, detail: `waited past its bound: ${waiting.reason}` },
+        value: next,
+      }
+    })
+  }
+
   /** A run launched by hand that did not start: its mark never outlives it. @param id - the task. */
   clearScheduleRun(id: string): Promise<void> {
     return this.#write((state) => {
@@ -1618,11 +1666,14 @@ export class WorkbenchService {
    * @param at - when it was refused.
    * @returns the task.
    */
-  recordScheduleRefusal(id: string, at: string): Promise<Schedule | undefined> {
+  recordScheduleRefusal(id: string, at: string, endsWait = true): Promise<Schedule | undefined> {
     return this.#write((state) => {
       const schedule = (state.schedules ?? []).find(candidate => candidate.id === id)
       if (schedule === undefined) return { state, event: [], value: undefined }
-      const { runningSince: _never, ...rest } = schedule
+      // A slot's run refused (its spend, its price) ends its wait; a run by hand refused does not.
+      const { runningSince: _never, ...kept } = schedule
+      const { waiting: _wait, ...unwaited } = kept
+      const rest = endsWait ? unwaited : kept
       const next: Schedule = { ...rest, lastRunAt: at, lastStatus: 'refused', lastReasonKind: 'refused' }
       return {
         state: { ...state, schedules: (state.schedules ?? []).map(candidate => (candidate.id === id ? next : candidate)) },
@@ -1716,7 +1767,10 @@ export class WorkbenchService {
       }
       events.push({ at, actor: 'mndt', action: 'message.posted', subject: message.id, detail: channelId })
       const failures = run.status === 'done' ? (run.counts === false ? (schedule.failures ?? 0) : 0) : run.counts === false ? (schedule.failures ?? 0) : (schedule.failures ?? 0) + 1
-      const { lastReasonKind: _was, runningSince: _running, ...rest } = schedule
+      // A slot's run published ends its wait and the last « not run »; a run by hand does not.
+      const { lastReasonKind: _was, runningSince: _running, ...kept } = schedule
+      const { waiting: _wait, notRun: _notRun, ...slotRun } = kept
+      const rest = run.counts === false ? kept : slotRun
       const next: Schedule = {
         ...rest,
         lastRunAt: run.startedAt,

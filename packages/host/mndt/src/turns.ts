@@ -294,7 +294,9 @@ export interface TurnSchedulerOptions {
    * Absent: every server runs on the space's own account, as before.
    */
   readonly connections?: { readonly missing: (actor: string, servers: readonly string[]) => Promise<readonly string[]> }
-  /** How long a turn waits for its actor's connections (tests); past it, they are all lacking. */
+  /** The waits before each new try at writing a turn's end that could not be written (tests). */
+  readonly endRetryMs?: readonly number[]
+  /** How long a turn waits for its actor's connections (tests); past it, they are not verified. */
   readonly connectionsWaitMs?: number
   /**
    * The secrets to mask in a turn's trace before it is written (traces.ts): the actor's own
@@ -426,6 +428,31 @@ export class TurnScheduler {
   }
 
   /**
+   * A turn that threw past its own handling (a read before its `try`, the write of its end):
+   * said to the operator's log, then its end written as failed, again a few times, unless it
+   * already ended. Never thrown.
+   * @param messageId - its message. @param turnId - the turn. @param error - what threw.
+   */
+  async #endUnrecorded(messageId: string, turnId: string, error: unknown): Promise<void> {
+    const failed = turnFailure(error, this.#log, `turn ${turnId}: its end could not be written`)
+    for (const wait of this.#options.endRetryMs ?? END_RETRY_MS) {
+      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+      try {
+        const message = ((await this.#options.service.snapshot()).messages ?? []).find(candidate => candidate.id === messageId)
+        const status = message?.turns?.find(candidate => candidate.id === turnId)?.status
+        if (status !== 'queued' && status !== 'running') return
+        await this.#options.service.updateTurn(messageId, turnId, {
+          status: 'failed', reason: failed.reason, reasonKind: failed.kind, finishedAt: new Date().toISOString(),
+        })
+        return
+      } catch (again: unknown) {
+        this.#log(`mndt: turn ${turnId}: its end could not be written again (${again instanceof Error ? again.name : 'error'})`)
+      }
+    }
+    this.#log(`mndt: turn ${turnId}: its end was never written; it reads « running » until a restart`)
+  }
+
+  /**
    * Queue the turns a message asks for.
    * @param message - the message just posted.
    */
@@ -448,10 +475,16 @@ export class TurnScheduler {
       void ready.then(() => { if (this.#gates.get(channelId) === ready) this.#gates.delete(channelId) })
       const settle = (): void => { this.#launched.delete(turn.id); this.#stopped.delete(turn.id) }
       const next = ready.then(() => {
-        const run = this.#queue.then(
-          () => this.#run(message.id, turn).finally(settle),
-          () => this.#run(message.id, turn).finally(settle),
-        )
+        // A turn whose end could not be written (its own read or write rejected): said to the
+        // operator, and its end written again, never « running » on the screen until a restart.
+        // Outside the queue: its tries never hold the next turns.
+        const played = (): Promise<void> => this.#run(message.id, turn)
+          .catch((error: unknown) => {
+            const ending = this.#endUnrecorded(message.id, turn.id, error).finally(() => this.#pending.delete(ending))
+            this.#pending.add(ending)
+          })
+          .finally(settle)
+        const run = this.#queue.then(played, played)
         this.#queue = run.catch(() => undefined)
         return run
       })
@@ -1303,18 +1336,27 @@ export class TurnScheduler {
     try {
       const actor = message.author.kind === 'human' ? message.author.email : ''
       if (actor !== '') ran = { actor, channelId: channel.id }
-      // The connections the turn's actor lacks: those servers are left out, and the turn says so (§5).
-      // Every catalog connection the actor lacks is left out of every step (a worker's servers too);
-      // the turn names those its agent would have used. A vault that cannot be read lacks them all.
+      // The actor's connections, three cases (C on 043416fc51): present; missing (left out, the turn
+      // names them and proposes to connect, §5); not verified (no answer in time, a vault that cannot
+      // be read): left out of every step all the same (fails closed), but never said missing, never
+      // proposed, and the agent says it could not check them.
       const catalog = CONNECTIONS.map(entry => entry.connector)
+      let unverified = false
       const lacking = new Set(this.#options.connections === undefined
         ? []
         : await boundedRead(this.#options.connections.missing(actor, catalog), this.#options.connectionsWaitMs ?? CONNECTIONS_WAIT_MS)
-          .catch(() => catalog))
-      const missing = turnServers(agent, channel).filter(server => lacking.has(server))
-      const missingSentence = missing.length === 0
-        ? ''
-        : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
+          .catch((error: unknown) => {
+            unverified = true
+            this.#log(`mndt: turn ${turn.id}: its actor's connections were not verified (${error instanceof Error ? error.name : 'error'})`)
+            return catalog
+          }))
+      const left = turnServers(agent, channel).filter(server => lacking.has(server))
+      const missing = unverified ? [] : left
+      const missingSentence = unverified && left.length > 0
+        ? `\n\nLes connexions personnelles de la personne pour qui tu agis n’ont pas pu être vérifiées : leurs outils (${left.join(', ')}) sont absents de ce tour. Ne prétends pas les avoir consultés et ne lui propose pas de se connecter ; dis-lui, mot pour mot : « ${CONNECTIONS_UNVERIFIED_SENTENCE} »`
+        : missing.length === 0
+          ? ''
+          : `\n\nConnexions personnelles manquantes de la personne pour qui tu agis : ${missing.join(', ')}. Ces outils sont absents de ce tour : ne prétends pas les avoir consultés ; dis-lui qu’il lui manque la connexion, et propose-la (propose_connection).`
       await service.updateTurn(messageId, turn.id, {
         status: 'running',
         startedAt: now,
@@ -1706,8 +1748,14 @@ export class TurnScheduler {
   }
 }
 
-/** How long a turn waits for its actor's connections: past it, they are all lacking, said by the turn. */
+/** How long a turn waits for its actor's connections: past it, they are not verified, said by the agent. */
 export const CONNECTIONS_WAIT_MS = 10_000
+
+/** The waits before each try at writing a turn's end that could not be written. */
+const END_RETRY_MS: readonly number[] = [0, 1000, 5000, 30_000]
+
+/** What the agent says when its actor's connections could not be verified for the turn. */
+export const CONNECTIONS_UNVERIFIED_SENTENCE = 'Je n’ai pas pu vérifier tes connexions pour cette réponse.'
 
 /**
  * @param read - a read that may never answer. @param ms - how long it is waited for.

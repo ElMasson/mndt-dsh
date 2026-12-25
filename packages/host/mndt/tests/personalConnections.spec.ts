@@ -181,7 +181,7 @@ describe('the vault', () => {
     expect((await vault.connectionsOf(max)).size).toBe(1)
   })
 
-  it('missingConnections: the catalog servers the actor lacks, all of them while the vault is closed', async () => {
+  it('missingConnections: the catalog servers the actor lacks; a closed vault verifies nothing (thrown, never « missing »)', async () => {
     await vault.put(lea, 'qonto', QONTO_KEY)
     expect(await missingConnections(vault, lea, ['qonto', 'brevo', 'swing', 'approvals'])).toEqual(['brevo'])
     expect(await missingConnections(vault, max, ['qonto', 'swing'])).toEqual(['qonto'])
@@ -190,7 +190,7 @@ describe('the vault', () => {
     writeFileSync(fileOf(lea, 'qonto'), '{ abîmé')
     expect(await missingConnections(vault, lea, ['qonto', 'swing'])).toEqual(['qonto'])
     keys = []
-    expect(await missingConnections(vault, lea, ['qonto', 'swing'])).toEqual(['qonto'])
+    await expect(missingConnections(vault, lea, ['qonto', 'swing'])).rejects.toBeInstanceOf(VaultUnavailable)
   })
 })
 
