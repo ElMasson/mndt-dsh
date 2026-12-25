@@ -42,10 +42,12 @@ export interface PageState {
   /**
    * Where roles are kept: « authority » when the members routes write to a team
    * authority; « file » when they come from the tenant's role file (grants.json,
-   * written by hand: the routes answer 503); « local » for a solo workstation's
-   * single owner. Only « authority » makes roles editable from the page.
+   * written by hand: the routes answer 503); « members » when that file is
+   * written by the space's members service (the gateway relays the routes to it);
+   * « local » for a solo workstation's single owner. « authority » and « members »
+   * make roles editable from the page.
    */
-  readonly rolesFrom: 'authority' | 'file' | 'local'
+  readonly rolesFrom: 'authority' | 'file' | 'members' | 'local'
   /** Whether this person may share another person's work. */
   readonly canShare: boolean
   readonly you: string

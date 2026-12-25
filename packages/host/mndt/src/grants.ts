@@ -12,6 +12,7 @@ import type { Grant } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import { readFile } from 'node:fs/promises'
 import type { GrantSource, SkippedGrant } from './policy.ts'
 import { isPlainAscii } from './core/address.ts'
+import { isShownName, rowRefusal } from './grant-rows.ts'
 
 /** Ask the team authority for its grant table. */
 export function authorityGrants(
@@ -65,16 +66,6 @@ export function localGrants(owner: string | undefined): GrantSource {
   }
 }
 
-/**
- * @param name - a display name from the role file.
- * @returns whether it can be shown as it is: one line, 1 to 80 characters, no control character.
- */
-function isShownName(name: string): boolean {
-  const shown = name.trim()
-  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
-  return shown !== '' && shown.length <= 80 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(name)
-}
-
 /** The pause before the second read of a role file that read as broken (ms). */
 const REREAD_MS = 50
 
@@ -101,21 +92,6 @@ async function readRows(path: string, warn: (message: string) => void = () => {}
   // JSON, but not an object (null, a list, a number): said as such, never « not JSON ».
   const rows = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { grants?: unknown }).grants : undefined
   return Array.isArray(rows) ? { ok: true, rows } : { ok: false, reason: `the role file ${path} has no "grants" list` }
-}
-
-/** @param row - one row of the role file. @returns why it is set aside, or undefined when it is valid. */
-function rowRefusal(row: unknown): string | undefined {
-  const subject = (row as { subject?: unknown } | null)?.subject
-  const role = asRole((row as { role?: unknown } | null)?.role)
-  if (typeof subject !== 'string' || subject.trim() === '' || role === undefined) {
-    return 'a subject (e-mail) and a role among owner, admin, operator, viewer are required'
-  }
-  if (!isPlainAscii(subject)) return 'the subject is not a plain ASCII e-mail'
-  const name = (row as { name?: unknown }).name
-  if (name !== undefined && (typeof name !== 'string' || !isShownName(name))) {
-    return 'a name is one line of 80 characters at most, without control characters'
-  }
-  return undefined
 }
 
 /** The rows last reported, per file: a set-aside row is logged once, not on every request. */

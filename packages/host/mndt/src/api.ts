@@ -34,6 +34,7 @@ import type { Headers, IdentityOptions } from './identity.ts'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { can, roleChangeRefusal, roleOf } from './policy.ts'
+import { asRole } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import { searchState } from './search.ts'
 import { MemoryRefusal } from './memory/base.ts'
 import { agentReader } from './memory/agent-reader.ts'
@@ -130,8 +131,8 @@ export interface MndtApiOptions {
     /** How long a role change waits for the authority (AUTHORITY_TIMEOUT_MS by default). */
     readonly timeoutMs?: number
   }
-  /** Where the roles come from when there is no authority (« file » by default). */
-  readonly rolesFrom?: 'file' | 'local'
+  /** Where the roles come from when there is no authority (« file » by default; « members »: the members service writes the file). */
+  readonly rolesFrom?: 'file' | 'members' | 'local'
   /** The briefing schedule file, editable from the page. */
   readonly schedulePath?: string
   /** The automation registry, editable from the page. */
@@ -2824,6 +2825,37 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
         }
       }
 
+      if (request.method === 'POST' && path === '/members/applied') {
+        // Said by the gateway alone (it refuses this path from a browser), once the members
+        // service applied a change: journalled here, and what a person who leaves takes
+        // with them is removed. Believed only when the role table already says the same.
+        if (!teamInstance) return respond(404, { error: 'not found' })
+        const denied = await authorise(identity, 'rights.write')
+        if (denied !== undefined) return denied
+        const input = parseBody(request.body)
+        const subject = typeof input.subject === 'string' && isPlainAscii(input.subject) ? input.subject.trim().toLowerCase() : ''
+        const before = asRole(input.before)
+        const after = input.after === null ? undefined : asRole(input.after)
+        if (subject === '' || (input.after !== null && after === undefined)) return respond(400, { error: 'subject and after are required', code: 'invalid-body' })
+        const table = await grants.grants()
+        if (!table.ok) return unreadableGrants(table.reason)
+        if (roleOf(table.grants, subject) !== after) {
+          return respond(409, { error: 'the role table does not say so: nothing journalled', code: 'not-applied' })
+        }
+        await service.recordRoleChange(identity, subject, { before, after, outcome: 'applied' })
+        if (after === undefined && options.connections !== undefined) {
+          try {
+            const removed = await options.connections.vault.removeMember(subject)
+            if (removed > 0) await service.recordConnection(subject, '*', 'removed-with-member')
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+            warnInternal(`mndt: the connections of a member who left could not be removed (${code}): remove their vault folder by hand`)
+            await service.recordConnection(subject, '*', 'removal-failed')
+          }
+        }
+        return respond(200, { recorded: true })
+      }
+
       if (request.method === 'POST' && (path === '/members/grant' || path === '/members/revoke')) {
         const denied = await authorise(identity, 'rights.write')
         if (denied !== undefined) return denied
@@ -2860,7 +2892,7 @@ export function createMndtApi(options: MndtApiOptions): MndtApi {
           const refusal = roleChangeRefusal(table.grants, identity, subject, next)
           if (refusal !== undefined) {
             await service.recordRoleChange(identity, subject, { before, after: next, outcome: `refused: ${refusal.reason}` })
-            return respond(refusal.status, { error: refusal.reason })
+            return respond(refusal.status, { error: refusal.reason, code: refusal.code })
           }
           let answer: { status: number; body: unknown }
           try {
