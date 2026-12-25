@@ -51,6 +51,11 @@ computer_of() { docker ps --filter "label=mndt.member=$1" --format '{{.Names}}' 
 sidecar_container() { docker ps -q --filter "label=com.docker.compose.project=$project" --filter 'label=com.docker.compose.service=machines-api' | head -1; }
 health() { for _ in $(seq 1 "$1"); do [ "$(curl -s -o /dev/null -w '%{http_code}' $base/health)" = 200 ] && return 0; sleep 2; done; return 1; }
 original=$(as_root_cat "$members" grants.json)
+# What the checks lean on exists, or they are not played: the fake model's probes, and a
+# channel with at least three agents (a help asks two peers of the one asked).
+fake=$(dirname "$0")/fake-llm.mjs
+check depart-probes-known "$(grep -q sonde-entraide "$fake" && grep -q sonde-tache "$fake" && grep -q sonde-pc-longue "$fake" && echo 1)" \
+  "fake-llm.mjs knows sonde-entraide, sonde-tache, sonde-pc-longue"
 
 # The leaver is an owner (a mission is an owner's, on a team), the stayer an operator.
 change $owner grant "{\"subject\":\"$leaver\",\"role\":\"owner\"}" >/dev/null
@@ -58,9 +63,12 @@ change $owner grant "{\"subject\":\"$stayer\",\"role\":\"operator\"}" >/dev/null
 agents=$(api $owner GET /agents | jq -c '[.agents[]? | select(.retiredAt == null) | .id]')
 handle=$(api $owner GET /agents | jq -r '[.agents[]? | select(.retiredAt == null) | .handle][0]')
 channel=$(api $owner POST /channels "{\"name\":\"recette-depart\",\"members\":[\"$leaver\",\"$stayer\"],\"agents\":$agents,\"connectors\":[]}" | jq -r '.channel.id')
+check depart-three-agents "$([ "$(jq length <<<"$agents")" -ge 3 ] && echo 1)" "agents in the channel: $(jq length <<<"$agents")"
 
 # ---- A. Removed from the page: everything of theirs stops, the other person's turn ends.
-api $leaver POST /me/machine/start '{}' >/dev/null
+api $leaver POST /me/machine/start '{}' >/dev/null; sleep 20
+# On before it is required off: a computer never started proves nothing.
+check depart-computer-was-on "$([ -n "$(computer_of $leaver)" ] && echo 1)" "their computer before the removal: « $(computer_of $leaver) »"
 task_card=$(say $leaver "@$handle sonde-tache"); sleep 20
 card=$(api $owner GET '/approvals?state=pending' | jq -r '[.approvals[]? | select(.kind == "propose_schedule")][0].id // empty')
 task=$(api $owner POST "/approvals/$card/decide" '{"decision":"approved"}' | jq -r '.schedule.id // empty')
@@ -75,8 +83,8 @@ sleep 60
 check depart-turns-stopped "$([ "$(turn_status "$running")" = cancelled ] && [ "$(turn_status "$queued")" = cancelled ] && echo 1)" \
   "revoke $removed; running $(turn_status "$running"), queued $(turn_status "$queued") (task card asked by $task_card)"
 check depart-other-turn-ends "$([ "$(turn_status "$other")" = done ] && echo 1)" "the stayer's turn in the same channel: $(turn_status "$other")"
-task_state=$(api $owner GET /schedules | jq -r --arg t "$task" '[.schedules[]? | select(.id == $t) | "\(.state) \(.pausedBecause // "")"][0] // "none"')
-check depart-task-stopped "$([ "$task_state" = 'paused requester-left' ] && echo 1)" "their task: $task_state"
+task_state=$(api $owner GET /schedules | jq -r --arg t "$task" '[.schedules[]? | select(.id == $t) | "\(.state) \(if has("pausedBecause") then .pausedBecause else "NO-pausedBecause-FIELD" end)"][0] // "none"')
+check depart-task-stopped "$([ "$task_state" = 'paused requester-left' ] && echo 1)" "their task (the field pausedBecause served): $task_state"
 mission_state=$(api $owner GET /missions | jq -r --arg m "$mission" '[.missions[]? | select(.id == $m) | .state][0] // "none"')
 check depart-mission-stopped "$([ "$mission_state" = failed ] || [ "$mission_state" = cancelled ] && echo 1)" "their mission $mission: $mission_state"
 check depart-computer-off "$([ -z "$(computer_of $leaver)" ] && echo 1)" "their computer: « $(computer_of $leaver) »"
@@ -88,6 +96,9 @@ check depart-computer-stays-off "$([ -z "$(computer_of $leaver)" ] && echo 1)" "
 change $owner grant "{\"subject\":\"$leaver\",\"role\":\"owner\"}" >/dev/null; sleep 2
 helped=$(say $leaver "@$handle sonde-entraide sonde-lente")
 sleep 20
+# Under way before the removal: a help never asked proves nothing.
+help_before=$(state_json | jq -r --arg m "$helped" '[.messages[]? | select(.id == $m) | .turns[0].help.state // "none"][0] // "none"')
+check depart-help-was-under-way "$([ "$help_before" = asked ] || [ "$help_before" = advising ] && echo 1)" "the help before the removal: $help_before"
 change $owner revoke "{\"subject\":\"$leaver\"}" >/dev/null
 sleep 40
 help_json=$(state_json | jq -c --arg m "$helped" '[.messages[]? | select(.id == $m)][0] // {}')
@@ -96,13 +107,15 @@ check depart-help-stops "$([ "$(turn_status "$helped")" = cancelled ] && grep -q
 
 # ---- C. The table empty: nothing stops, nothing starts; repaired, the departure meanwhile applies.
 change $owner grant "{\"subject\":\"$leaver\",\"role\":\"owner\"}" >/dev/null; sleep 2
-api $leaver POST /me/machine/start '{}' >/dev/null
+api $leaver POST /me/machine/start '{}' >/dev/null; sleep 20
+check depart-empty-computer-was-on "$([ -n "$(computer_of $leaver)" ] && echo 1)" "their computer before the table is emptied: « $(computer_of $leaver) »"
 held=$(say $stayer "@$handle sonde-attente-60")
 waiting=$(say $stayer "@$handle ensuite")
 sleep 5
 put_table '{"grants":[]}'; ledger_removal "$leaver"; pass
-check depart-empty-stops-nothing "$([ -n "$(computer_of $leaver)" ] && [ "$(turn_status "$held")" != cancelled ] && echo 1)" \
-  "table empty: the leaver's computer « $(computer_of $leaver) », the turn under way $(turn_status "$held")"
+held_status=$(turn_status "$held")
+check depart-empty-stops-nothing "$([ -n "$(computer_of $leaver)" ] && { [ "$held_status" = running ] || [ "$held_status" = done ]; } && echo 1)" \
+  "table empty: the leaver's computer « $(computer_of $leaver) », the turn under way $held_status (running or done required)"
 sleep 30
 check depart-empty-starts-nothing "$([ "$(turn_status "$waiting")" = cancelled ] && grep -q 'ne peuvent pas être lus' <<<"$(turn_reason "$waiting")" && echo 1)" \
   "the turn waiting: $(turn_status "$waiting") « $(turn_reason "$waiting") »"
@@ -114,6 +127,7 @@ check depart-repaired-starts "$([ "$(turn_status "$again")" = done ] && echo 1)"
 # ---- D. A restart between the stop of the work and that of the computer.
 change $owner grant "{\"subject\":\"$leaver\",\"role\":\"owner\"}" >/dev/null; sleep 2
 api $leaver POST /me/machine/start '{}' >/dev/null; sleep 20
+check depart-restart-computer-was-on "$([ -n "$(computer_of $leaver)" ] && echo 1)" "their computer before the restart: « $(computer_of $leaver) »"
 sidecar=$(sidecar_container)
 docker pause "$sidecar" >/dev/null       # its /pcs/stop hangs: the follower is in the computers' phase
 change $owner revoke "{\"subject\":\"$leaver\"}" >/dev/null

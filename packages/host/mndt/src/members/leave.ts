@@ -15,11 +15,19 @@ export interface Leaving {
   readonly missions?: { stop(filter: { readonly createdBy: string; readonly before?: number }): number }
   readonly tasks?: { stopRequester(subject: string, before?: number): Promise<{ readonly stopped: number; readonly paused: number }> }
   readonly machines?: { readonly baseUrl: string; readonly token: string; readonly timeoutMs?: number }
+  /** Their pending cards that engaged them alone, closed (core/service.ts closeCardsOfRequester): a departure only. */
+  readonly cards?: { closeCardsOfRequester(subject: string): Promise<readonly unknown[]> }
   readonly warn: (line: string) => void
 }
 
 /** At most this long for a computer to stop: its container removed, nothing more. */
 const COMPUTER_STOP_MS = 15_000
+
+/**
+ * Why a person's work stops: they left (gone), or they hold the Lecteur's role now and
+ * write no more (viewer: their cards stay, the team's to decide or theirs to reject).
+ */
+export type StopReason = 'gone' | 'viewer'
 
 /** How a departure stops things: the work first, for everyone, then the computers. */
 export interface Stopping {
@@ -28,9 +36,11 @@ export interface Stopping {
    * role table was read): their turns, their missions, their tasks' runs; their tasks pause.
    * Throws when a part could not: tried again.
    */
-  work(subject: string, before: number): Promise<void>
+  work(subject: string, before: number, why?: StopReason): Promise<void>
   /** Turn their computer off. Throws when it could not: tried again. */
   computer?(subject: string): Promise<void>
+  /** A person who left: close their pending cards that engaged them alone. Throws when it could not: tried again. */
+  cards?(subject: string): Promise<void>
 }
 
 /**
@@ -40,7 +50,7 @@ export interface Stopping {
 export function stopWhatTheyStarted(parts: Leaving): Stopping {
   const machines = parts.machines
   return {
-    async work(subject, before) {
+    async work(subject, before, why = 'gone') {
       const turns = parts.turns?.stop({ author: subject, before }) ?? 0
       const missions = parts.missions?.stop({ createdBy: subject, before }) ?? 0
       let tasks = ''
@@ -54,10 +64,19 @@ export function stopWhatTheyStarted(parts: Leaving): Stopping {
         }
       }
       if (turns > 0 || missions > 0 || tasks !== '') {
-        parts.warn(`mndt members: ${subject} left: ${turns} turn(s) stopped, ${missions} mission(s) stopped${tasks}`)
+        const what = why === 'gone' ? 'left' : 'holds the Lecteur role now'
+        parts.warn(`mndt members: ${subject} ${what}: ${turns} turn(s) stopped, ${missions} mission(s) stopped${tasks}`)
       }
       if (failed !== undefined) throw new Error(`${failed} could not be stopped`)
     },
+    ...(parts.cards === undefined
+      ? {}
+      : {
+        async cards(subject: string) {
+          const closed = await (parts.cards as NonNullable<Leaving['cards']>).closeCardsOfRequester(subject)
+          if (closed.length > 0) parts.warn(`mndt members: ${subject} left: ${closed.length} card(s) of theirs closed`)
+        },
+      }),
     ...(machines === undefined
       ? {}
       : {

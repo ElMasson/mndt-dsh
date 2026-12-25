@@ -357,7 +357,7 @@ describe('« Mon ordinateur » through the API', { timeout: 30_000 }, () => {
       service: new WorkbenchService({ store: new MemoryStore() }),
       runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
       identity: { tokens: Object.fromEntries(people.map(user => [user, { user }])) },
-      grants: { grants: async () => ({ ok: true, grants: [{ subject: people[0] ?? '', role: 'owner' }, ...people.slice(1).map(subject => ({ subject, role: 'viewer' as const }))] }) },
+      grants: { grants: async () => ({ ok: true, grants: [{ subject: people[0] ?? '', role: 'owner' }, ...people.slice(1).map(subject => ({ subject, role: 'operator' as const }))] }) },
       machines: { baseUrl: s.base, token: 'tok' },
     })
     const call = async (method: string, path: string, who: string) => {

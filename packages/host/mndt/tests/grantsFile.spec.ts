@@ -107,7 +107,8 @@ describe('the tenant role file', () => {
     expect((await create(owner, 'Équipe')).status).toBe(201)
     const refused = await create(member, 'Pas encore')
     expect(refused.status).toBe(403)
-    expect((refused.body as { error: string }).error).toContain('is viewer and does not hold workflows.write')
+    // A Lecteur writes nowhere: refused before the route (members/rights.ts).
+    expect((refused.body as { code: string }).code).toBe('read-only')
     writeFileSync(path, JSON.stringify({ grants: [{ subject: owner, role: 'owner' }, { subject: member, role: 'operator' }] }))
     expect((await create(member, 'Maintenant')).status).toBe(201)
     writeFileSync(path, '{ broken')

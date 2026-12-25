@@ -51,7 +51,7 @@ import { memoryBackupDays, SCHEMA_VERSION, TeamMemory } from './memory/team-memo
 import { membersDomains, seedMemberDomains } from './memory/domains.ts'
 import { createMemberChanges, workbenchTidying } from './members/changes.ts'
 import { stopWhatTheyStarted } from './members/leave.ts'
-import { standingReader } from './members/standing.ts'
+import { authorWrites, standingReader } from './members/standing.ts'
 import type { MemberDomains } from './memory/domains.ts'
 
 /** How the deployment configures the product. */
@@ -442,10 +442,8 @@ export class WorkbenchGateway extends TypertRemoteService {
       ...(this.proxyUserHeader === undefined || this.proxyUserHeader === ''
         ? {}
         : {
-          authorHolds: async (subject: string) => {
-            const now = await standing(subject)
-            return now.kind === 'unsure' ? undefined : now.kind === 'holds'
-          },
+          // A Lecteur writes no more (members/rights.ts): their turn stops as at a departure.
+          authorHolds: async (subject: string) => authorWrites(await standing(subject)),
         }),
     })
     // The scheduled tasks (tasks PR 2): a pass every 30 s, each run as its requester.
@@ -499,6 +497,7 @@ export class WorkbenchGateway extends TypertRemoteService {
           turns,
           tasks,
           missions: this.#missionsRunning,
+          cards: this.service,
           ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
             ? {}
             : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),

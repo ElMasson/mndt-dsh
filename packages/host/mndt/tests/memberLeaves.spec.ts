@@ -11,11 +11,11 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
+import { MemoryStore, REQUESTER_LEFT_ACTOR, REQUESTER_LEFT_SENTENCE, WorkbenchService } from '../src/core/index.ts'
 import type { Message, PriceGrid } from '../src/core/index.ts'
 import { createMndtApi } from '../src/api.ts'
 import { fileGrants } from '../src/grants.ts'
-import { standingReader } from '../src/members/standing.ts'
+import { authorWrites, standingReader } from '../src/members/standing.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import { GATEWAY_OWN_HEADERS, gatewayOwnProof } from '../src/identity.ts'
 import { createMemberChanges, workbenchTidying } from '../src/members/changes.ts'
@@ -74,10 +74,8 @@ async function team(options: { machinesUrl?: string; tasks?: boolean; work?: (su
   const engine = new Engine()
   const turns = new TurnScheduler({
     service, engine, prices: PRICES, dataDir: dir,
-    authorHolds: async (subject) => {
-      const now = await standingReader(grants, grantsFile)(subject)
-      return now.kind === 'unsure' ? undefined : now.kind === 'holds'
-    },
+    // As the gateway wires it (gateway.ts).
+    authorHolds: async subject => authorWrites(await standingReader(grants, grantsFile)(subject)),
   })
   const asked: string[] = []
   const tasks = { stopRequester: async (subject: string) => { asked.push(subject); return { stopped: 1, paused: 2 } } }
@@ -94,6 +92,7 @@ async function team(options: { machinesUrl?: string; tasks?: boolean; work?: (su
     stop: (() => {
       const stopping = stopWhatTheyStarted({
         turns,
+        cards: service,
         ...(options.tasks === true ? { tasks, missions } : {}),
         ...(options.machinesUrl === undefined ? {} : { machines: { baseUrl: options.machinesUrl, token: 'machine-token' } }),
         warn: () => undefined,
@@ -188,6 +187,28 @@ describe('a member who leaves', () => {
     expect(t.engine.seen).toHaveLength(1)
   })
 
+  it('the cards that engaged them alone close, said, once; a card of the team stays, its requester gone', async () => {
+    const t = await team()
+    const lane = await t.service.laneOf(operator)
+    const ask = (extra: Record<string, unknown>, channelId = lane.id) => t.service.requestApproval({
+      title: 'carte', payload: {}, requestedBy: operator, channelId, ...extra,
+    } as never)
+    const connection = await ask({ kind: 'propose_connection', connectionProposal: { connector: 'qonto', action: 'connect' } })
+    const note = await ask({ kind: 'propose_memory', memoryProposal: { kind: 'fact', text: 'x', scope: { kind: 'person', id: operator } } })
+    const general = (await t.service.channelsOf(owner)).find(channel => channel.name === 'general')?.id ?? ''
+    const teamCard = await ask({ kind: 'send-email' }, general)
+    await t.changed(operator, 'operator', null, [{ subject: owner, role: 'owner' }])
+    expect((await t.applied(leaves(operator))).body).toEqual({ recorded: true, followed: 'done' })
+    const state = (id: string) => t.service.snapshot().then(snapshot => snapshot.approvals.find(card => card.id === id))
+    for (const id of [connection.id, note.id]) {
+      expect(await state(id)).toMatchObject({ state: 'rejected', decidedBy: REQUESTER_LEFT_ACTOR, reason: REQUESTER_LEFT_SENTENCE })
+    }
+    expect((await state(teamCard.id))?.state).toBe('pending')
+    const closings = (await t.service.snapshot()).events.filter(event => event.actor === REQUESTER_LEFT_ACTOR).length
+    await t.memberChanges.follow()
+    expect((await t.service.snapshot()).events.filter(event => event.actor === REQUESTER_LEFT_ACTOR).length).toBe(closings)
+  })
+
   it('their tasks stop and pause, their computer is turned off, at the gateway\'s word', async () => {
     const pcs = await machines()
     const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
@@ -256,14 +277,33 @@ describe('a member who leaves', () => {
     expect(t.engine.seen).toHaveLength(1)
   })
 
-  it('a change of role is no departure: nothing is stopped', async () => {
+  it('a change of role that keeps writing stops nothing', async () => {
+    const pcs = await machines()
+    const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
+    await t.changed(operator, 'operator', 'admin', [{ subject: owner, role: 'owner' }, { subject: operator, role: 'admin' }])
+    const applied = await t.applied({ subject: operator, before: 'operator', after: 'admin' })
+    expect(applied.body).toEqual({ recorded: true, followed: 'done' })
+    expect(t.asked).toEqual([])
+    expect(pcs.stopped).toEqual([])
+  })
+
+  it('an Opérateur become Lecteur: their work stops, their tasks pause, their computer goes off, once; nothing reopens when back', async () => {
     const pcs = await machines()
     const t = await team({ machinesUrl: pcs.baseUrl, tasks: true })
     await t.changed(operator, 'operator', 'viewer', [{ subject: owner, role: 'owner' }, { subject: operator, role: 'viewer' }])
     const applied = await t.applied({ subject: operator, before: 'operator', after: 'viewer' })
     expect(applied.body).toEqual({ recorded: true, followed: 'done' })
-    expect(t.asked).toEqual([])
-    expect(pcs.stopped).toEqual([])
+    expect(t.asked).toEqual([operator])
+    expect(t.missionsAsked).toEqual([operator])
+    expect(pcs.stopped).toEqual([operator])
+    // Once: a later pass stops nothing again.
+    await t.memberChanges.follow()
+    expect(t.asked).toEqual([operator])
+    expect(pcs.stopped).toEqual([operator])
+    // Back to Opérateur: nothing is set going again by the follower.
+    await t.changed(operator, 'viewer', 'operator', [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
+    await t.memberChanges.follow()
+    expect(t.asked).toEqual([operator])
   })
 
   it('B1: a table empty, without an owner, or naming them on an invalid row: nobody stopped, nothing paused, nothing new starts; repaired, it starts', async () => {

@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DshMissionRunner, DshTurnRunner, MissionsRunning, NO_FACTS_NOTE } from '../src/runner.ts'
@@ -18,7 +18,7 @@ import { MissionStopped, usedWhenStopped } from '../src/core/index.ts'
 import { RouteUnreachable, TurnBudgetReached, TurnStopped } from '../src/turns.ts'
 import type { TurnInput } from '../src/turns.ts'
 import { parseModelRoles } from '../src/model-roles.ts'
-import { actorFilePath, readActor, runOfToken } from '../src/machine-tools.ts'
+import { actorFilePath, clearActor, publishActor, readActor, runOfToken } from '../src/machine-tools.ts'
 
 /** The engine's default composition, as a turn's agent would inherit it, plus MCP servers. */
 const ENGINE_DEFAULTS = [
@@ -812,6 +812,24 @@ describe('the runners scope it before the agent exists, and lift it after', () =
     expect(await runOfToken(record?.token)).toBeUndefined()
     release()
     expect(await running).toBeInstanceOf(TurnStopped)
+  })
+
+  it('a record that cannot be removed: said, and its token void all the same in this process', async () => {
+    await publishActor('stephane@datanalysis.re', 'turn_x')
+    const record = await readActor()
+    expect(await runOfToken(record?.token)).toBeDefined()
+    const said: string[] = []
+    chmodSync(dirname(actorFilePath()), 0o500)
+    try {
+      await clearActor((line) => { said.push(line) })
+    } finally {
+      chmodSync(dirname(actorFilePath()), 0o700)
+    }
+    expect(existsSync(actorFilePath())).toBe(true)
+    expect(said).toEqual([expect.stringContaining('its token is void all the same')])
+    expect(await readActor()).toBeUndefined()
+    expect(await runOfToken(record?.token)).toBeUndefined()
+    await clearActor()
   })
 
   it('a stopped mission\'s record goes at once too, before its run is released', async () => {

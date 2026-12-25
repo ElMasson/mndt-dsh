@@ -196,7 +196,7 @@ async function publishOrRelease(
     await publishActor(actor, runId, signal)
     if (signal?.aborted === true) throw new Error('turn stopped')
   } catch (error) {
-    await endRun(ctx, [clearActor, () => created.dispose()], unscope)
+    await endRun(ctx, [() => clearActor((line) => { warnOperator(ctx, line) }), () => created.dispose()], unscope)
     throw error
   }
 }
@@ -389,7 +389,7 @@ export class DshMissionRunner {
     // Its person left: the run ends as at its bound, and says what it used.
     // Its record goes at once: a tool still in flight acts for nobody from now (runOfToken).
     const onStop = (): void => {
-      void clearActor()
+      void clearActor((line) => { warnOperator(this.#ctx, line) })
       halt.abort()
       void created.dispose()
     }
@@ -509,7 +509,8 @@ export class DshMissionRunner {
       // the agent are gone (endRun).
       const ending = run
       stop?.removeEventListener('abort', onStop)
-      await endRun(this.#ctx, [() => ending?.dispose?.(), stopAgentEnd, stopTurnEnd, clearActor, () => created.dispose()], unscope)
+      const cleared = (): Promise<void> => clearActor((line) => { warnOperator(this.#ctx, line) })
+      await endRun(this.#ctx, [() => ending?.dispose?.(), stopAgentEnd, stopTurnEnd, cleared, () => created.dispose()], unscope)
     }
   }
 }
@@ -714,7 +715,7 @@ export class DshTurnRunner implements TurnEngine {
     // once, and its record goes with it: its token acts for nobody from now (runOfToken), so a
     // computer's call still in flight cannot start the computer again.
     const abort = (): void => {
-      void clearActor()
+      void clearActor((line) => { warnOperator(this.#ctx, line) })
       void created.dispose()
     }
     input.signal.addEventListener('abort', abort, { once: true })
@@ -752,7 +753,8 @@ export class DshTurnRunner implements TurnEngine {
       // the agent are gone (endRun).
       input.signal.removeEventListener('abort', abort)
       const ending = run
-      await endRun(this.#ctx, [() => ending?.dispose?.(), stopEvents, clearActor, () => created.dispose()], unscope)
+      const cleared = (): Promise<void> => clearActor((line) => { warnOperator(this.#ctx, line) })
+      await endRun(this.#ctx, [() => ending?.dispose?.(), stopEvents, cleared, () => created.dispose()], unscope)
     }
   }
 }

@@ -2140,6 +2140,37 @@ export class WorkbenchService {
     })
   }
 
+  /**
+   * Close the pending cards of a person who left that engaged them alone (contrat-roles.md,
+   * §2): their connection cards, the cards of their own notes, the tasks of their own lane.
+   * Rejected with the sentence the screen shows; a card that touches the team stays pending
+   * (served `requesterLeft`, rejected by a decider). Without effect done twice.
+   * @param member - the person who left. @returns the cards closed.
+   */
+  closeCardsOfRequester(member: string): Promise<readonly Approval[]> {
+    const who = member.trim().toLowerCase()
+    return this.#write((state) => {
+      const at = this.#at()
+      const closed: Approval[] = []
+      const theirsAlone = (card: Approval): boolean => card.kind === 'propose_connection'
+        || card.memoryScopeProposal !== undefined
+        || card.memoryProposal?.scope.kind === 'person'
+        || (card.kind === 'propose_schedule' && card.scheduleProposal?.destination.kind === 'lane'
+          && card.scheduleProposal.destination.member.trim().toLowerCase() === who)
+      const approvals = state.approvals.map((card) => {
+        if (card.state !== 'pending' || card.requestedBy.trim().toLowerCase() !== who || !theirsAlone(card)) return card
+        const next: Approval = { ...card, state: 'rejected', decidedBy: REQUESTER_LEFT_ACTOR, decidedAt: at, reason: REQUESTER_LEFT_SENTENCE }
+        closed.push(next)
+        return next
+      })
+      return {
+        state: { ...state, approvals },
+        event: closed.map(card => ({ at, actor: REQUESTER_LEFT_ACTOR, action: 'approval.rejected', subject: card.id, detail: REQUESTER_LEFT_SENTENCE })),
+        value: closed,
+      }
+    })
+  }
+
   // ---------------------------------------------------------------- agents
 
   /**
@@ -3388,3 +3419,8 @@ function serversRefusal(servers: readonly string[]): string | undefined {
   const bad = servers.filter(server => typeof server !== 'string' || !SERVER.test(server))
   return bad.length === 0 ? undefined : `not an MCP server name: ${bad.join(', ')}`
 }
+
+/** Who closes the cards of a person who left (closeCardsOfRequester): the host. */
+export const REQUESTER_LEFT_ACTOR = 'mndt'
+/** Why such a card is closed, as the screen says it. */
+export const REQUESTER_LEFT_SENTENCE = 'Close : la personne qui l’a demandée n’a plus accès à cet espace.'

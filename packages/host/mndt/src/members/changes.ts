@@ -46,6 +46,8 @@ interface Progress {
   readonly stopped?: readonly string[]
   /** The people without a role whose computer was turned off. */
   readonly off?: readonly string[]
+  /** The people who left whose cards that engaged them alone were closed. */
+  readonly closed?: readonly string[]
 }
 
 /**
@@ -121,10 +123,19 @@ function lastApplied(changes: readonly LedgerChange[], subject: string): LedgerC
 /** @param value - parsed JSON. @returns the progress, or undefined when it is not one. */
 function progressOf(value: unknown): Progress | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { done, said, seen, stopped, off } = value as { done?: unknown; said?: unknown; seen?: unknown; stopped?: unknown; off?: unknown }
+  const { done, said, seen, stopped, off, closed } = value as {
+    done?: unknown
+    said?: unknown
+    seen?: unknown
+    stopped?: unknown
+    off?: unknown
+    closed?: unknown
+  }
   const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string')
   if (!strings(done) || !strings(said) || !strings(seen)) return undefined
-  return { done, said, seen, ...(strings(stopped) ? { stopped } : {}), ...(strings(off) ? { off } : {}) }
+  return {
+    done, said, seen, ...(strings(stopped) ? { stopped } : {}), ...(strings(off) ? { off } : {}), ...(strings(closed) ? { closed } : {}),
+  }
 }
 
 /**
@@ -183,6 +194,7 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
     if (ledger.damaged > 0) options.warn(`mndt members: ${ledger.damaged} line(s) of ${options.ledgerFile} cannot be read: nothing is erased until it is repaired`)
     let state: Progress = {
       done: [...done], said: progress?.said ?? [], seen: progress?.seen ?? [], stopped: progress?.stopped ?? [], off: progress?.off ?? [],
+      closed: progress?.closed ?? [],
     }
     // First what is reversible: whoever is gone (a sound table that does not name them)
     // stops. Unsure (members/standing.ts: unreadable, empty, no owner, an invalid row of
@@ -194,36 +206,50 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
       const standing = async (subject: string): Promise<Standing> =>
         standingInFile(await readFile(options.grantsFile, 'utf8').catch(() => undefined), subject)
       const named = new Set([
-        ...state.seen, ...(state.stopped ?? []), ...(state.off ?? []),
+        ...state.seen, ...(state.stopped ?? []), ...(state.off ?? []), ...(state.closed ?? []),
         ...ledger.changes.filter(change => change.state === 'applied').map(change => change.subject),
       ])
       if (said !== undefined) named.add(said.subject.trim().toLowerCase())
       const stopped = new Set(state.stopped ?? [])
       const off = new Set(state.off ?? [])
+      const closed = new Set(state.closed ?? [])
       const unsure = new Set<string>()
       // The work of everyone first: a slow computer never delays another person's stop.
       for (const subject of named) {
         // Taken before the reading: whatever started after it passed its own role check later.
         const before = clock()
         const now = await standing(subject)
-        if (now.kind === 'holds') {
+        // A Lecteur writes no more (members/rights.ts): their work stops as at a departure,
+        // nothing of theirs is closed nor erased. Back to Opérateur: nothing reopens.
+        if (now.kind === 'holds' && now.role !== 'viewer') {
           stopped.delete(subject)
           off.delete(subject)
+          closed.delete(subject)
           continue
         }
         if (now.kind === 'unsure') {
           unsure.add(subject)
           continue
         }
-        if (stopped.has(subject)) continue
-        try {
-          await stop.work(subject, before)
-          stopped.add(subject)
-        } catch (error) {
-          options.warn(`mndt members: what ${subject} started could not all be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
+        if (!stopped.has(subject)) {
+          try {
+            await stop.work(subject, before, now.kind === 'holds' ? 'viewer' : 'gone')
+            stopped.add(subject)
+          } catch (error) {
+            options.warn(`mndt members: what ${subject} started could not all be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
+          }
+        }
+        // Gone (a Lecteur keeps theirs): their cards that engaged them alone close, once.
+        if (now.kind === 'gone' && stop.cards !== undefined && !closed.has(subject)) {
+          try {
+            await stop.cards(subject)
+            closed.add(subject)
+          } catch (error) {
+            options.warn(`mndt members: the cards of ${subject} could not be closed (${error instanceof Error ? error.message : 'error'}): tried again`)
+          }
         }
       }
-      state = { ...state, stopped: [...stopped], off: [...off] }
+      state = { ...state, stopped: [...stopped], off: [...off], closed: [...closed] }
       if (unsure.size > 0) options.warn(`mndt members: the roles cannot be read: nobody is stopped (${unsure.size} person(s) left as they are)`)
       if (stop.computer !== undefined) {
         // Kept before the computers: a restart in between stops the work no more, only what is left.
@@ -232,7 +258,7 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
           if (off.has(subject)) continue
           // Read again just before: a person put back meanwhile keeps their computer.
           const now = await standing(subject)
-          if (now.kind !== 'gone') {
+          if (now.kind !== 'gone' && !(now.kind === 'holds' && now.role === 'viewer')) {
             if (now.kind === 'holds') stopped.delete(subject)
             continue
           }
@@ -243,7 +269,7 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
             options.warn(`mndt members: the computer of ${subject} could not be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
           }
         }
-        state = { ...state, stopped: [...stopped], off: [...off] }
+        state = { ...state, stopped: [...stopped], off: [...off], closed: [...closed] }
       }
     }
     for (const change of ledger.changes) {

@@ -89,7 +89,7 @@ describe('the screen client against the real routes', () => {
     const { chat, asViewer } = bench()
     const created = await chat.createChannel({ title: 'Privé' })
     await expect(asViewer.messages(created.id)).rejects.toThrow(/no channel/) // not a member: 404
-    await expect(asViewer.createChannel({ title: 'Autre' })).rejects.toThrow(/viewer and does not hold workflows.write/)
+    await expect(asViewer.createChannel({ title: 'Autre' })).rejects.toThrow(/ton rôle permet de lire ici/)
     await expect(chat.post(created.id, '   ')).rejects.toThrow(/needs text/)
   })
 })

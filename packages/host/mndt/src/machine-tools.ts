@@ -50,9 +50,20 @@ export async function publishActor(actor: string, missionId: string, signal?: Ab
   const path = actorFilePath()
   await mkdir(dirname(path), { recursive: true })
   const staging = `${path}.${randomBytes(6).toString('hex')}.tmp`
-  await writeFile(staging, JSON.stringify({ actor, missionId, token: randomBytes(24).toString('hex') }), { encoding: 'utf8', mode: 0o600 })
+  const token = randomBytes(24).toString('hex')
+  await writeFile(staging, JSON.stringify({ actor, missionId, token }), { encoding: 'utf8', mode: 0o600 })
   await rename(staging, path)
+  published = token
 }
+
+/** The token of the record this process published last, until it is cleared. */
+let published: string | undefined
+/**
+ * The tokens of records this process cleared: void at once, even when the file could not be
+ * removed (readActor). Bounded: a token is random, never published again.
+ */
+const voided = new Set<string>()
+const MAX_VOIDED = 64
 
 /** Every run that publishes an actor, missions and agent turns alike, in one line. */
 let exclusiveQueue: Promise<unknown> = Promise.resolve()
@@ -103,9 +114,22 @@ const handoverMs = (): number => Math.max(0, Number(process.env.MNDT_ACTOR_HANDO
 /** When the record was last removed. */
 let lastCleared = 0
 
-/** Remove the record once the mission settled. */
-export async function clearActor(): Promise<void> {
-  await unlink(actorFilePath()).catch(() => undefined)
+/**
+ * Remove the record once the run settled or was stopped. Its token is void at once in this
+ * process (the API's runOfToken), whatever the removal does; a removal that fails is said
+ * (`warn`), the file left behind then acting for nobody here.
+ * @param warn - the operator's line, when the caller has one.
+ */
+export async function clearActor(warn?: (line: string) => void): Promise<void> {
+  if (published !== undefined) {
+    voided.add(published)
+    if (voided.size > MAX_VOIDED) voided.delete(voided.values().next().value as string)
+    published = undefined
+  }
+  await unlink(actorFilePath()).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    warn?.(`mndt: the run's record could not be removed (${(error as NodeJS.ErrnoException).code ?? 'error'}): its token is void all the same`)
+  })
   lastCleared = Date.now()
 }
 
@@ -124,6 +148,8 @@ export async function readActor(): Promise<RunRecord | undefined> {
   try {
     const record = JSON.parse(raw) as { actor?: unknown; missionId?: unknown; token?: unknown }
     if (typeof record.actor !== 'string' || record.actor === '') return undefined
+    // A record this process cleared acts for nobody, the file left behind or not.
+    if (typeof record.token === 'string' && voided.has(record.token)) return undefined
     return {
       actor: record.actor,
       missionId: typeof record.missionId === 'string' ? record.missionId : '',

@@ -63,3 +63,12 @@ export function standingReader(source: GrantSource, grantsFile?: string): (subje
   }
   return async subject => standingInTable(await source.grants(), subject)
 }
+
+/**
+ * Whether a turn's author may have it start or go on (turns.ts authorHolds): their role holds
+ * and writes (a Lecteur writes no more, members/rights.ts); undefined when the roles cannot say.
+ * @param standing - the author's standing now.
+ */
+export function authorWrites(standing: Standing): boolean | undefined {
+  return standing.kind === 'unsure' ? undefined : standing.kind === 'holds' && standing.role !== 'viewer'
+}

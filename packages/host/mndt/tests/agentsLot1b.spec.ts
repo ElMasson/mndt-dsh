@@ -144,10 +144,10 @@ describe('the models an agent may be given (GET /models)', () => {
 describe('creating, changing and retiring an agent: owners and admins only', () => {
   it('refuses an operator and a viewer, serves an owner and an admin', async () => {
     const { call } = bench()
-    for (const who of ['operator', 'viewer']) {
+    for (const [who, reason] of [['operator', 'rights.write'], ['viewer', 'ton rôle permet de lire ici']] as const) {
       const refused = await call('POST', '/agents', who, draft)
       expect(refused.status, who).toBe(403)
-      expect(String(refused.body.error), who).toContain('rights.write')
+      expect(String(refused.body.error), who).toContain(reason)
     }
     const created = await call('POST', '/agents', 'admin', draft)
     expect(created.status).toBe(201)
