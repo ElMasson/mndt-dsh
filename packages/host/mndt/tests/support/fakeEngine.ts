@@ -104,7 +104,12 @@ export function engine(answer: (turnId: string) => Promise<string> | string = ()
       create: async ({ sessionId }: { sessionId: string }) => ({ agent: agentOf(sessionId).agent, dispose: async () => undefined }),
     },
   } as unknown as Context
-  return { ctx, runs }
+  /** One more call of a run's child, now: what the guards answer. */
+  const ask = (id: string, name: string): string | undefined => {
+    const agent = live.get(`${id}-child`)
+    return [...guards].map(guard => guard({ name, ...(agent === undefined ? {} : { agent }) })).find(reason => reason !== undefined)
+  }
+  return { ctx, runs, ask }
 }
 
 export const readiness = () => new ToolsReadiness(

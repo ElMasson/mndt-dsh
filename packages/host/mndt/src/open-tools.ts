@@ -9,7 +9,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { personalCatalog, personalWords } from './personal-sources.ts'
+import { personalCatalog, personalOf } from './personal-sources.ts'
 import { isServerName, opens } from './tool-policy.ts'
 import type { OpenTools, ServerTools } from './tool-policy.ts'
 
@@ -76,10 +76,14 @@ export function openTools(folder: string): OpenTools {
       const denied = deny === undefined ? [] : patternsOf(deny)
       if (named === undefined || named.length === 0 || denied === undefined) continue
       const entry = { allow: named, deny: denied }
-      const words = server === 'machine' ? undefined : personalWords(server, { personal, command }, catalog)
+      const own = server === 'machine' ? undefined : personalOf(server, { personal, command }, catalog)
       const held = server === 'machine'
         ? { allow: MACHINE_TOOLS.filter(tool => opens(entry, tool)), deny: [] }
-        : { ...entry, ...(words === undefined ? {} : { personal: words }) }
+        : {
+          ...entry,
+          ...(own === undefined ? {} : { personal: own.words }),
+          ...(own?.notice === undefined ? {} : { personalNotice: own.notice }),
+        }
       if (held.allow.length > 0) open.set(server, held)
     } catch {
       // A descriptor that does not read opens nothing.
@@ -102,4 +106,16 @@ export function closedConnectors(folder: string): readonly string[] {
     return []
   }
   return files.map(name => name.slice(0, -'.json'.length)).filter(server => !open.has(server)).sort()
+}
+
+/**
+ * @param entry - what a mounted connector opens, if anything.
+ * @returns what GET /connectors says of it besides its name: closed, or whether it is personal.
+ */
+export function personalRow(
+  entry: ServerTools | undefined,
+): { readonly closed?: string; readonly personal?: boolean; readonly reads?: string; readonly personalNotice?: string } {
+  if (entry === undefined) return { closed: CONNECTOR_CLOSED }
+  if (entry.personal === undefined) return { personal: false }
+  return { personal: true, reads: entry.personal, ...(entry.personalNotice === undefined ? {} : { personalNotice: entry.personalNotice }) }
 }

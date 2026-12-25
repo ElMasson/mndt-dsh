@@ -170,11 +170,11 @@ describe('sharing', () => {
     await workbench.startMission(mission.id, 'session-1')
     const finished = await workbench.completeMission(mission.id, { title: 'B', markdown: 'M' })
 
-    await workbench.setMissionVisibility(mission.id, 'team')
+    await workbench.setMissionVisibility(mission.id, 'team', { identity: 'x', confirmed: false })
     const shared = await workbench.getBrief(finished.brief.id)
     expect(shared?.visibility).toBe('team')
 
-    await workbench.setMissionVisibility(mission.id, 'private')
+    await workbench.setMissionVisibility(mission.id, 'private', { identity: 'x', confirmed: false })
     const hidden = await workbench.getBrief(finished.brief.id)
     expect(hidden?.visibility).toBe('private')
   })

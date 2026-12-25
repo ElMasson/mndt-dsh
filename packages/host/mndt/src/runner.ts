@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workflow'
 import { mkdir } from 'node:fs/promises'
 import { dateLine, instanceTimeZone } from './core/index.ts'
-import type { Mission, MissionResult } from './core/index.ts'
+import type { Mission, MissionResult, WorkbenchService } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
 import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached, TurnStopped } from './turns.ts'
 import { eurOf, MissionStopped, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
@@ -48,6 +48,11 @@ export interface DshRunnerOptions {
    * a connector mounted, closed or removed since counts from the next one.
    */
   readonly tools?: () => ToolPolicy
+  /**
+   * The missions as they are now, and the mark of what one read of its author's
+   * own. Omitted, a personal source answers to no mission.
+   */
+  readonly missions?: Pick<WorkbenchService, 'missionNow' | 'notePersonalRead'>
   /** Whether the servers have registered their tools; shared with the turns (one memory of a server's unavailability). */
   readonly readiness?: ToolsReadiness
   /**
@@ -371,9 +376,22 @@ export class DshMissionRunner {
       throw new Refusal(`outils indisponibles : ${missing.join(', ')} (démarrage en cours ou connecteur en panne) ; la mission n’a pas été lancée`)
     }
     if (isStopped()) throw new MissionStopped(nothingUsed)
-    // A personal source answers only when the brief is its person's alone (personal-sources.ts).
+    // A personal source answers only while the brief is its person's alone (personal-sources.ts):
+    // read again at each call, and the mission keeps the mark of what it read.
     const listed = this.#options.tools?.()
-    const held = listed === undefined ? undefined : { ...listed, alone: readByPersonAlone({ mission }, mission.createdBy) }
+    const missions = this.#options.missions
+    const held: ToolPolicy | undefined = listed === undefined ? undefined : {
+      ...listed,
+      alone: () => {
+        const now = missions?.missionNow(mission.id)
+        return now !== undefined && readByPersonAlone({ mission: now }, mission.createdBy)
+      },
+      onPersonal: (words) => {
+        void missions?.notePersonalRead(mission.id, words).catch(() => {
+          warnOperator(this.#ctx, `mndt: mission ${mission.id}: the mark of a personal source it read is not saved yet; its report stays private`)
+        })
+      },
+    }
     const personal = held === undefined ? undefined : personalNote(held)
     const { created, unscope } = await createUnderPolicy(this.#ctx, held, mission.id, () => this.#ctx.agents.create({
       // A fresh session per mission keeps runs readable and disposable.
@@ -633,7 +651,7 @@ export class DshTurnRunner implements TurnEngine {
       : input.tools === 'no-cards'
         ? noCardsPolicy(input.servers, open)
         : input.read === undefined ? channelPolicy(input.servers, open) : readingPolicy(input.read, open)
-    const policy = { ...listed, alone }
+    const policy = { ...listed, alone: () => alone }
     const personal = personalNote(policy)
     const prompt = [
       input.prompt,

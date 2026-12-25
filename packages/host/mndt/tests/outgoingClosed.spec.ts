@@ -171,11 +171,11 @@ describe('every way a run starts: only the tools opened by name pass, at the cal
   const MISSION = [...['approvals', 'office365', 'qonto', 'dolibarr', 'swing'].flatMap(reads), FACTS]
 
   it('a mission: the catalog\'s reading tools alone, never the computer nor a connector mounted by hand', async () => {
-    const folder = mounted({ attio: { command: ['npx', 'attio'], allow: ['search-*', 'create-record'] } })
+    const folder = mounted({ attio: { command: ['npx', 'attio'], allow: ['search-*', 'create-record'], personal: false } })
     const { ctx, runs } = engine()
     const service = new WorkbenchService({ store: new MemoryStore() })
     const mission = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: owner, visibility: 'private' })
-    await new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness() }).run(mission)
+    await new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness(), missions: service }).run(mission)
     expectOnly(runs.get(mission.id), MISSION)
     expect(toolRefusal('mcp__attio__create-record', missionPolicy(folder))).toBe(SENTENCE)
     expect(toolRefusal('mcp__attio__search-records', missionPolicy(folder))).toBe(SENTENCE)
@@ -190,7 +190,7 @@ describe('every way a run starts: only the tools opened by name pass, at the cal
     const path = join(dataDir, 'automations.json')
     const item: Automation = { id: 'auto_x', name: 'Relances', kind: 'invoice-chase', prompt: 'x', at: '08:00', enabled: true, createdBy: owner }
     await writeAutomations(path, [item])
-    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness() })
+    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness(), missions: service })
     await runReserved(service, runner, path, item, owner, undefined, () => undefined)
     expect(runs.size).toBe(1)
     expectOnly([...runs.values()][0], MISSION)
@@ -201,7 +201,7 @@ describe('the connectors, by their lists', () => {
   it('every tool the catalog\'s connectors expose: opened when it reads, refused when it does not, and none unaccounted for', () => {
     const open = openTools(mounted())
     // Where the person alone reads: the personal sources' own rule is personalSources.spec.ts.
-    const every = { ...channelPolicy(Object.keys(CONNECTOR_TOOLS), open), alone: true }
+    const every = { ...channelPolicy(Object.keys(CONNECTOR_TOOLS), open), alone: () => true }
     for (const [server, tools] of Object.entries(CONNECTOR_TOOLS)) {
       for (const tool of tools.reads) expect(toolRefusal(`mcp__${server}__${tool}`, every), `${server} ${tool}`).toBeUndefined()
       for (const tool of tools.writes) expect(toolRefusal(`mcp__${server}__${tool}`, every), `${server} ${tool}`).toBe(ACTION_CLOSED)

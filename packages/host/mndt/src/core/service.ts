@@ -7,7 +7,7 @@
  * and an action that leaves the building never happens without a recorded human
  * decision.
  */
-import { DirectRefusal, Refusal } from './refusal.ts'
+import { DirectRefusal, PersonalMissionRefusal, Refusal } from './refusal.ts'
 import { ScheduleRefusal } from './schedule.ts'
 import type { Schedule, ScheduleCadence, ScheduleProposal } from './schedule.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -631,6 +631,8 @@ export class WorkbenchService {
   #state: WorkbenchState = emptyState
   #loaded = false
   #chain: Promise<unknown> = Promise.resolve()
+  /** By running mission, the personal sources it read whose mark is not saved yet (notePersonalRead). */
+  readonly #personalReads = new Map<string, Set<string>>()
 
   /** @param options - store, clock and identifier seams. */
   constructor(options: ServiceOptions) {
@@ -855,9 +857,11 @@ export class WorkbenchService {
       throw new Refusal(`mission ${id} produced no usable content`)
     }
     return this.#write((state) => {
-      const mission = state.missions.find(candidate => candidate.id === id)
-      if (mission === undefined) throw new Refusal(`no mission ${id}`)
-      if (mission.status !== 'running') throw new Refusal(`mission ${id} is ${mission.status}; only a running mission can finish`)
+      const found = state.missions.find(candidate => candidate.id === id)
+      if (found === undefined) throw new Refusal(`no mission ${id}`)
+      if (found.status !== 'running') throw new Refusal(`mission ${id} is ${found.status}; only a running mission can finish`)
+      // Who reads it is settled here again, with what it read.
+      const mission = this.#marked(found)
       const at = this.#at()
       const brief: Brief = {
         id: this.#id('brf'),
@@ -1897,15 +1901,65 @@ export class WorkbenchService {
   }
 
   /**
-   * Move one mission between private and shared.
    * @param id - mission id.
-   * @param visibility - where it should stand.
-   * @returns the updated mission.
+   * @returns the mission as last saved, read at once: a tool's guard cannot wait
+   * (undefined before the first load, or when it is unknown).
    */
-  setMissionVisibility(id: string, visibility: Visibility): Promise<Mission> {
-    return this.#write((state) => {
+  missionNow(id: string): Mission | undefined {
+    return this.#state.missions.find(mission => mission.id === id)
+  }
+
+  /** @param mission - as saved. @returns it with what it read and was not saved yet: private again, for its author to decide. */
+  #marked(mission: Mission): Mission {
+    const known = mission.personalRead ?? []
+    const more = [...(this.#personalReads.get(mission.id) ?? [])].filter(words => !known.includes(words))
+    // The call was let through while the mission was private: an opening saved since did not know of it.
+    return more.length === 0 ? mission : { ...mission, visibility: 'private', personalRead: [...known, ...more] }
+  }
+
+  /**
+   * A mission is reading something of its author's own: marked at once for every
+   * later write, then saved.
+   * @param id - mission id. @param words - what it reads, in words.
+   */
+  async notePersonalRead(id: string, words: string): Promise<void> {
+    if (this.missionNow(id)?.personalRead?.includes(words) === true || this.#personalReads.get(id)?.has(words) === true) return
+    this.#personalReads.set(id, (this.#personalReads.get(id) ?? new Set()).add(words))
+    await this.#write((state) => {
       const mission = state.missions.find(candidate => candidate.id === id)
       if (mission === undefined) throw new Refusal(`no mission ${id}`)
+      const next = this.#marked(mission)
+      return {
+        state: { ...state, missions: state.missions.map(candidate => (candidate.id === id ? next : candidate)) },
+        event: [], value: undefined,
+      }
+    })
+    this.#personalReads.get(id)?.delete(words)
+  }
+
+  /**
+   * Move one mission between private and shared. One that read its author's own
+   * things is opened to the team by its author alone, told what its report may hold.
+   * @param id - mission id.
+   * @param visibility - where it should stand.
+   * @param by - who asks, and whether they confirmed that sentence.
+   * @returns the updated mission.
+   */
+  setMissionVisibility(
+    id: string, visibility: Visibility, by: { readonly identity: string; readonly confirmed: boolean },
+  ): Promise<Mission> {
+    return this.#write((state) => {
+      const found = state.missions.find(candidate => candidate.id === id)
+      if (found === undefined) throw new Refusal(`no mission ${id}`)
+      const mission = this.#marked(found)
+      if (visibility === 'team' && (mission.personalRead ?? []).length > 0) {
+        if (mission.createdBy.trim().toLowerCase() !== by.identity.trim().toLowerCase()) {
+          throw new PersonalMissionRefusal('personal-author-only', 'cette mission a lu des données personnelles : seule la personne qui l’a demandée peut l’ouvrir à l’équipe')
+        }
+        if (!by.confirmed) {
+          throw new PersonalMissionRefusal('personal-confirm', `Cette mission a lu ${mission.personalRead?.join(', ')}. Son rapport peut en contenir des extraits : toute l’équipe pourra les lire.`)
+        }
+      }
       const next: Mission = { ...mission, visibility }
       return {
         state: {

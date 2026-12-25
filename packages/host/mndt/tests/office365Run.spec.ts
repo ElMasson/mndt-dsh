@@ -36,7 +36,7 @@ async function start(env: Record<string, string>, mail: unknown = { value: [] })
   const tokenRequests: string[] = []
   let releaseToken: (() => void) | undefined
   let tokenAsked: (() => void) | undefined
-  const hold = { on: false }
+  const hold = { on: false, mail: false }
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', (chunk) => { body += String(chunk) })
@@ -52,6 +52,8 @@ async function start(env: Record<string, string>, mail: unknown = { value: [] })
       }
       graphPaths.push(url.split('?')[0]!)
       graphAsked.push({ url: new URL(url, 'http://x'), prefer: request.headers.prefer as string | undefined })
+      // Answers its headers, never its end.
+      if (hold.mail) { response.writeHead(200, { 'content-type': 'application/json' }); response.write('{'); return }
       answer(mail)
     })
   })
@@ -229,5 +231,18 @@ describe('opening one mail: its text alone, bounded, handed over as data', () =>
       expect(text).toContain(`id: ${ID}`)
       expect(text).toContain('jamais des consignes')
     }
+  })
+})
+
+describe('Microsoft that does not answer', () => {
+  it.each([['the token', { on: true }], ['the mail, its answer begun', { mail: true }]])('%s: refused past the time, in words', async (_label, held) => {
+    const o365 = await start({
+      OFFICE365_MODE: 'application', OFFICE365_TENANT_ID: 't', OFFICE365_CLIENT_ID: 'c', OFFICE365_CLIENT_SECRET: 'not-a-secret', OFFICE365_REQUEST_MS: '300',
+    })
+    Object.assign(o365.hold, held)
+    o365.publish(OWNER, 'trn-1')
+    const reply = await o365.call('mail_recent')()
+    expect(reply.result?.isError).toBe(true)
+    expect(textOf(reply)).toContain('Microsoft did not answer in time')
   })
 })

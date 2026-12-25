@@ -76,6 +76,11 @@ export interface Mission {
   /** The model that played it (`provider/model`), and the unreachable route (roles.json) it was the fallback of. */
   readonly model?: string
   readonly fallbackFrom?: string
+  /**
+   * What of its author's own it read, in words (« tes mails et ton agenda »):
+   * its report may quote it, so its author alone opens it to the team, saying so.
+   */
+  readonly personalRead?: readonly string[]
 }
 
 /** What a mission produced, meant to be read by a person. */

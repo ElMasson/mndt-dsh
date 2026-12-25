@@ -4,7 +4,8 @@
  * goes through the real schedulers and runners, on a fake engine whose model asks
  * for every tool, whether or not it was offered them.
  */
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -15,15 +16,15 @@ import { missionPolicy, readingTools } from '../src/briefing-task.ts'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import type { PriceGrid } from '../src/core/index.ts'
 import { clearActor, readActor } from '../src/machine-tools.ts'
-import { openTools } from '../src/open-tools.ts'
-import { personalCatalog, personalWords, readByPersonAlone } from '../src/personal-sources.ts'
+import { openTools, personalRow } from '../src/open-tools.ts'
+import { CATALOG_UNREADABLE, PERSONAL_UNANSWERED, personalCatalog, personalOf, readByPersonAlone } from '../src/personal-sources.ts'
 import { DshMissionRunner, DshTurnRunner } from '../src/runner.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import { ACTION_CLOSED, channelPolicy, toolRefusal } from '../src/tool-policy.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import { engine, mounted, readiness, reads } from './support/fakeEngine.ts'
 
-const SENTENCE = 'Je ne lis tes mails et ton agenda que dans ta lane, pour que personne d’autre ne les voie.'
+const SENTENCE = 'Je ne lis tes mails et ton agenda que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.'
 const sara = 'sara@datanalysis.re'
 const paul = 'paul@datanalysis.re'
 const PRICES: PriceGrid = { 'route-a/*': { input: 1, output: 2 }, 'route-b/*': { input: 3, output: 4 } }
@@ -202,7 +203,7 @@ describe('a mission', () => {
     const folder = mounted()
     const { ctx, runs } = engine()
     const service = new WorkbenchService({ store: new MemoryStore() })
-    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness() })
+    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness(), missions: service })
     const play = async (kind: 'meeting-prep' | 'briefing', createdBy: string, visibility?: 'private' | 'team') => {
       const mission = await service.createMission({ kind, prompt: 'x', createdBy, ...(visibility === undefined ? {} : { visibility }) })
       await runner.run(mission)
@@ -219,7 +220,7 @@ describe('a mission', () => {
     const folder = mounted()
     const { ctx, runs } = engine()
     const service = new WorkbenchService({ store: new MemoryStore() })
-    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness() })
+    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness(), missions: service })
     const path = join(dataDir, 'automations.json')
     const item: Automation = { id: 'auto_x', name: 'Point', kind: 'custom', prompt: 'x', at: '08:00', enabled: true, createdBy: sara }
     for (const [who, check] of [[sara, expectOpen], [undefined, expectClosed]] as const) {
@@ -229,6 +230,106 @@ describe('a mission', () => {
       expect(runs.size).toBe(1)
       check([...runs.values()][0])
     }
+  })
+})
+
+describe('a mission opened to the team', () => {
+  /** A private mission of Sara's, and what happens while its model works. */
+  async function during(work: (s: { service: WorkbenchService; id: string; ask: (tool: string) => string | undefined }) => Promise<void>) {
+    const folder = mounted()
+    let step = async (): Promise<void> => undefined
+    const { ctx, ask } = engine(async () => { await step(); return 'Rapport.' })
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const mission = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    await service.startMission(mission.id, 's')
+    step = () => work({ service, id: mission.id, ask: tool => ask(mission.id, tool) })
+    const runner = new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness(), missions: service })
+    const result = await runner.run(mission)
+    return { service, ...await service.completeMission(mission.id, result) }
+  }
+  const sharing = (confirmed: boolean, identity = sara) => ({ identity, confirmed })
+
+  it('while it runs, its author having confirmed: the next call is refused, and the report is the team\'s', async () => {
+    const { mission, brief } = await during(async ({ service, id, ask }) => {
+      expect(ask(MAIL[0]!)).toBeUndefined()
+      await service.setMissionVisibility(id, 'team', sharing(true))
+      expect(ask(MAIL[0]!)).toBe(SENTENCE)
+      expect(ask(reads('qonto')[0]!)).toBeUndefined()
+    })
+    expect([mission.visibility, brief.visibility]).toEqual(['team', 'team'])
+    expect(mission.personalRead).toEqual(['tes mails et ton agenda'])
+  })
+
+  it('an opening already on its way when the call is let through is undone: the report stays private', async () => {
+    let release = (): void => undefined
+    let saving = (): void => undefined
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const reached = new Promise<void>((resolve) => { saving = resolve })
+    const store = new MemoryStore()
+    const save = store.save.bind(store)
+    let hold = false
+    store.save = async (state) => {
+      if (hold) { hold = false; saving(); await held }
+      await save(state)
+    }
+    const service = new WorkbenchService({ store })
+    const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    await service.startMission(id, 's')
+    hold = true
+    const opening = service.setMissionVisibility(id, 'team', sharing(false))
+    await reached
+    expect(service.missionNow(id)?.visibility).toBe('private')
+    const marking = service.notePersonalRead(id, 'tes mails et ton agenda')
+    release()
+    await Promise.all([opening, marking])
+    const { mission, brief } = await service.completeMission(id, { title: 't', markdown: 'm' })
+    expect([mission.visibility, brief.visibility, mission.personalRead]).toEqual(['private', 'private', ['tes mails et ton agenda']])
+  })
+
+  it('a mark that could not be saved still closes the report at its delivery', async () => {
+    const store = new MemoryStore()
+    const save = store.save.bind(store)
+    const service = new WorkbenchService({ store })
+    const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    await service.startMission(id, 's')
+    store.save = async () => { throw new Error('disk full') }
+    await expect(service.notePersonalRead(id, 'tes mails et ton agenda')).rejects.toThrow('disk full')
+    store.save = save
+    await expect(service.setMissionVisibility(id, 'team', sharing(false))).rejects.toMatchObject({ code: 'personal-confirm' })
+    const { mission } = await service.completeMission(id, { title: 't', markdown: 'm' })
+    expect(mission.personalRead).toEqual(['tes mails et ton agenda'])
+  })
+
+  it('one that read nothing personal is opened as before', async () => {
+    const service = new WorkbenchService({ store: new MemoryStore() })
+    const { id } = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    expect((await service.setMissionVisibility(id, 'team', sharing(false))).visibility).toBe('team')
+  })
+
+  it('the API: its author alone, once told what the report may hold; an administrator never', async () => {
+    const s = await space()
+    const { id } = await s.service.createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    await s.service.notePersonalRead(id, 'tes mails et ton agenda')
+    const open = (who: string, body: object = {}) => s.call(who, 'POST', `/missions/${id}/visibility`, { visibility: 'team', ...body })
+    expect((await open(paul, { confirmPersonal: true })).status).toBe(404)
+    for (const confirmPersonal of [undefined, false, 'true', 1]) {
+      const asked = await open(sara, { confirmPersonal })
+      expect([asked.status, asked.body.code]).toEqual([409, 'personal-confirm'])
+      expect(asked.body.error).toBe('Cette mission a lu tes mails et ton agenda. Son rapport peut en contenir des extraits : toute l’équipe pourra les lire.')
+    }
+    expect((await open(sara, { confirmPersonal: true })).status).toBe(200)
+    // Paul holds sharing.write and reads it now: he may close it, never open it.
+    expect((await s.call(paul, 'POST', `/missions/${id}/visibility`, { visibility: 'team', confirmPersonal: true })).body.code).toBe('personal-author-only')
+    expect((await s.call(paul, 'POST', `/missions/${id}/visibility`, { visibility: 'private' })).status).toBe(200)
+    expect((await open(paul, { confirmPersonal: true })).status).toBe(404)
+  })
+
+  it('a runner not told the missions\' state opens no personal source', async () => {
+    const { ctx, runs } = engine()
+    const folder = mounted()
+    const mission = await new WorkbenchService({ store: new MemoryStore() }).createMission({ kind: 'custom', prompt: 'x', createdBy: sara, visibility: 'private' })
+    await new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness() }).run(mission)
+    expectClosed(runs.get(mission.id))
   })
 })
 
@@ -252,7 +353,7 @@ describe('the rule and what it covers', () => {
     const open = openTools(mounted())
     const policy = channelPolicy(['office365'], open)
     expect(toolRefusal(MAIL[0]!, policy)).toBe(SENTENCE)
-    expect(toolRefusal(MAIL[0]!, { ...policy, alone: true })).toBeUndefined()
+    expect(toolRefusal(MAIL[0]!, { ...policy, alone: () => true })).toBeUndefined()
     expect(toolRefusal('mcp__office365__mail_send', policy)).toBe(ACTION_CLOSED)
   })
 
@@ -268,7 +369,43 @@ describe('the rule and what it covers', () => {
     expect(open.get('messagerie')?.personal).toBe('tes mails et ton agenda')
     expect(open.get('odd')?.personal).toBe('tes données personnelles')
     for (const server of ['qonto', 'dolibarr', 'swing', 'approvals', 'machine', 'workbench_facts']) expect(open.get(server)?.personal, server).toBeUndefined()
-    expect(toolRefusal('mcp__fichiers__find', channelPolicy(['fichiers'], open))).toBe('Je ne lis tes fichiers que dans ta lane, pour que personne d’autre ne les voie.')
+    expect(toolRefusal('mcp__fichiers__find', channelPolicy(['fichiers'], open))).toBe('Je ne lis tes fichiers que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.')
+  })
+
+  it('nobody but its person enters a lane', async () => {
+    const s = await space()
+    const lane = await s.lane()
+    await expect(s.service.updateChannel(lane.id, { addMembers: [paul] } as never, sara)).rejects.toThrow('one person')
+    expect((await s.service.laneOf(sara)).members).toEqual([sara])
+  })
+
+  it('mounted by hand with no answer: closed in the channels, and said to the admin; answered « non »: open', () => {
+    const open = openTools(mounted({
+      muet: { command: ['npx', 'x'], allow: ['find'] }, equipe: { command: ['npx', 'x'], allow: ['find'], personal: false },
+    }))
+    expect(toolRefusal('mcp__muet__find', channelPolicy(['muet'], open))).toBe('Je ne lis tes données personnelles que dans ta lane : ailleurs, d’autres personnes peuvent lire ma réponse.')
+    expect(toolRefusal('mcp__equipe__find', channelPolicy(['equipe'], open))).toBeUndefined()
+    expect(personalRow(open.get('muet'))).toEqual({ personal: true, reads: 'tes données personnelles', personalNotice: PERSONAL_UNANSWERED })
+    expect(personalRow(open.get('equipe'))).toEqual({ personal: false })
+    expect(personalRow(open.get('office365'))).toEqual({ personal: true, reads: 'tes mails et ton agenda' })
+    for (const server of ['qonto', 'machine', 'approvals']) expect(personalRow(open.get(server)), server).toEqual({ personal: false })
+    expect(Object.keys(personalRow(open.get('crm')))).toEqual(['closed'])
+  })
+
+  it('mount-connector.sh asks for the answer, and writes it', () => {
+    const script = join(import.meta.dirname, '..', 'deploy', 'mount-connector.sh')
+    const home = join(dataDir, 'live')
+    const mount = (...answer: string[]) => spawnSync('bash', [script, 'crm', 'npx', 'crm', '--allow', 'find', '--no-render', ...answer], { env: { ...process.env, MNDT_HOME: home }, encoding: 'utf8' })
+    for (const answer of [[], ['--personal'], ['--personal', 'peut-etre']]) {
+      const refused = mount(...answer)
+      expect(refused.status).toBe(1)
+      expect(refused.stderr).toContain('--personal oui')
+      expect(existsSync(join(home, 'connectors', 'crm.json'))).toBe(false)
+    }
+    for (const [answer, personal] of [['oui', true], ['non', false]] as const) {
+      expect(mount('--personal', answer).status).toBe(0)
+      expect(JSON.parse(readFileSync(join(home, 'connectors', 'crm.json'), 'utf8'))).toMatchObject({ allow: ['find'], personal })
+    }
   })
 
   it('a catalog that does not read holds every connector as personal', () => {
@@ -276,6 +413,6 @@ describe('the rule and what it covers', () => {
     expect(personalCatalog(broken)).toBeUndefined()
     writeFileSync(broken, '{')
     expect(personalCatalog(broken)).toBeUndefined()
-    expect(personalWords('qonto', {}, undefined)).toBe('tes données personnelles')
+    expect(personalOf('qonto', { personal: false }, undefined)).toEqual({ words: 'tes données personnelles', notice: CATALOG_UNREADABLE })
   })
 })

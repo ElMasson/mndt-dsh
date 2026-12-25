@@ -160,13 +160,13 @@ async function accessToken() {
       scope: 'offline_access Mail.Read Calendars.Read',
     })
   }
-  const response = await fetch(`${LOGIN}/${encodeURIComponent(tenant)}/oauth2/v2.0/token`, {
+  const { response, text } = await asked(`${LOGIN}/${encodeURIComponent(tenant)}/oauth2/v2.0/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body,
   })
   if (!response.ok) throw new ToolRefusal(`the Office365 token request failed with ${response.status}`)
-  const answer = await response.json()
+  const answer = JSON.parse(text)
   cached = { token: answer.access_token, expiresAt: Date.now() + Number(answer.expires_in ?? 3600) * 1000 }
   return cached.token
 }
@@ -182,11 +182,29 @@ async function graph(path, params, headers = {}) {
   const token = await accessToken()
   await stillItsRun()
   const url = `${GRAPH}${path}?${new URLSearchParams(params).toString()}`
-  const response = await fetch(url, { headers: { ...headers, authorization: `Bearer ${token}` } })
-  const text = await boundedText(response)
+  const { response, text } = await asked(url, { headers: { ...headers, authorization: `Bearer ${token}` } })
   // Graph's own text stays on stderr (publicMessage); the model reads « the call failed ».
   if (!response.ok) throw new Error(`Graph ${response.status}: ${text.slice(0, 300)}`)
   return JSON.parse(text)
+}
+
+/** How long one request to Microsoft may take, its answer read, in milliseconds. */
+const REQUEST_MS = Math.min(60_000, Math.max(1, Number(process.env.OFFICE365_REQUEST_MS) || 20_000))
+
+/**
+ * One request to Microsoft, its answer read whole within the time and the size allowed.
+ * @param url - where. @param init - the request.
+ * @returns the answer and its text; a readable refusal past the time.
+ */
+async function asked(url, init) {
+  const signal = AbortSignal.timeout(REQUEST_MS)
+  try {
+    const response = await fetch(url, { ...init, signal })
+    return { response, text: await boundedText(response) }
+  } catch (error) {
+    if (signal.aborted) throw new ToolRefusal('Microsoft did not answer in time: nothing was read')
+    throw error
+  }
 }
 
 /** The most of an answer of Microsoft read in memory, and the most of a mail given to the model, in characters. */

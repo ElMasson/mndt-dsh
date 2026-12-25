@@ -41,7 +41,7 @@ const env = (live: string): NodeJS.ProcessEnv => ({ ...process.env, ...llm, MNDT
 
 /** Mount one connector the way seed-team.sh and install-connectors.sh do, without the restart. */
 function mountConnector(live: string, server: string): void {
-  execFileSync('bash', [mount, server, 'node', `/opt/mndt-tools/${server}.mjs`, '--allow', 'list_*', '--no-restart'], { env: env(live), stdio: 'pipe' })
+  execFileSync('bash', [mount, server, 'node', `/opt/mndt-tools/${server}.mjs`, '--allow', 'list_*', '--personal', 'non', '--no-restart'], { env: env(live), stdio: 'pipe' })
 }
 
 /** @returns the entries of a patch file, read by the loader dsh boots with. */
@@ -156,7 +156,7 @@ describe('the patch-file guard', { timeout: 30_000 }, () => {
     const { live, profile, homePatch } = home()
     const broken = '- id: ui-settings-general\n  config: {theme: dark\n- id: other\n'
     for (const file of [profile, homePatch]) writeFileSync(file, broken)
-    const mounted = spawnSync('bash', [mount, 'approvals', 'node', 'x.mjs', '--allow', 'list_*', '--no-restart'], { env: env(live), encoding: 'utf8' })
+    const mounted = spawnSync('bash', [mount, 'approvals', 'node', 'x.mjs', '--allow', 'list_*', '--personal', 'non', '--no-restart'], { env: env(live), encoding: 'utf8' })
     expect(mounted.status).not.toBe(0)
     expect(mounted.stderr).toContain('refus')
     expect(mounted.stderr).toContain('ne se parse pas')

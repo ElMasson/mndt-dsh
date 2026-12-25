@@ -44,6 +44,8 @@ export interface ServerTools {
   readonly deny: readonly string[]
   /** It reads a person's own things: what it reads, in words (personal-sources.ts). */
   readonly personal?: string
+  /** It is held as personal for want of an answer: the sentence for an admin. */
+  readonly personalNotice?: string
 }
 
 /** By server, the tools it opens (open-tools.ts). A server absent here opens none. */
@@ -64,9 +66,12 @@ export interface ToolPolicy {
   readonly only?: ReadonlyMap<string, readonly string[]>
   /**
    * The person the run acts for will be the only reader of its result
-   * (readByPersonAlone): only then do the personal sources answer. Absent: they do not.
+   * (readByPersonAlone): only then do the personal sources answer. Read again at
+   * each call: a mission may be opened to the team while it runs. Absent: they do not.
    */
-  readonly alone?: boolean
+  readonly alone?: () => boolean
+  /** Told of each call of a personal source let through, before it runs: what it reads, in words. */
+  readonly onPersonal?: (words: string) => void
 }
 
 /**
@@ -149,7 +154,7 @@ export function toolRefusal(name: string, policy: ToolPolicy): string | undefine
   const entry = policy.open.get(server)
   if (!opens(entry, tool)) return ACTION_CLOSED
   if (policy.only !== undefined && !ALWAYS_SERVERS.includes(server) && !names(tool, policy.only.get(server) ?? [])) return ACTION_CLOSED
-  return entry?.personal === undefined || policy.alone === true ? undefined : personalRefusal(entry.personal)
+  return entry?.personal === undefined || policy.alone?.() === true ? undefined : personalRefusal(entry.personal)
 }
 
 /** The scoped tools face of an agent being created, structurally. */
@@ -291,7 +296,11 @@ export function scopeToolPolicy(host: PolicyHostLike, rootSessionId: string, pol
   // A call that names no agent cannot be told from the run's own: refused while a run is on.
   const stopGuard = host.tools.guard((execution) => {
     if (execution.agent === undefined) return ACTION_CLOSED
-    return inLineage(execution.agent) ? toolRefusal(execution.name, policy) : undefined
+    if (!inLineage(execution.agent)) return undefined
+    const refused = toolRefusal(execution.name, policy)
+    const personal = refused === undefined ? policy.open.get(mcpServerOf(execution.name) ?? '')?.personal : undefined
+    if (personal !== undefined) policy.onPersonal?.(personal)
+    return refused
   })
   // A child is announced before its first step: hide there what it may not call.
   // A throw here fails the child's creation, so the run fails closed.
