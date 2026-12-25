@@ -21,6 +21,8 @@
  * @module
  */
 
+import { personalRefusal } from './personal-sources.ts'
+
 /** The servers every agent of the team may reach. */
 export const ALWAYS_SERVERS: readonly string[] = ['approvals']
 
@@ -40,6 +42,8 @@ export const ACTION_CLOSED = 'Je ne peux pas faire cette action depuis mndt pour
 export interface ServerTools {
   readonly allow: readonly string[]
   readonly deny: readonly string[]
+  /** It reads a person's own things: what it reads, in words (personal-sources.ts). */
+  readonly personal?: string
 }
 
 /** By server, the tools it opens (open-tools.ts). A server absent here opens none. */
@@ -58,6 +62,11 @@ export interface ToolPolicy {
    * server absent here brings none. The approvals are not held by it.
    */
   readonly only?: ReadonlyMap<string, readonly string[]>
+  /**
+   * The person the run acts for will be the only reader of its result
+   * (readByPersonAlone): only then do the personal sources answer. Absent: they do not.
+   */
+  readonly alone?: boolean
 }
 
 /**
@@ -130,16 +139,17 @@ export function opens(entry: ServerTools | undefined, tool: string): boolean {
 /**
  * @param name - a tool name.
  * @param policy - the allow-list.
- * @returns the refusal ({@link ACTION_CLOSED}), or undefined when the policy names the tool.
+ * @returns the refusal ({@link ACTION_CLOSED}, or a personal source's own sentence), or undefined when the policy names the tool.
  */
 export function toolRefusal(name: string, policy: ToolPolicy): string | undefined {
   if (policy.tools.has(name)) return undefined
   const server = mcpServerOf(name)
   if (server === undefined || !policy.servers.has(server)) return ACTION_CLOSED
   const tool = name.slice(`mcp__${server}__`.length)
-  if (!opens(policy.open.get(server), tool)) return ACTION_CLOSED
-  if (policy.only === undefined || ALWAYS_SERVERS.includes(server)) return undefined
-  return names(tool, policy.only.get(server) ?? []) ? undefined : ACTION_CLOSED
+  const entry = policy.open.get(server)
+  if (!opens(entry, tool)) return ACTION_CLOSED
+  if (policy.only !== undefined && !ALWAYS_SERVERS.includes(server) && !names(tool, policy.only.get(server) ?? [])) return ACTION_CLOSED
+  return entry?.personal === undefined || policy.alone === true ? undefined : personalRefusal(entry.personal)
 }
 
 /** The scoped tools face of an agent being created, structurally. */

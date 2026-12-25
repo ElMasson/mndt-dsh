@@ -9,6 +9,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { personalCatalog, personalWords } from './personal-sources.ts'
 import { isServerName, opens } from './tool-policy.ts'
 import type { OpenTools, ServerTools } from './tool-policy.ts'
 
@@ -60,9 +61,10 @@ export function openTools(folder: string): OpenTools {
     return open
   }
   const closed = new Set<string>()
+  const catalog = personalCatalog()
   for (const name of names) {
     try {
-      const { serverName, allow, deny } = JSON.parse(readFileSync(join(folder, name), 'utf8')) as Record<string, unknown>
+      const { serverName, allow, deny, personal, command } = JSON.parse(readFileSync(join(folder, name), 'utf8')) as Record<string, unknown>
       const file = name.slice(0, -'.json'.length)
       const server = typeof serverName === 'string' && serverName !== '' ? serverName : file
       if (HOST_LISTS.has(server) || !isServerName(server)) continue
@@ -74,7 +76,10 @@ export function openTools(folder: string): OpenTools {
       const denied = deny === undefined ? [] : patternsOf(deny)
       if (named === undefined || named.length === 0 || denied === undefined) continue
       const entry = { allow: named, deny: denied }
-      const held = server === 'machine' ? { allow: MACHINE_TOOLS.filter(tool => opens(entry, tool)), deny: [] } : entry
+      const words = server === 'machine' ? undefined : personalWords(server, { personal, command }, catalog)
+      const held = server === 'machine'
+        ? { allow: MACHINE_TOOLS.filter(tool => opens(entry, tool)), deny: [] }
+        : { ...entry, ...(words === undefined ? {} : { personal: words }) }
       if (held.allow.length > 0) open.set(server, held)
     } catch {
       // A descriptor that does not read opens nothing.

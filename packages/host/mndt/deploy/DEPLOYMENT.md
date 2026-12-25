@@ -957,6 +957,21 @@ Cette vérification ne doit ensuite rien rendre :
 jq -r 'select(any((.allow // [])[], (.read // [])[]; endswith("*"))) | input_filename' /data/mndt/datanalysis/live/connectors/*.json
 ```
 
+### La messagerie et l'agenda, dans la lane seulement
+
+**Règle.** Un connecteur qui lit ce qui appartient à une personne porte `personal` dans `connectors/catalog.json` (aujourd'hui `office365`). L'hôte ne l'ouvre que si la personne pour qui le tour agit est seule à lire le résultat (`src/personal-sources.ts`) :
+
+| Où va le résultat | Messagerie et agenda |
+|---|---|
+| Lane de la personne, tâche ou briefing publié dans sa lane | ouverts |
+| Mission ou automatisation privée | ouverts |
+| Canal, même avec un seul membre ; direct ; tâche publiée dans un canal ; aide ou étape d'un tour de canal | fermés |
+| Mission visible de l'équipe | fermés |
+
+L'agent répond alors : « Je ne lis tes mails et ton agenda que dans ta lane, pour que personne d’autre ne les voie. » Aucun réglage ne rouvre l'accès, et cocher `office365` dans un canal n'y change rien.
+
+Rien à remonter : l'hôte lit le catalogue de son image, donc un descripteur monté avant cette version est couvert, comme le même programme monté sous un autre nom.
+
 ### Les sites que l'Ordinateur des agents peut ouvrir
 
 La liste est vide à l'installation : rien ne s'ouvre, et l'agent le dit. Le propriétaire de l'instance la tient sur le serveur, dans `/etc/mndt/<slug>/machine-sites/sites.txt`. `create-tenant.sh` crée ce fichier une fois, puis n'y touche plus. Aucun écran ni aucun agent ne peut le modifier : l'espace de travail et `egress` le montent en lecture seule.

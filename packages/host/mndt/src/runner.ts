@@ -27,6 +27,7 @@ import type { ToolsRegistryLike } from './tools-ready.ts'
 import type { OpenTools, PolicyHostLike, ToolPolicy } from './tool-policy.ts'
 import { clearOperatorWarning, warnOperator, warnOperatorOnce } from './operator-log.ts'
 import { withoutThought } from './thought-text.ts'
+import { personalNote, readByPersonAlone } from './personal-sources.ts'
 import { NO_FACTS_NOTE } from './prompt-notes.ts'
 import { COMMON_RULES } from './core/index.ts'
 import { NO_MODEL_ROLES, playedOn } from './model-roles.ts'
@@ -370,7 +371,11 @@ export class DshMissionRunner {
       throw new Refusal(`outils indisponibles : ${missing.join(', ')} (démarrage en cours ou connecteur en panne) ; la mission n’a pas été lancée`)
     }
     if (isStopped()) throw new MissionStopped(nothingUsed)
-    const { created, unscope } = await createUnderPolicy(this.#ctx, this.#options.tools?.(), mission.id, () => this.#ctx.agents.create({
+    // A personal source answers only when the brief is its person's alone (personal-sources.ts).
+    const listed = this.#options.tools?.()
+    const held = listed === undefined ? undefined : { ...listed, alone: readByPersonAlone({ mission }, mission.createdBy) }
+    const personal = held === undefined ? undefined : personalNote(held)
+    const { created, unscope } = await createUnderPolicy(this.#ctx, held, mission.id, () => this.#ctx.agents.create({
       // A fresh session per mission keeps runs readable and disposable.
       sessionId: mission.id as never,
       ...(selection === undefined ? {} : { agentOptions: { provider: selection.provider, model: selection.model } }),
@@ -450,7 +455,9 @@ export class DshMissionRunner {
       // end, so that the mission's frame keeps one prefix (the prefix cache).
       const dated = dateLine((this.#options.now ?? (() => new Date()))(), this.#options.timeZone ?? instanceTimeZone(undefined).timeZone)
       const framed = (this.#options.frame ?? defaultFrame)(mission)
-      const prompt = `${mission.kind === 'briefing' && !facts ? `${framed}\n\n${NO_FACTS_NOTE}` : framed}\n\n${dated}`
+      const prompt = [
+        framed, ...(mission.kind === 'briefing' && !facts ? [NO_FACTS_NOTE] : []), ...(personal === undefined ? [] : [personal]), dated,
+      ].join('\n\n')
       // The first message too must fit.
       nextInput = estimatedTokens(prompt) + FRAME_TOKENS
       if (tooLong(prompt, limits)) throw new Refusal(PROMPT_TOO_LONG)
@@ -605,7 +612,9 @@ export class DshTurnRunner implements TurnEngine {
     // A connector that opens no tool (mounted without a list) never registers
     // one: it is not waited for, and the turn is told it has nothing there.
     const open = this.#open()
-    const servers = input.servers.filter(server => open.has(server))
+    // A personal source answers only where its person alone reads (personal-sources.ts): elsewhere it is not waited for either.
+    const alone = readByPersonAlone(input, input.actor)
+    const servers = input.servers.filter(server => open.has(server) && (alone || open.get(server)?.personal === undefined))
     const closed = input.tools === 'none' ? [] : input.servers.filter(server => !open.has(server))
     const needed = input.tools === 'none' ? [] : input.tools === 'no-cards' ? servers : [...new Set([...servers, ...this.#always()])]
     const { missing } = await this.#readiness.waitFor(needed, input.signal)
@@ -616,19 +625,22 @@ export class DshTurnRunner implements TurnEngine {
     }
     const down = missing.filter(server => !required.includes(server))
     const toolsUnavailable = [...down, ...closed]
-    const prompt = [
-      input.prompt,
-      ...(down.length === 0 ? [] : [`Outils indisponibles pour ce tour : ${down.join(', ')} (démarrage en cours ou connecteur en panne). Ne prétends pas les avoir consultés.`]),
-      ...(closed.length === 0 ? [] : [`Connecteurs sans aucun outil ouvert : ${closed.join(', ')}. Ne prétends pas les avoir consultés ; pour ce qui en dépend, dis : « ${ACTION_CLOSED} »`]),
-    ].join('\n\n')
     // Deny by default: the channel's servers and the approvals, nothing else.
     // A reading step (an « auteur puis vérificateur » verifier) has no server, no tool.
     // A worker of « en parallèle puis synthèse » keeps its connectors, not the approvals.
-    const policy = input.tools === 'none'
+    const listed = input.tools === 'none'
       ? NO_TOOLS_POLICY
       : input.tools === 'no-cards'
         ? noCardsPolicy(input.servers, open)
         : input.read === undefined ? channelPolicy(input.servers, open) : readingPolicy(input.read, open)
+    const policy = { ...listed, alone }
+    const personal = personalNote(policy)
+    const prompt = [
+      input.prompt,
+      ...(down.length === 0 ? [] : [`Outils indisponibles pour ce tour : ${down.join(', ')} (démarrage en cours ou connecteur en panne). Ne prétends pas les avoir consultés.`]),
+      ...(closed.length === 0 ? [] : [`Connecteurs sans aucun outil ouvert : ${closed.join(', ')}. Ne prétends pas les avoir consultés ; pour ce qui en dépend, dis : « ${ACTION_CLOSED} »`]),
+      ...(personal === undefined ? [] : [personal]),
+    ].join('\n\n')
     assertInProcessChildren(this.#ctx, engine)
     // Read before the agent exists: nothing to release if it fails (modelLimits never throws).
     const limits = await modelLimits(this.#ctx, input.agent)

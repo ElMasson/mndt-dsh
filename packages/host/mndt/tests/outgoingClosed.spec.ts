@@ -7,10 +7,9 @@
  * list; everything else must answer the one sentence an agent can repeat.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createMndtApi } from '../src/api.ts'
 import { runReserved, writeAutomations } from '../src/automations.ts'
@@ -24,9 +23,9 @@ import { DshMissionRunner, DshTurnRunner } from '../src/runner.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import { ACTION_CLOSED, channelPolicy, toolRefusal } from '../src/tool-policy.ts'
 import type { ToolPolicy } from '../src/tool-policy.ts'
-import { ToolsReadiness } from '../src/tools-ready.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import { CONNECTOR_TOOLS } from './support/connectorTools.ts'
+import { engine, FACTS, mounted, named, readiness, reads } from './support/fakeEngine.ts'
 import { sitesFile } from './support/sites.ts'
 
 const SENTENCE = 'Je ne peux pas faire cette action depuis mndt pour le moment.'
@@ -35,106 +34,6 @@ const catalog = JSON.parse(readFileSync(join(deploy, 'connectors', 'catalog.json
 const owner = 'duke@datanalysis.re'
 const operator = 'jdoe@datanalysis.re'
 const PRICES: PriceGrid = { 'route-a/*': { input: 1, output: 2 }, 'route-b/*': { input: 3, output: 4 } }
-
-/** Mounted by hand before 25/12, without the list of its tools. */
-const CRM = ['mcp__crm__search_records', 'mcp__crm__create_record', 'mcp__crm__delete_record']
-const UNKNOWN = ['mcp__qonto__send_money', 'mcp__machine__machine_transfer', 'mcp__approvals__approve_everything', 'mcp__nowhere__send', 'mcp__qonto', 'bash', 'web_fetch', 'send_mail', '']
-const named = (server: string, tools: readonly string[]): string[] => tools.map(tool => `mcp__${server}__${tool}`)
-const reads = (server: string): string[] => named(server, CONNECTOR_TOOLS[server]!.reads)
-const FACTS = 'mcp__workbench_facts__workbench_facts'
-const EVERY_TOOL = [
-  ...Object.entries(CONNECTOR_TOOLS).flatMap(([server, tools]) => named(server, [...tools.reads, ...tools.writes])),
-  FACTS, ...CRM,
-]
-
-/** @returns a connectors folder as a tenant's: the whole catalog, the facts as mounted before 25/12, a hand-mounted CRM. */
-function mounted(extra: Record<string, unknown> = {}): string {
-  const folder = join(mkdtempSync(join(tmpdir(), 'outgoing-')), 'connectors')
-  mkdirSync(folder)
-  const descriptors: Record<string, unknown> = {
-    ...Object.fromEntries(Object.entries(catalog).filter(([name]) => !name.startsWith('_'))),
-    workbench_facts: { command: ['node', '/opt/mndt-tools/facts-mcp.mjs'] },
-    crm: { command: ['npx', 'crm'] },
-    ...extra,
-  }
-  for (const [server, body] of Object.entries(descriptors)) writeFileSync(join(folder, `${server}.json`), JSON.stringify({ serverName: server, ...body as object }))
-  return folder
-}
-
-interface Session { readonly header: { readonly id: string; readonly parentSession?: string } }
-interface FakeAgent { readonly session: Session; readonly ctx: { readonly tools: unknown } }
-
-/**
- * A fake engine under the real runners: the child of each run asks for every tool
- * and reads what the guards answer; `answer` is what it says.
- * @returns the host context, and by run what passed, what was refused with which words, and what the model was offered.
- */
-function engine(answer: (turnId: string) => Promise<string> | string = () => 'Réponse.') {
-  const guards = new Set<(execution: { name: string; agent?: FakeAgent }) => string | undefined>()
-  const created = new Set<(payload: { agent: FakeAgent }) => void>()
-  const live = new Map<string, FakeAgent>()
-  const runs = new Map<string, { passed: string[]; words: Set<string>; offered: readonly string[]; prompt: string }>()
-  const agentOf = (id: string, parentSession?: string) => {
-    const seen: { offered: readonly string[] } = { offered: [] }
-    const agent: FakeAgent = {
-      session: { header: { id, ...(parentSession === undefined ? {} : { parentSession }) } },
-      ctx: {
-        tools: {
-          schemas: () => EVERY_TOOL.map(name => ({ name })),
-          restrict: (filter: { allow?: readonly string[] }) => { seen.offered = filter.allow ?? []; return () => undefined },
-          guard: () => () => undefined,
-        },
-      },
-    }
-    live.set(id, agent)
-    for (const listener of created) listener({ agent })
-    return { agent, seen }
-  }
-  const workflowEngine = {
-    config: { provider: 'spawn' },
-    start: ({ script, parent }: { script: string; parent: FakeAgent }) => {
-      const id = parent.session.header.id
-      const { agent, seen } = agentOf(`${id}-child`, id)
-      const refusal = (name: string) => [...guards].map(guard => guard({ name, agent })).find(reason => reason !== undefined)
-      const asked = [...EVERY_TOOL, ...UNKNOWN].map(name => ({ name, refused: refusal(name) }))
-      runs.set(id, {
-        passed: asked.filter(call => call.refused === undefined).map(call => call.name).sort(),
-        words: new Set(asked.flatMap(call => (call.refused === undefined ? [] : [call.refused]))),
-        offered: [...seen.offered].sort(),
-        prompt: script,
-      })
-      return { id, result: Promise.resolve(answer(id)), dispose: async () => undefined }
-    },
-  }
-  const services: Record<string, unknown> = {
-    workflowEngine,
-    subagents: { getProvider: () => ({}) },
-    tools: {
-      guard: (guard: (execution: { name: string }) => string | undefined) => {
-        guards.add(guard)
-        return () => { guards.delete(guard) }
-      },
-    },
-  }
-  const ctx = {
-    on: (event: string, listener: never) => {
-      if (event !== 'agent/created') return () => undefined
-      created.add(listener)
-      return () => { created.delete(listener) }
-    },
-    logger: { warn: () => undefined },
-    get: (name: string) => services[name],
-    agents: {
-      get: (id: string) => live.get(id),
-      create: async ({ sessionId }: { sessionId: string }) => ({ agent: agentOf(sessionId).agent, dispose: async () => undefined }),
-    },
-  } as unknown as Context
-  return { ctx, runs }
-}
-
-const readiness = () => new ToolsReadiness(
-  () => ({ schemas: () => EVERY_TOOL.map(name => ({ name })) }), () => () => undefined, () => undefined, 30,
-)
 
 /** @param run - what a run did. @param allowed - the exact tools it may call. Everything else is refused in the host's one sentence. */
 function expectOnly(run: { passed: string[]; words: Set<string>; offered: readonly string[] } | undefined, allowed: readonly string[]) {
@@ -275,7 +174,7 @@ describe('every way a run starts: only the tools opened by name pass, at the cal
     const folder = mounted({ attio: { command: ['npx', 'attio'], allow: ['search-*', 'create-record'] } })
     const { ctx, runs } = engine()
     const service = new WorkbenchService({ store: new MemoryStore() })
-    const mission = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: owner })
+    const mission = await service.createMission({ kind: 'custom', prompt: 'x', createdBy: owner, visibility: 'private' })
     await new DshMissionRunner(ctx, { tools: () => missionPolicy(folder), readiness: readiness() }).run(mission)
     expectOnly(runs.get(mission.id), MISSION)
     expect(toolRefusal('mcp__attio__create-record', missionPolicy(folder))).toBe(SENTENCE)
@@ -301,7 +200,8 @@ describe('every way a run starts: only the tools opened by name pass, at the cal
 describe('the connectors, by their lists', () => {
   it('every tool the catalog\'s connectors expose: opened when it reads, refused when it does not, and none unaccounted for', () => {
     const open = openTools(mounted())
-    const every = channelPolicy(Object.keys(CONNECTOR_TOOLS), open)
+    // Where the person alone reads: the personal sources' own rule is personalSources.spec.ts.
+    const every = { ...channelPolicy(Object.keys(CONNECTOR_TOOLS), open), alone: true }
     for (const [server, tools] of Object.entries(CONNECTOR_TOOLS)) {
       for (const tool of tools.reads) expect(toolRefusal(`mcp__${server}__${tool}`, every), `${server} ${tool}`).toBeUndefined()
       for (const tool of tools.writes) expect(toolRefusal(`mcp__${server}__${tool}`, every), `${server} ${tool}`).toBe(ACTION_CLOSED)
