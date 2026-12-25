@@ -12,6 +12,7 @@ import { createMndtApi } from '../src/api.ts'
 import { fileGrants } from '../src/grants.ts'
 import { GATEWAY_OWN_HEADERS, gatewayOwnProof } from '../src/identity.ts'
 import { createMemberChanges, workbenchTidying } from '../src/members/changes.ts'
+import { appendLedger, newChangeId } from '../src/members/ledger.ts'
 
 const owner = 'duke@datanalysis.re'
 const viewer = 'viewer@datanalysis.re'
@@ -22,19 +23,29 @@ const as = (who: string) => ({ 'x-forwarded-email': who, 'x-mndt-gateway': SECRE
 function teamApi(rows: readonly unknown[], extra: { signIn?: string; vault?: (subject: string) => Promise<number> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'applied-'))
   const grantsFile = join(dir, 'grants.json')
+  const ledgerFile = join(dir, 'changes.jsonl')
   writeFileSync(grantsFile, JSON.stringify({ grants: rows }))
   if (extra.signIn !== undefined) writeFileSync(join(dir, 'authenticated_emails'), extra.signIn)
   const service = new WorkbenchService({ store: new MemoryStore() })
   const removed: string[] = []
   const warnings: string[] = []
   const grants = fileGrants(grantsFile)
-  const vault = { removeMember: extra.vault ?? (async (subject: string) => { removed.push(subject); return 1 }) }
+  const vault = {
+    removeMember: async (subject: string, stillGone?: () => Promise<boolean>) => {
+      if (stillGone !== undefined && !await stillGone()) return 0
+      if (extra.vault !== undefined) return await extra.vault(subject)
+      removed.push(subject)
+      return 1
+    },
+  }
   const changesFile = join(dir, 'member-changes.json')
   const memberChanges = createMemberChanges({
     grants,
+    grantsFile,
+    ledgerFile,
     file: changesFile,
-    journal: (actor, change) => service.recordRoleChange(actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied' }),
-    tidy: workbenchTidying({ domainsFile: join(dir, 'member-domains.json'), vault, connectionsRemoved: subject => service.recordConnection(subject, '*', 'removed-with-member') }),
+    journal: change => service.recordRoleChange(change.actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied', id: change.id }),
+    ...workbenchTidying({ domainsFile: join(dir, 'member-domains.json'), vault, connectionsRemoved: subject => service.recordConnection(subject, '*', 'removed-with-member') }),
     warn: (line) => { warnings.push(line) },
   })
   const api = createMndtApi({
@@ -49,13 +60,21 @@ function teamApi(rows: readonly unknown[], extra: { signIn?: string; vault?: (su
     connections: { vault } as never,
     memberChanges,
   })
-  const journal = async () => (await service.events()).filter(event => event.action === 'member.role').map(event => `${event.actor} ${event.subject ?? ''} ${event.detail ?? ''}`)
+  const journal = async () => (await service.events()).filter(event => event.action === 'member.role').map(event => `${event.actor} ${event.subject ?? ''} ${(event.detail ?? '').replace(/ \(chg_[0-9a-z_]+\)$/, '')}`)
   const domains = (): unknown => JSON.parse(readFileSync(join(dir, 'member-domains.json'), 'utf8'))
   const holding = (held: readonly unknown[]) => { writeFileSync(join(dir, 'member-domains.json'), JSON.stringify({ members: held })) }
-  /** The members service changed the table. */
+  /** The members service applied a change: its ledger lines, then the table (members/service.ts). */
+  const applied = async (actor: string, subject: string, before: string | null, after: string | null, next: readonly unknown[]) => {
+    const id = newChangeId(Date.now())
+    await appendLedger(ledgerFile, { id, state: 'intended', subject, actor, at: new Date().toISOString(), before, after })
+    writeFileSync(grantsFile, JSON.stringify({ grants: next }))
+    await appendLedger(ledgerFile, { id, state: 'applied', at: new Date().toISOString() })
+    return id
+  }
+  /** The table changed by hand: no ledger line. */
   const table = (next: readonly unknown[]) => { writeFileSync(grantsFile, JSON.stringify({ grants: next })) }
-  const pending = (): unknown => (JSON.parse(readFileSync(changesFile, 'utf8')) as { pending: unknown }).pending
-  return { api, removed, journal, domains, holding, table, memberChanges, pending, warnings, domainsFile: join(dir, 'member-domains.json'), changesFile }
+  const done = (): unknown => (JSON.parse(readFileSync(changesFile, 'utf8')) as { done: unknown }).done
+  return { api, removed, journal, domains, holding, applied, table, memberChanges, done, warnings, grantsFile, ledgerFile, domainsFile: join(dir, 'member-domains.json'), changesFile }
 }
 
 /** As the gateway says it, in its own name (deploy/gateway/server.mjs tellApplied). */
@@ -88,11 +107,11 @@ describe('POST /members/applied', () => {
     expect((await t.api(post({ subject: viewer, before: 'viewer', after: null }, owner, '/members/applied/'))).status).toBe(200)
   })
 
-  it('journals an addition the table already holds, with its author; one who comes back has no domain', async () => {
+  it('journals an addition the ledger names, with its author; one who arrives has no domain', async () => {
     const t = teamApi([{ subject: owner, role: 'owner' }])
     await t.memberChanges.follow()
     t.holding([{ subject: operator, domains: ['finance'], domainsVersion: 4 }])
-    t.table([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
+    await t.applied(owner, operator, null, 'operator', [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
     const answer = await t.api(post({ subject: operator, before: null, after: 'operator' }))
     expect(answer).toMatchObject({ status: 200, body: { recorded: true, followed: 'done' } })
     expect(t.domains()).toEqual({ members: [{ subject: operator, domains: [], domainsVersion: 5 }] })
@@ -104,43 +123,37 @@ describe('POST /members/applied', () => {
     const t = teamApi([{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }])
     await t.memberChanges.follow()
     t.holding([{ subject: viewer, domains: ['rh'], domainsVersion: 1 }])
-    t.table([{ subject: owner, role: 'owner' }])
+    await t.applied(owner, viewer, 'viewer', null, [{ subject: owner, role: 'owner' }])
     expect((await t.api(post({ subject: viewer, before: 'viewer', after: null }))).body).toEqual({ recorded: true, followed: 'done' })
     expect(t.domains()).toEqual({ members: [{ subject: viewer, domains: [], domainsVersion: 2 }] })
     expect(await t.journal()).toEqual([`${owner} ${viewer} viewer -> none: applied`])
     expect(t.removed).toEqual([viewer])
-    expect(t.pending()).toEqual([])
   })
 
-  it('the gateway\'s word lost (a timeout): the next pass journals and tidies all the same, once', async () => {
+  it('the gateway\'s word lost: the next pass journals and erases all the same, once, with the author the ledger names', async () => {
     const t = teamApi([{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }])
-    await t.memberChanges.follow()
-    t.holding([{ subject: viewer, domains: ['rh'], domainsVersion: 1 }])
-    t.table([{ subject: owner, role: 'owner' }])
+    await t.applied(owner, viewer, 'viewer', null, [{ subject: owner, role: 'owner' }])
     await t.memberChanges.follow()
     await t.memberChanges.follow()
-    expect(await t.journal()).toEqual([`mndt ${viewer} viewer -> none: applied`])
+    expect(await t.journal()).toEqual([`${owner} ${viewer} viewer -> none: applied`])
     expect(t.removed).toEqual([viewer])
-    expect(t.domains()).toEqual({ members: [{ subject: viewer, domains: [], domainsVersion: 2 }] })
     // The gateway's word arriving late changes nothing more.
-    expect((await t.api(post({ subject: viewer, before: 'viewer', after: null }))).body).toEqual({ recorded: true, followed: 'none' })
+    expect((await t.api(post({ subject: viewer, before: 'viewer', after: null }))).body).toEqual({ recorded: true, followed: 'done' })
     expect(await t.journal()).toHaveLength(1)
   })
 
-  it('a tidying that fails is tried again until done, journalled once, and said', async () => {
+  it('an erasing that fails is tried again until done, journalled once; « recorded » only when done', async () => {
     let fails = 2
     const t = teamApi([{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }], {
       vault: async () => { if (fails > 0) { fails -= 1; throw new Error('vault down') } return 1 },
     })
-    await t.memberChanges.follow()
-    t.table([{ subject: owner, role: 'owner' }])
-    expect((await t.api(post({ subject: viewer, before: 'viewer', after: null }))).body).toEqual({ recorded: true, followed: 'failed' })
-    expect(t.pending()).toEqual([{ subject: viewer, before: 'viewer', after: null, actor: owner, journalled: true }])
+    const id = await t.applied(owner, viewer, 'viewer', null, [{ subject: owner, role: 'owner' }])
+    expect((await t.api(post({ subject: viewer, before: 'viewer', after: null }))).body).toEqual({ recorded: false, followed: 'pending' })
     expect(t.warnings.join('\n')).toContain('not fully followed yet')
     await t.memberChanges.follow()
-    expect(t.pending()).toHaveLength(1)
+    expect(t.done()).not.toContain(id)
     await t.memberChanges.follow()
-    expect(t.pending()).toEqual([])
+    expect(t.done()).toContain(id)
     expect(await t.journal()).toEqual([`${owner} ${viewer} viewer -> none: applied`])
   })
 
@@ -149,7 +162,7 @@ describe('POST /members/applied', () => {
     await t.memberChanges.follow()
     const { seedMemberDomains } = await import('../src/memory/domains.ts')
     // Followed from now on: the mark is there, the seeding never runs again.
-    expect(await seedMemberDomains(t.domainsFile, join(t.changesFile, '..', 'grants.json'), t.changesFile)).toBe(false)
+    expect(await seedMemberDomains(t.domainsFile, t.grantsFile, t.changesFile)).toBe(false)
     expect(existsSync(t.domainsFile)).toBe(false)
   })
 

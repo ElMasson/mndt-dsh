@@ -59,6 +59,44 @@ check members-revoke-files "$([ -z "$(held $newcomer)" ] && [ "$(listed $newcome
 check members-revoked-refused "$([ "$(status $newcomer /channels)" = 403 ] && echo 1)" "/channels as the removed member: $(status $newcomer /channels)"
 check members-last-owner "$([ "$(change $owner revoke "{\"subject\":\"$owner\"}" | cut -d' ' -f1)" = 409 ] && echo 1)" "the owner removing themself: refused"
 
+# 5. Nothing erased without an explicit removal (C on #233, second pass): N1 to N4.
+# A connection planted for a person (their vault folder), then the follower's pass (30 s).
+original=$(as_root_cat "$members" grants.json)
+folder_of() { printf '%s' "$1" | sha256sum | cut -c1-32; }
+plant() { docker run --rm --user 0 --network none -v "$data:/state" --entrypoint sh "$image" -c "mkdir -p /state/vault/$(folder_of "$1") && echo '{}' > /state/vault/$(folder_of "$1")/brevo.json" >/dev/null 2>&1; }
+planted() { docker run --rm --user 0 --network none -v "$data:/state:ro" --entrypoint sh "$image" -c "test -e /state/vault/$(folder_of "$1")/brevo.json && echo yes || echo no" 2>/dev/null; }
+put_table() { docker run --rm --user 0 --network none -e T="$1" -v "$members:/m" --entrypoint sh "$image" -c 'printf "%s\n" "$T" > /m/grants.json && chown 65532:65532 /m/grants.json && chmod 600 /m/grants.json' >/dev/null 2>&1; }
+# A removal written in the ledger as the service writes it, without the table holding it.
+ledger_removal() {
+  local id; id=$(python3 -c 'import os,time; n=int(time.time()*1000); d="0123456789abcdefghijklmnopqrstuvwxyz"; s=""
+while n: n,r=divmod(n,36); s=d[r]+s
+print("chg_"+s+"_"+os.urandom(6).hex())')
+  docker run --rm --user 0 --network none -e ID="$id" -e S="$1" -e A="$owner" -v "$members:/m" --entrypoint sh "$image" -c \
+    'printf "{\"id\":\"%s\",\"state\":\"intended\",\"subject\":\"%s\",\"actor\":\"%s\",\"at\":\"x\",\"before\":\"viewer\",\"after\":null}\n{\"id\":\"%s\",\"state\":\"applied\",\"at\":\"x\"}\n" "$ID" "$S" "$A" "$ID" >> /m/changes.jsonl && chown 65532:65532 /m/changes.jsonl' >/dev/null 2>&1
+}
+pass() { sleep 35; }
+journalled() { curl -s -H "x-forwarded-email: $owner" "$base/events?limit=500" | jq --arg s "$1" '[(.events // .)[]? | select(.action == "member.role" and .subject == $s)] | length' 2>/dev/null; }
+plant "$viewer"
+with_viewer_invalid=$(jq -c --arg s "$viewer" '.grants |= map(if .subject == $s then .role = "viewr" else . end)' <<<"$original")
+put_table "$with_viewer_invalid"; pass
+check members-n1-invalid-row "$([ "$(planted "$viewer")" = yes ] && echo 1)" "the viewer on an invalid row, no removal: their connection still there ($(planted "$viewer"))"
+ledger_removal "$viewer"; pass
+check members-n1-removal-invalid-row "$([ "$(planted "$viewer")" = yes ] && echo 1)" "a removal in the ledger, the viewer still on an invalid row: still there ($(planted "$viewer"))"
+put_table '{"grants":[]}'; ledger_removal "$viewer"; pass
+check members-n2-empty-table "$([ "$(planted "$viewer")" = yes ] && echo 1)" "a removal in the ledger, the table empty: still there ($(planted "$viewer"))"
+put_table "$original"; pass
+check members-n3-back "$([ "$(planted "$viewer")" = yes ] && echo 1)" "the table back with the viewer: their removals abandoned, still there ($(planted "$viewer"))"
+before_journal=$(journalled "$viewer")
+docker exec $project-workbench sh -c 'rm -f "$(dirname "$DSH_MNDT_STATE")/member-changes.json"' >/dev/null 2>&1
+pass
+check members-n4-progress-lost "$([ "$(planted "$viewer")" = yes ] && [ "$(journalled "$viewer")" = "$before_journal" ] && echo 1)" \
+  "member-changes.json removed: the viewer's connection $(planted "$viewer"), their journal lines $before_journal -> $(journalled "$viewer")"
+# The real way: a newcomer added, connected, removed from the page: erased.
+change $owner grant "{\"subject\":\"$newcomer\",\"role\":\"viewer\"}" >/dev/null; plant "$newcomer"
+change $owner revoke "{\"subject\":\"$newcomer\"}" >/dev/null; sleep 2
+check members-removal-erases "$([ "$(planted "$newcomer")" = no ] && echo 1)" "removed from the page: the newcomer's connection erased ($(planted "$newcomer") left)"
+docker run --rm --user 0 --network none -v "$data:/state" --entrypoint sh "$image" -c "rm -rf /state/vault/$(folder_of "$viewer")" >/dev/null 2>&1
+
 table_after=$(as_root_cat "$members" grants.json | sha256sum | cut -c1-16)
 check members-table-back "$([ "$table_before" = "$table_after" ] && echo 1)" "the role table: $table_before before, $table_after after"
 echo "members-checks: $okc OK, $ko KO"

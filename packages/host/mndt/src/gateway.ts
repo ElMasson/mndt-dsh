@@ -438,7 +438,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         : {
           authorHolds: async (subject: string) => {
             const table = await this.grants.grants()
-            return !table.ok || roleOf(table.grants, subject.trim().toLowerCase()) !== undefined
+            return table.ok ? roleOf(table.grants, subject.trim().toLowerCase()) !== undefined : undefined
           },
         }),
     })
@@ -477,23 +477,29 @@ export class WorkbenchGateway extends TypertRemoteService {
     }
     // On a team instance whose roles the members service writes: each change journalled once
     // and tidied until done, whether or not the gateway's word arrived (C on #233, point 2).
-    const memberChanges = this.rolesFrom === 'members'
+    const memberChanges = this.rolesFrom === 'members' && grantsFile !== undefined && grantsFile !== ''
       ? createMemberChanges({
         grants: this.grants,
+        grantsFile,
+        // The members service's ledger, beside the table, read-only here (members/ledger.ts).
+        ledgerFile: join(dirname(grantsFile), 'changes.jsonl'),
         file: memberChangesFile,
-        journal: (actor, change) => this.service.recordRoleChange(actor, change.subject, { before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied' }),
-        tidy: workbenchTidying({
+        journal: change => this.service.recordRoleChange(change.actor, change.subject, {
+          before: change.before ?? undefined, after: change.after ?? undefined, outcome: 'applied', id: change.id,
+        }),
+        // Reversible: follows any loss of role, at once on the gateway's word.
+        stop: stopWhatTheyStarted({
+          turns,
+          tasks,
+          ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
+            ? {}
+            : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
+          warn: (line) => { warnOperator(ctx, line) },
+        }),
+        ...workbenchTidying({
           domainsFile: memberDomainsFile,
           vault,
           connectionsRemoved: subject => this.service.recordConnection(subject, '*', 'removed-with-member'),
-          leave: stopWhatTheyStarted({
-            turns,
-            tasks,
-            ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
-              ? {}
-              : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
-            warn: (line) => { warnOperator(ctx, line) },
-          }),
         }),
         warn: (line) => { warnOperator(ctx, line) },
       })

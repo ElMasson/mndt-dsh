@@ -387,6 +387,12 @@ export class TaskScheduler {
       // Checked again just before it starts: its agent and its requester, now.
       const state = await service.snapshot()
       const table = await this.#options.grants.grants()
+      // The table read again cannot say who holds a role: nothing new starts.
+      if (!table.ok) {
+        await service.clearScheduleRun(id)
+        warn(`mndt: task ${id} not started: the role table cannot be read`)
+        return
+      }
       const gone = agentGone(schedule, state)
       const left = requesterGone(schedule, state, table)
       if ('reason' in gone || left !== undefined) {

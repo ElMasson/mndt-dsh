@@ -170,9 +170,9 @@ describe('create-tenant.sh and the proxy', { timeout: 60_000 }, () => {
     expect(readFileSync(join(live, 'grants.json.moved-to-members'), 'utf8')).toBe(older)
     expect(existsSync(join(root, 'data/mndt/datanalysis/members-moved'))).toBe(true)
     expect(readFileSync(join(root, 'etc/mndt/datanalysis/signin/authenticated_emails'), 'utf8')).toContain('smarion@datanalysis.re')
-    // An old table that comes back (a restored state) is never read: the members' one stays.
+    // An old table that comes back (a restored state) is never read: the script stops (N4), the members' one stays.
     writeFileSync(join(live, 'grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
-    expect(create(root).stdout).not.toContain('the role table moved')
+    expect(create(root).status).toBe(1)
     expect(readFileSync(members, 'utf8')).toBe(older)
     expect(readFileSync(join(root, 'etc/mndt/datanalysis/signin/authenticated_emails'), 'utf8')).not.toContain('former@')
   })
@@ -182,11 +182,40 @@ describe('create-tenant.sh and the proxy', { timeout: 60_000 }, () => {
     expect(create(root).status).toBe(0)
     const members = join(root, 'data/mndt/datanalysis/members/grants.json')
     rmSync(members)
-    writeFileSync(join(root, 'data/mndt/datanalysis/live/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
     const run = create(root)
     expect(run.status).toBe(1)
     expect(run.stderr).toContain('is missing, after its move')
     expect(existsSync(members)).toBe(false)
+    // An old table in the state is never taken instead: the script stops on it too.
+    writeFileSync(join(root, 'data/mndt/datanalysis/live/grants.json'), JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
+    expect(create(root).status).toBe(1)
+    expect(existsSync(members)).toBe(false)
+  })
+
+  it('N5: a refused table touches no key: nothing written before every refusal is passed', () => {
+    const root = rootWithEntra()
+    const live = join(root, 'data/mndt/datanalysis/live')
+    mkdirSync(live, { recursive: true })
+    writeFileSync(join(live, 'grants.json'), '{ "grants": [ ')
+    expect(create(root).status).toBe(1)
+    for (const key of ['etc/mndt/datanalysis/gateway_secret', 'etc/mndt/datanalysis/cookie_secret', 'etc/mndt/datanalysis/machines_token', 'etc/mndt-members/datanalysis/members_key']) {
+      expect(existsSync(join(root, key)), key).toBe(false)
+    }
+  })
+
+  it('N4: the old table back in the state after the move (a way back) stops the script, saying what to do', () => {
+    const root = rootWithEntra()
+    expect(create(root).status).toBe(0)
+    const members = join(root, 'data/mndt/datanalysis/members/grants.json')
+    const before = readFileSync(members, 'utf8')
+    const live = join(root, 'data/mndt/datanalysis/live/grants.json')
+    writeFileSync(live, JSON.stringify({ grants: [row(owner, 'owner'), row('former@datanalysis.re')] }))
+    const run = create(root)
+    expect(run.status).toBe(1)
+    expect(run.stderr).toContain('as after a way back')
+    expect(run.stderr).toContain('mv /data/mndt/datanalysis/live/grants.json /data/mndt/datanalysis/live/grants.json.moved-to-members')
+    expect(readFileSync(members, 'utf8')).toBe(before)
+    expect(existsSync(live)).toBe(true)
   })
 
   it('refuses an old table that is a symbolic link, or not a role table, and moves nothing', () => {

@@ -28,6 +28,7 @@ import { isShownName, rowRefusal } from '../grant-rows.ts'
 import { can, roleChangeRefusal, roleOf } from '../policy.ts'
 import { isAddress, SIGN_IN_HEADER, signInList, withinDomains } from './signInList.ts'
 import type { SignInRefusal } from './signInList.ts'
+import { appendLedger, newChangeId, readLedger, settledFrom } from './ledger.ts'
 
 /** How far a signed request's time may be from the service's clock, either way (ms). */
 export const MEMBERS_WINDOW_MS = 30_000
@@ -105,6 +106,10 @@ export interface MembersServiceOptions {
   readonly replaceFile?: (path: string, text: string, mode: number) => Promise<void>
   /** The pause between two attempts at the list (MEMBERS_RETRY_MS by default). */
   readonly retryMs?: number
+  /** The changes' ledger (members/ledger.ts): changes.jsonl beside grants.json by default. */
+  readonly ledgerFile?: string
+  /** Appends one ledger line (tests make it fail). */
+  readonly appendLedger?: (file: string, entry: Readonly<Record<string, unknown>>) => Promise<void>
 }
 
 export interface MembersService {
@@ -199,6 +204,8 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
   const now = options.now ?? Date.now
   const warn = options.warn ?? ((line: string) => { process.stderr.write(`${line}\n`) })
   const replaceFile = options.replaceFile ?? replaceFileAtomically
+  const ledgerFile = options.ledgerFile ?? join(dirname(options.grantsFile), 'changes.jsonl')
+  const append = options.appendLedger ?? appendLedger
   const domains = options.emailDomains.map(domain => domain.trim().toLowerCase()).filter(domain => domain !== '')
   const owner = options.owner.trim().toLowerCase()
   /** A request signed before the service started is refused: its nonce may have been seen by the previous one. */
@@ -250,16 +257,48 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
       const subject = typeof row === 'object' && row !== null ? (row as { subject?: unknown }).subject : undefined
       return typeof subject === 'string' ? [subject.trim().toLowerCase()] : []
     }))
-    const text = await readFile(options.listFile, 'utf8').catch(() => undefined)
-    if (text === undefined) return 0
+    const text = await readFile(options.listFile, 'utf8').catch(() => undefined) ?? ''
     const listed = text.split('\n').map(entry => entry.trim()).filter(entry => entry !== '' && !entry.startsWith('#'))
     const kept = listed.filter(address => named.has(address.toLowerCase()))
-    if (kept.length === listed.length) return 0
-    return await writeList(`${SIGN_IN_HEADER}${kept.map(address => `${address}\n`).join('')}`) ? listed.length - kept.length : undefined
+    // The instance's owner always signs in (set at installation, never from the screen),
+    // even when their own row is the invalid one: they are the one who repairs it.
+    const ownerIn = kept.some(address => address.toLowerCase() === owner)
+    if (kept.length === listed.length && ownerIn) return 0
+    const text_ = `${SIGN_IN_HEADER}${[...kept, ...(ownerIn ? [] : [owner])].map(address => `${address}\n`).join('')}`
+    return await writeList(text_) ? listed.length - kept.length : undefined
+  }
+
+  /**
+   * Every « intended » change a stop left alone, settled from the table when it can say:
+   * readable, not empty, with an owner. Otherwise it stays pending. Inside the section.
+   */
+  const settleIntended = async (): Promise<void> => {
+    const ledger = await readLedger(ledgerFile)
+    if (!ledger.ok) {
+      warn(`mndt members: the changes' ledger ${ledgerFile} cannot be read (${ledger.reason})`)
+      return
+    }
+    if (ledger.damaged > 0) warn(`mndt members: ${ledger.damaged} line(s) of ${ledgerFile} cannot be read: the workbench erases nothing until it is repaired`)
+    const open_ = ledger.changes.filter(change => change.state === 'intended')
+    if (open_.length === 0) return
+    const text = await readFile(options.grantsFile, 'utf8').catch(() => undefined)
+    for (const change of open_) {
+      const ended = settledFrom(change, text)
+      if (ended === undefined) {
+        warn(`mndt members: change ${change.id} (${change.subject}) is left pending: the role table cannot say whether it holds`)
+        continue
+      }
+      try {
+        await append(ledgerFile, { id: change.id, state: ended, at: new Date(now()).toISOString() })
+      } catch (error) {
+        warn(`mndt members: change ${change.id} could not be settled in ${ledgerFile} (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
+      }
+    }
   }
 
   /** The list against the table, written again when it differs. Inside the section. */
   const reconcileNow = async (): Promise<SignInState> => {
+    await settleIntended()
     const table = await readTable(options.grantsFile)
     if (!table.ok) {
       warn(`mndt members: the role table ${options.grantsFile} cannot be read; the sign-in list is left as it is`)
@@ -271,8 +310,9 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
       // nobody else (a person removed never keeps access through a broken row), adding nobody.
       const where = list.code === 'grants-invalid' ? `row ${list.row}: ${list.reason}` : list.code === 'outside-domains' ? list.subject : 'no owner'
       const pruned = await pruneList(table.rows)
-      warn(`mndt members: no sign-in list from ${options.grantsFile} (${list.code}, ${where}); the previous list keeps only the addresses the table names`
-        + (pruned === undefined ? ', and could not be pruned' : pruned === 0 ? '' : `: ${pruned} taken out`))
+      warn(`mndt members: no sign-in list from ${options.grantsFile} (${list.code}, ${where}); the previous list keeps only the addresses the table names, and the owner ${owner}`
+        + (pruned === undefined ? ', and could not be pruned' : pruned === 0 ? '' : `: ${pruned} taken out`)
+        + `. To repair: as root, edit ${options.grantsFile} (keep it mode 600, uid 65532) so that every row is { "subject": "<address>", "role": "viewer|operator|admin|owner" }, then docker compose restart members`)
       return { state: 'refused', refusal: list, ...(pruned === undefined || pruned === 0 ? {} : { pruned }) }
     }
     if (await listIs(list.text)) return { state: 'in-step' }
@@ -366,16 +406,34 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
         ? `the role table has an invalid row (${list.row}): nothing changed`
         : list.code === 'outside-domains' ? `${list.subject} is outside the space's domains: nothing changed` : 'the owner would be missing: nothing changed')
     }
+    // Said in the ledger before the table holds it, synced: a stop at any point leaves
+    // a line the next start settles from the table (settleIntended).
+    const id = newChangeId(now())
+    const ended = async (state: 'applied' | 'abandoned'): Promise<void> => {
+      await append(ledgerFile, { id, state, at: new Date(now()).toISOString() }).catch((error: unknown) => {
+        warn(`mndt members: change ${id} could not be marked ${state} in ${ledgerFile} (${(error as NodeJS.ErrnoException).code ?? 'error'}); the next start settles it`)
+      })
+    }
+    try {
+      await append(ledgerFile, {
+        id, state: 'intended', subject, actor, at: new Date(now()).toISOString(), before: was ?? null, after: revoke ? null : next,
+      })
+    } catch (error) {
+      warn(`mndt members: the changes' ledger ${ledgerFile} could not be written (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
+      return refuse(503, 'ledger-unwritable', 'the changes could not be recorded: nothing changed')
+    }
     try {
       await replaceFile(options.grantsFile, `${JSON.stringify({ ...table.whole, grants: rows }, null, 2)}\n`, 0o600)
     } catch (error) {
       warn(`mndt members: the role table ${options.grantsFile} could not be written (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
+      await ended('abandoned')
       return refuse(503, 'grants-unwritable', 'the role table could not be written: nothing changed')
     }
     const member = revoke
       ? { subject, role: null }
       : { subject, role: next, ...(typeof written?.name === 'string' ? { name: written.name } : {}) }
     const listed = await writeList(list.text)
+    if (revoke || listed) await ended('applied')
     if (revoke) {
       if (listed) return { status: 200, body: { member, before: was ?? null, sessions: 'closing' } }
       // Never undone: the API already refuses the person. The service tries again by itself.
@@ -387,6 +445,7 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     let restored = true
     try {
       await replaceFile(options.grantsFile, table.text, 0o600)
+      await ended('abandoned')
     } catch {
       restored = false
       warn(`mndt members: the role table ${options.grantsFile} could not be put back after a failed sign-in list; ${subject} holds a role but cannot sign in`)

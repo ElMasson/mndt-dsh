@@ -2056,12 +2056,15 @@ export class WorkbenchService {
   async recordRoleChange(
     actor: string,
     subject: string,
-    change: { readonly before: string | undefined; readonly after: string | undefined; readonly outcome: string },
+    change: { readonly before: string | undefined; readonly after: string | undefined; readonly outcome: string; readonly id?: string },
   ): Promise<void> {
-    const detail = `${change.before ?? 'none'} -> ${change.after ?? 'none'}: ${change.outcome}`
+    // A change of the members' ledger carries its id: journalled once, whoever asks again.
+    const detail = `${change.before ?? 'none'} -> ${change.after ?? 'none'}: ${change.outcome}${change.id === undefined ? '' : ` (${change.id})`}`
     await this.#write(state => ({
       state,
-      event: { at: this.#at(), actor, action: 'member.role', subject, detail },
+      event: change.id !== undefined && state.events.some(event => event.action === 'member.role' && event.detail === detail)
+        ? []
+        : { at: this.#at(), actor, action: 'member.role', subject, detail },
       value: undefined,
     }))
   }

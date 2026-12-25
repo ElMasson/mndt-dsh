@@ -650,8 +650,9 @@ async function relayMemberChange(req, res, target) {
 }
 
 /**
- * Tell the API a role change was applied: it journals it and tidies what a
- * person who leaves leaves behind. Its own check: the table must say the same.
+ * Tell the API a role change was applied: its follower journals it and tidies what a
+ * person who leaves leaves behind, from the members service's ledger, now rather than
+ * at its next pass. Its own check: the table must say the same.
  * @param identity - who made the change. @param applied - the members service's answer.
  * @returns whether the API took it.
  */
@@ -674,7 +675,8 @@ async function tellApplied(identity, applied) {
       body,
       signal: AbortSignal.timeout(MEMBERS_TIMEOUT_MS),
     })
-    return response.status === 200
+    // True once journalled and tidied; false while the workbench's follower still has it to do.
+    return response.status === 200 && (await response.json().catch(() => ({}))).recorded === true
   } catch {
     return false
   }

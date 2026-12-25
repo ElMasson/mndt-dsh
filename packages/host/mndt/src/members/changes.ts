@@ -1,77 +1,111 @@
 /**
- * The members' changes followed by the workbench, durably (contrat-membres.md,
- * C on #233, point 2). The members service writes the role table; the gateway
- * then tells the API (POST /members/applied), but that call can be lost (a
- * timeout, a restart). So the workbench keeps its own record of who held which
- * role (member-changes.json, beside the state) and compares it with the table:
- * at its start, every 30 s, and on each call of the gateway. Each difference is
- * first written down as pending, then journalled once, then its tidying done
- * (a person who leaves, or comes back, keeps no domain and no connection),
- * tried again until it succeeds, and taken off only then. Replayed, nothing is
- * done twice: the journal line is marked written, and each tidying is itself
- * without effect the second time.
+ * The members' changes followed by the workbench (contrat-membres.md, C on #233).
+ *
+ * The only source is the ledger the members service writes (members/ledger.ts), that
+ * the workbench mounts read-only: each change it applied, with its id, its person and
+ * its author. A difference seen in the role table is never a change: a person missing
+ * from it without a removal in the ledger (an invalid row, a table edited by hand) has
+ * no access, is said once, and nothing of theirs is erased.
+ *
+ * First, whoever holds no role in the table read now has what they started stopped
+ * (turns, tasks, computer: members/leave.ts), once, a removal or not: it is reversible.
+ *
+ * Then, for each applied change not yet followed, in the ledger's order:
+ * - its journal line, once (by its id: a line already in the journal is not written again);
+ * - a person who arrives starts with no domain (member-domains.json);
+ * - a person who leaves: only when the ledger's last word on them is this removal, the
+ *   ledger reads whole, and the raw table (every row, before any check of validity)
+ *   is readable, not empty, has an owner and does not name them. Then their domains
+ *   are cleared and their connections erased, the vault checking all of it again under
+ *   its own lock (no connection made meanwhile is lost). Someone who came back: nothing
+ *   is erased. A table that cannot say: tried again at the next pass.
+ *
+ * member-changes.json, beside the state, keeps only how far the following went: the ids
+ * done, and the absences already said. Lost or edited, it never makes anything erased:
+ * every removal is checked again as above, the journal is not doubled (ids), and only
+ * the clearing of domains at an arrival is skipped (it would clear domains given since).
  */
 import { randomBytes } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
-import type { Role } from '@deepseek-ai/dsh-client-ui-governance/src/rbac.ts'
 import { forgetMemberDomains } from '../memory/domains.ts'
 import type { GrantSource } from '../policy.ts'
-import { roleOf } from '../policy.ts'
+import type { LedgerChange } from './ledger.ts'
+import { presenceIn, readLedger } from './ledger.ts'
 
-/** A change of a person's role not yet fully followed. */
-export interface PendingChange {
-  readonly subject: string
-  readonly before: Role | null
-  readonly after: Role | null
-  /** Who made it, when the gateway said so; « mndt » when found by comparison. */
-  readonly actor?: string
-  /** Its journal line is written: never again. */
-  readonly journalled?: boolean
+/** How far the following went. */
+interface Progress {
+  readonly done: readonly string[]
+  /** The people found missing without a removal, already said. */
+  readonly said: readonly string[]
+  /** Who held a role at the last pass. */
+  readonly seen: readonly string[]
+  /** The people without a role whose turns, tasks and computer were stopped. */
+  readonly stopped?: readonly string[]
 }
 
-/** The record on disk. */
-interface Record_ {
-  /** Each person's role as last followed. */
-  readonly roles: Readonly<Record<string, Role>>
-  readonly pending: readonly PendingChange[]
-}
+/** Whether a removal may erase now; if not, whether the person came back, and why. */
+type Gone = { readonly gone: true } | { readonly gone: false; readonly back: boolean; readonly why: string }
+
+/** Whether a person may have their things erased, read again just before. */
+export type StillGone = () => Promise<boolean>
 
 export interface MemberChangesOptions {
+  /** changes.jsonl, in the members' folder (read-only here). */
+  readonly ledgerFile: string
+  /** grants.json, in the same folder, read raw. */
+  readonly grantsFile: string
+  /** The table as the API reads it: who holds a role now. */
   readonly grants: GrantSource
-  /** member-changes.json, beside the state. */
+  /** member-changes.json, beside the state: the progress alone. */
   readonly file: string
-  /** Journal one change (the API's journal of role changes). */
-  readonly journal: (actor: string, change: PendingChange) => Promise<void>
+  /** Journal one change; without effect when its id is already in the journal. */
+  readonly journal: (change: LedgerChange) => Promise<void>
   /**
-   * What a change leaves to tidy, done again until it no longer throws: called
-   * for a person who leaves (after null) and one who arrives (before null).
+   * Stop what a person without a role started (members/leave.ts): reversible, so it follows
+   * any loss of role, removal or not, at once when the gateway names them. Throws when a
+   * part could not: tried again at the next pass.
    */
-  readonly tidy: (change: PendingChange) => Promise<void>
+  readonly stop?: (subject: string) => Promise<void>
+  /** Clear a person's domains (member-domains.json). */
+  readonly clearDomains?: (subject: string) => Promise<void>
+  /**
+   * Erase what a person who left holds (connections, and what members/leave.ts stops),
+   * checking `stillGone` again under its own lock. Throws when it could not: tried again.
+   */
+  readonly erase?: (subject: string, stillGone: StillGone) => Promise<void>
   readonly warn: (line: string) => void
 }
 
-/** What a pass did for one person, when asked. */
-export type Followed = 'done' | 'failed' | 'none'
+/** What the following did for one person's last change: followed, still to follow, or nothing new. */
+export type Followed = 'done' | 'pending' | 'none'
 
 export interface MemberChanges {
   /**
-   * Compare the table with the record, then follow every pending change.
-   * @param said - the change the gateway says it applied, with its author.
-   * @returns what was done for `said`'s person, when given.
+   * Follow every applied change not yet followed.
+   * @param said - the person the gateway names, to answer for.
+   * @returns where that person's last change stands, when given.
    */
-  follow(said?: { readonly actor: string; readonly subject: string }): Promise<Followed>
+  follow(said?: { readonly subject: string }): Promise<Followed>
 }
 
-/** @param value - parsed JSON. @returns the record, or undefined when it is not one. */
-function recordOf(value: unknown): Record_ | undefined {
+/** @returns the last applied change of a person, if any. */
+function lastApplied(changes: readonly LedgerChange[], subject: string): LedgerChange | undefined {
+  let last: LedgerChange | undefined
+  for (const change of changes) if (change.subject === subject && change.state === 'applied') last = change
+  return last
+}
+
+/** @param value - parsed JSON. @returns the progress, or undefined when it is not one. */
+function progressOf(value: unknown): Progress | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { roles, pending } = value as { roles?: unknown; pending?: unknown }
-  if (typeof roles !== 'object' || roles === null || !Array.isArray(pending)) return undefined
-  return { roles: roles as Record<string, Role>, pending: pending as PendingChange[] }
+  const { done, said, seen, stopped } = value as { done?: unknown; said?: unknown; seen?: unknown; stopped?: unknown }
+  const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string')
+  if (!strings(done) || !strings(said) || !strings(seen)) return undefined
+  return { done, said, seen, ...(strings(stopped) ? { stopped } : {}) }
 }
 
 /**
- * @param options - the table, the file, the journal and the tidying.
+ * @param options - the ledger, the table, the progress file and what to do.
  * @returns the follower; one pass at a time.
  */
 export function createMemberChanges(options: MemberChangesOptions): MemberChanges {
@@ -82,83 +116,106 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
     return next
   }
 
-  const write = async (record: Record_): Promise<void> => {
+  const write = async (progress: Progress): Promise<void> => {
     const next = `${options.file}.${randomBytes(4).toString('hex')}.tmp`
-    await writeFile(next, `${JSON.stringify(record, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    await writeFile(next, `${JSON.stringify(progress)}\n`, { encoding: 'utf8', mode: 0o600 })
     await rename(next, options.file)
   }
 
-  const pass = async (said?: { readonly actor: string; readonly subject: string }): Promise<Followed> => {
-    const table = await options.grants.grants()
-    // An unreadable table is no departure: nothing compared, nothing written.
-    if (!table.ok) return 'none'
-    const now = new Map<string, Role>()
-    for (const grant of table.grants) {
-      const subject = grant.subject.trim().toLowerCase()
-      if (!now.has(subject)) now.set(subject, roleOf(table.grants, grant.subject) as Role)
-    }
+  /**
+   * Read again, now: the ledger whole, its last word on the person this removal, the raw
+   * table not naming them and able to say so.
+   * @returns whether their things may be erased, or why not.
+   */
+  const gone = async (change: LedgerChange): Promise<Gone> => {
+    const ledger = await readLedger(options.ledgerFile)
+    if (!ledger.ok) return { gone: false, back: false, why: `the ledger cannot be read (${ledger.reason})` }
+    if (ledger.damaged > 0) return { gone: false, back: false, why: `${ledger.damaged} line(s) of the ledger cannot be read` }
+    const index = ledger.changes.findIndex(candidate => candidate.id === change.id)
+    if (index < 0) return { gone: false, back: false, why: 'the removal is no longer in the ledger' }
+    // A later change of theirs, even one still « intended » (an addition under way), keeps everything.
+    const later = ledger.changes.slice(index + 1).some(candidate => candidate.subject === change.subject && candidate.state !== 'abandoned')
+    if (later) return { gone: false, back: true, why: 'a later change names them' }
+    const presence = presenceIn(await readFile(options.grantsFile, 'utf8').catch(() => undefined), change.subject)
+    if (presence.kind === 'present') return { gone: false, back: true, why: 'the role table names them' }
+    if (presence.kind === 'unsure') return { gone: false, back: false, why: presence.reason }
+    return { gone: true }
+  }
+
+  const pass = async (said?: { readonly subject: string }): Promise<Followed> => {
     const text = await readFile(options.file, 'utf8').catch((error: unknown) => ((error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null))
-    if (text === null) {
-      options.warn(`mndt members: ${options.file} cannot be read: the members' changes are not followed until it is`)
-      return 'failed'
+    let progress: Progress | undefined
+    try { progress = text === undefined || text === null ? undefined : progressOf(JSON.parse(text)) } catch { progress = undefined }
+    // Lost or not readable: every change is followed again, safely (see the head comment).
+    const recovering = progress === undefined
+    if (recovering && text !== undefined) options.warn(`mndt members: ${options.file} is not readable: every change is checked again, nothing is erased without a removal`)
+    const done = new Set(progress?.done ?? [])
+    const ledger = await readLedger(options.ledgerFile)
+    if (!ledger.ok) {
+      options.warn(`mndt members: the changes' ledger ${options.ledgerFile} cannot be read (${ledger.reason}): nothing followed`)
+      return said === undefined ? 'none' : 'pending'
     }
-    let record: Record_
-    if (text === undefined) {
-      // The first start: today's table is the starting point, nothing to follow before it.
-      record = { roles: Object.fromEntries(now), pending: [] }
-      await write(record)
-    } else {
-      let parsed: Record_ | undefined
-      try { parsed = recordOf(JSON.parse(text)) } catch { parsed = undefined }
-      if (parsed === undefined) {
-        options.warn(`mndt members: ${options.file} is not a record of the members' changes: they are not followed until it is repaired`)
-        return 'failed'
-      }
-      record = parsed
-    }
-    // The differences, written down before anything is done.
-    const found: PendingChange[] = []
-    for (const [subject, before] of Object.entries(record.roles)) {
-      const after = now.get(subject)
-      if (after === undefined) found.push({ subject, before, after: null })
-      else if (after !== before) found.push({ subject, before, after })
-    }
-    for (const [subject, after] of now) if (record.roles[subject] === undefined) found.push({ subject, before: null, after })
-    let pending = [...record.pending, ...found]
-    if (said !== undefined) {
-      const who = said.subject.trim().toLowerCase()
-      const unnamed = (change: PendingChange): boolean => change.subject === who && change.journalled !== true && change.actor === undefined
-      pending = pending.map(change => (unnamed(change) ? { ...change, actor: said.actor } : change))
-    }
-    if (found.length > 0 || pending.length !== record.pending.length || said !== undefined) {
-      record = { roles: Object.fromEntries(now), pending }
-      await write(record)
-    }
-    let result: Followed = 'none'
-    // Written as each is journalled, so a restart never journals one twice.
-    const state = [...pending]
-    const failed = new Set<number>()
-    for (const [index, first] of pending.entries()) {
-      let change = first
-      const asked = said !== undefined && change.subject === said.subject.trim().toLowerCase()
-      try {
-        if (change.journalled !== true) {
-          await options.journal(change.actor ?? 'mndt', change)
-          change = { ...change, journalled: true }
-          state[index] = change
-          await write({ roles: record.roles, pending: state })
+    if (ledger.damaged > 0) options.warn(`mndt members: ${ledger.damaged} line(s) of ${options.ledgerFile} cannot be read: nothing is erased until it is repaired`)
+    let state: Progress = { done: [...done], said: progress?.said ?? [], seen: progress?.seen ?? [], stopped: progress?.stopped ?? [] }
+    // First what is reversible: whoever holds no role in the table read now stops. An
+    // unreadable table stops nobody (nothing new starts anyway: turns.ts, task-runs.ts).
+    const table = await options.grants.grants()
+    if (table.ok && options.stop !== undefined) {
+      const now = new Set(table.grants.map(grant => grant.subject.trim().toLowerCase()))
+      const named = new Set([...state.seen, ...ledger.changes.filter(change => change.state === 'applied').map(change => change.subject)])
+      if (said !== undefined) named.add(said.subject.trim().toLowerCase())
+      const stopped = new Set((state.stopped ?? []).filter(subject => !now.has(subject)))
+      for (const subject of named) {
+        if (now.has(subject) || stopped.has(subject)) continue
+        try {
+          await options.stop(subject)
+          stopped.add(subject)
+        } catch (error) {
+          options.warn(`mndt members: what ${subject} started could not all be stopped (${error instanceof Error ? error.message : 'error'}): tried again`)
         }
-        if (change.before === null || change.after === null) await options.tidy(change)
-        if (asked) result = 'done'
+      }
+      state = { ...state, stopped: [...stopped] }
+    }
+    for (const change of ledger.changes) {
+      if (change.state !== 'applied' || done.has(change.id)) continue
+      try {
+        await options.journal(change)
+        if (change.after === null) {
+          const check = await gone(change)
+          if (!check.gone && !check.back) {
+            options.warn(`mndt members: the removal of ${change.subject} (${change.id}) waits: ${check.why}; nothing erased`)
+            continue
+          }
+          if (check.gone) {
+            await options.clearDomains?.(change.subject)
+            await options.erase?.(change.subject, async () => (await gone(change)).gone)
+          }
+        } else if (change.before === null && !recovering) {
+          await options.clearDomains?.(change.subject)
+        }
+        done.add(change.id)
+        state = { ...state, done: [...done] }
+        await write(state)
       } catch (error) {
-        options.warn(`mndt members: the change of ${change.subject} (${change.before ?? 'none'} -> ${change.after ?? 'none'}) is not fully followed yet `
-          + `(${error instanceof Error ? error.name : 'error'}): tried again`)
-        failed.add(index)
-        if (asked) result = 'failed'
+        options.warn(`mndt members: the change of ${change.subject} (${change.id}) is not fully followed yet (${error instanceof Error ? error.name : 'error'}): tried again`)
       }
     }
-    if (failed.size !== state.length) await write({ roles: record.roles, pending: state.filter((_, index) => failed.has(index)) })
-    return result
+    // Who lost their role without a removal: said once, nothing erased.
+    if (table.ok) {
+      const now = new Set(table.grants.map(grant => grant.subject.trim().toLowerCase()))
+      const missing = state.seen.filter(subject => !now.has(subject) && lastApplied(ledger.changes, subject)?.after !== null)
+      const fresh = missing.filter(subject => !state.said.includes(subject))
+      for (const subject of fresh) {
+        options.warn(`mndt members: ${subject} holds no role any more, without a removal from the page (an invalid row? a table edited by hand?): no access, nothing of theirs erased`)
+      }
+      state = { ...state, said: [...state.said.filter(subject => !now.has(subject)), ...fresh], seen: [...now] }
+      await write(state).catch((error: unknown) => { options.warn(`mndt members: ${options.file} could not be written (${error instanceof Error ? error.name : 'error'})`) })
+    }
+    if (said === undefined) return 'none'
+    const who = said.subject.trim().toLowerCase()
+    const last = lastApplied(ledger.changes, who)
+    if (last === undefined) return 'none'
+    return done.has(last.id) ? 'done' : 'pending'
   }
 
   return {
@@ -169,26 +226,25 @@ export function createMemberChanges(options: MemberChangesOptions): MemberChange
 }
 
 /**
- * The workbench's tidying of a change: a person who leaves, or who comes back,
- * keeps no domain (member-domains.json); one who leaves keeps no connection
- * (the vault) and nothing running (members/leave.ts). Each step is without effect done twice; a failure throws, and the
- * follower tries again.
+ * The workbench's erasing of a person who left: their domains and their connections.
  * @param options - the domains file and the vault, when the space has them.
- * @returns the tidying.
+ * @returns the clearing of domains and the erasing, for createMemberChanges.
  */
 export function workbenchTidying(options: {
   readonly domainsFile?: string
-  readonly vault?: { removeMember(subject: string): Promise<number> }
+  readonly vault?: { removeMember(subject: string, stillGone?: StillGone): Promise<number> }
   readonly connectionsRemoved?: (subject: string) => Promise<void>
-  /** What a person who leaves started, stopped (members/leave.ts); throws when a part could not. */
-  readonly leave?: (subject: string) => Promise<void>
-}): (change: PendingChange) => Promise<void> {
-  return async (change) => {
-    if (change.after === null && options.leave !== undefined) await options.leave(change.subject)
-    if (options.domainsFile !== undefined) await forgetMemberDomains(options.domainsFile, change.subject)
-    if (change.after === null && options.vault !== undefined) {
-      const removed = await options.vault.removeMember(change.subject)
-      if (removed > 0) await options.connectionsRemoved?.(change.subject)
-    }
+}): Pick<MemberChangesOptions, 'clearDomains' | 'erase'> {
+  const { domainsFile, vault } = options
+  return {
+    ...(domainsFile === undefined ? {} : { clearDomains: async (subject: string) => { await forgetMemberDomains(domainsFile, subject) } }),
+    ...(vault === undefined
+      ? {}
+      : {
+        erase: async (subject: string, stillGone: StillGone) => {
+          const removed = await vault.removeMember(subject, stillGone)
+          if (removed > 0) await options.connectionsRemoved?.(subject)
+        },
+      }),
   }
 }

@@ -271,10 +271,10 @@ export interface TurnSchedulerOptions {
   /**
    * Whether a person still holds a role in the space (team instances): a turn
    * whose author no longer does is refused at its start and between its steps.
-   * Absent (a solo workstation): never asked. An unreadable role table answers
-   * true: a broken file is not a departure.
+   * Absent (a solo workstation): never asked. Undefined: the role table, read again,
+   * cannot say; nothing starts then (a broken file is no departure, but no proof either).
    */
-  readonly authorHolds?: (subject: string) => Promise<boolean>
+  readonly authorHolds?: (subject: string) => Promise<boolean | undefined>
   /**
    * The space's policy of models by role (model-roles.ts, roles.json), read at
    * each turn. Absent: every step keeps its agent's model.
@@ -1109,8 +1109,10 @@ export class TurnScheduler {
     // Its author left the space (the role table no longer names them): nothing
     // more starts for them, and a turn of theirs stops at its next step.
     const { authorHolds } = this.#options
-    if (message.author.kind === 'human' && authorHolds !== undefined && !(await authorHolds(message.author.email))) {
-      return { message, reason: 'Son auteur n’a plus accès à cet espace.' }
+    if (message.author.kind === 'human' && authorHolds !== undefined) {
+      const holds = await authorHolds(message.author.email)
+      if (holds === undefined) return { message, reason: 'Les rôles de cet espace ne peuvent pas être lus : rien ne démarre.' }
+      if (!holds) return { message, reason: 'Son auteur n’a plus accès à cet espace.' }
     }
     return { message, channel }
   }

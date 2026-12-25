@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createMembersService, MAX_MEMBERS_BODY, MEMBERS_HEADERS, MEMBERS_WINDOW_MS, membersSignature, replaceFileAtomically } from '../src/members/service.ts'
 import type { MembersRequest, MembersService, MembersServiceOptions } from '../src/members/service.ts'
 import { SIGN_IN_HEADER, signInList } from '../src/members/signInList.ts'
+import { appendLedger, newChangeId, readLedger } from '../src/members/ledger.ts'
 
 const KEY = 'members-key-for-tests-0123456789abcdef'
 const owner = 'duke@datanalysis.re'
@@ -288,5 +289,82 @@ describe('the sign-in list: the same as the installation script writes', () => {
       [{ subject: admin, role: 'owner' }],
       [...team, { subject: 'not-an-address', role: 'viewer' }],
     ]) expect(byService(rows), JSON.stringify(rows)).toBe(byScript(rows))
+  })
+})
+
+describe('the members service: its ledger, whatever stops it (C on #233, second pass)', () => {
+  const ledgerOf = async (s: ReturnType<typeof space>) => {
+    const read = await readLedger(join(s.dir, 'changes.jsonl'))
+    return read.ok ? read.changes.map(change => `${change.subject} ${change.before ?? 'none'}->${change.after ?? 'none'} ${change.state}`) : ['unreadable']
+  }
+
+  it('a removal: « intended » synced before the table, « applied » after, with its author', async () => {
+    const s = space(team)
+    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))).status).toBe(200)
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none applied`])
+    const read = await readLedger(join(s.dir, 'changes.jsonl'))
+    expect(read.ok && read.changes[0]?.actor).toBe(owner)
+  })
+
+  it('stopped before « intended » is written: refused, the table unchanged', async () => {
+    const s = space(team, { appendLedger: async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }) } })
+    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))).body).toMatchObject({ code: 'ledger-unwritable' })
+    expect(s.table()).toEqual(team)
+  })
+
+  it('stopped after « intended », before the table: the next start says « abandoned »', async () => {
+    let calls = 0
+    const s = space(team, {
+      appendLedger: async (file, entry) => { calls += 1; if (calls > 1) throw new Error('stopped'); await appendLedger(file, entry) },
+      replaceFile: async () => { throw new Error('stopped') },
+    })
+    expect((await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))).status).toBe(503)
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none intended`])
+    const restarted = createMembersService({ grantsFile: s.grantsFile, listFile: s.listFile, emailDomains: ['datanalysis.re'], owner, key: KEY, warn: () => undefined })
+    services.push(restarted)
+    await restarted.reconcile()
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none abandoned`])
+  })
+
+  it('stopped after the table, before « applied »: the next start says « applied »', async () => {
+    let calls = 0
+    const s = space(team, { appendLedger: async (file, entry) => { calls += 1; if (calls > 1) throw new Error('stopped'); await appendLedger(file, entry) } })
+    await s.service.handle(s.signed('/revoke', { subject: viewer }, owner))
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none intended`])
+    const restarted = createMembersService({ grantsFile: s.grantsFile, listFile: s.listFile, emailDomains: ['datanalysis.re'], owner, key: KEY, warn: () => undefined })
+    services.push(restarted)
+    await restarted.reconcile()
+    expect(await ledgerOf(s)).toEqual([`${viewer} viewer->none applied`])
+  })
+
+  it('an « intended » left alone stays pending while the table is empty, without owner or unreadable', async () => {
+    for (const broken of ['{"grants":[]}', JSON.stringify({ grants: [{ subject: admin, role: 'admin' }] }), '{ broken']) {
+      const s = space(team)
+      await appendLedger(join(s.dir, 'changes.jsonl'), { id: newChangeId(1), state: 'intended', subject: viewer, actor: owner, at: 'x', before: 'viewer', after: null })
+      writeFileSync(s.grantsFile, broken)
+      await s.service.reconcile()
+      expect(await ledgerOf(s), broken).toEqual([`${viewer} viewer->none intended`])
+    }
+  })
+
+  it('point 6: a request accepted before a restart is refused by the restarted service', async () => {
+    const s = space(team)
+    const request = s.signed('/grant', { subject: second, role: 'viewer' }, owner)
+    expect((await s.service.handle(request)).status).toBe(200)
+    s.service.close()
+    const restarted = createMembersService({
+      grantsFile: s.grantsFile, listFile: s.listFile, emailDomains: ['datanalysis.re'], owner, key: KEY, now: () => 1_800_000_001_000, warn: () => undefined,
+    })
+    services.push(restarted)
+    expect((await restarted.handle(request)).body).toMatchObject({ code: 'stale' })
+  })
+
+  it('the instance owner on an invalid row still signs in, and the warning says how to repair', async () => {
+    const lines: string[] = []
+    const s = space([{ subject: owner, role: 'ownr' }, { subject: viewer, role: 'viewer' }], { warn: (line) => { lines.push(line) } })
+    writeFileSync(s.listFile, `${SIGN_IN_HEADER}${viewer}\n`)
+    await s.service.reconcile()
+    expect(s.list()).toContain(`${owner}\n`)
+    expect(lines.join('\n')).toContain('To repair: as root, edit')
   })
 })
