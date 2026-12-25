@@ -256,6 +256,7 @@ if [ -e "$root$moved_mark" ] && { [ -e "$root$data/grants.json" ] || [ -L "$root
   echo "refused: $data/grants.json is there although the table moved to $members ($moved_mark), as after a way back to an older version." >&2
   echo "  If roles changed since (the older version wrote $data/grants.json): cp $data/grants.json $members/grants.json && chmod 600 $members/grants.json && chown 65532:65532 $members/grants.json" >&2
   echo "  Then, in every case: mv $data/grants.json $data/grants.json.moved-to-members, and run this script again. Nothing was written." >&2
+  echo "  The connections of people removed while the older version ran are not erased (it keeps no ledger): once up, remove them again from Réglages > Membres (« Retirer de nouveau »), which records the removal and erases them." >&2
   exit 1
 fi
 if [ -f "$root$members/grants.json" ]; then

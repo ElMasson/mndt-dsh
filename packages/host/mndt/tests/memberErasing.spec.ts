@@ -4,7 +4,7 @@
  * read again just before; the vault checks once more under its own lock.
  */
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -126,10 +126,10 @@ describe('nothing is erased without an explicit removal', () => {
     await s.connected(sophie)
     let release = (): void => undefined
     const held = new Promise<void>((resolve) => { release = resolve })
-    const erasing = s.vault.removeMember(sophie, async () => { await held; return false })
+    const erasing = s.vault.eraseMember(sophie, async () => { await held; return 'back' })
     await expect(s.connected(sophie)).rejects.toBeInstanceOf(ConnectionBusy)
     release()
-    expect(await erasing).toBe(0)
+    expect(await erasing).toEqual({ outcome: 'back' })
     expect(await s.holds(sophie)).toBe(1)
   })
 
@@ -167,5 +167,39 @@ describe('nothing is erased without an explicit removal', () => {
     await s.changes.follow()
     expect(await s.holds(sophie)).toBe(1)
     expect(s.warnings.join('\n')).toContain('cannot be read: nothing is erased')
+  })
+})
+
+describe('the three verdicts (C on #233, third pass)', () => {
+  it('A: unsure under the vault\'s lock is tried again, never taken as done', async () => {
+    const s = await space([rowOwner, { subject: sophie, role: 'viewer' }])
+    await s.connected(sophie)
+    const id = await s.applied(sophie, 'viewer', null, [rowOwner])
+    // The table becomes unreadable between the first check and the one under the lock.
+    const erase = s.vault.eraseMember.bind(s.vault)
+    let once = true
+    s.vault.eraseMember = async (subject, check) => erase(subject, async () => {
+      if (once) { once = false; s.table('{ broken') }
+      return await check()
+    })
+    await s.changes.follow()
+    expect(await s.holds(sophie)).toBe(1)
+    expect(existsSync(s.changesFile) ? readFileSync(s.changesFile, 'utf8') : '').not.toContain(id)
+    s.table([rowOwner])
+    await s.changes.follow()
+    expect(await s.holds(sophie)).toBe(0)
+  })
+
+  it('B: a later addition still « intended » suspends the removal; ended « abandoned », the removal goes through', async () => {
+    const s = await space([rowOwner, { subject: sophie, role: 'viewer' }])
+    await s.connected(sophie)
+    const removal = await s.applied(sophie, 'viewer', null, [rowOwner])
+    const addition = await s.intended(sophie, null, 'viewer')
+    await s.changes.follow()
+    expect(await s.holds(sophie)).toBe(1)
+    expect(existsSync(s.changesFile) ? readFileSync(s.changesFile, 'utf8') : '').not.toContain(removal)
+    await s.ended(addition, 'abandoned')
+    await s.changes.follow()
+    expect(await s.holds(sophie)).toBe(0)
   })
 })

@@ -373,30 +373,58 @@ export class ConnectionVault {
   /**
    * Remove every connection of a member (their row gone from grants.json): their whole
    * folder, whatever its files hold, damaged and partial ones included.
-   * @param member - who left. @param stillGone - asked again under the member's lock: false erases nothing.
+   * @param member - who left.
    * @returns how many connection files there were.
    */
-  async removeMember(member: string, stillGone?: () => Promise<boolean>): Promise<number> {
+  async removeMember(member: string): Promise<number> {
+    const erased = await this.eraseMember(member, () => Promise.resolve('gone' as const))
+    return erased.outcome === 'erased' ? erased.files : 0
+  }
+
+  /**
+   * Erase a member's connections after asking, under the member's own lock, whether
+   * they are gone: no change of one of their connections is under way, and none starts
+   * until the end (put and remove refuse with ConnectionBusy).
+   * @param member - who left.
+   * @param check - asked under the lock: gone (erase), back (keep), unsure (keep, ask again later).
+   * @returns erased (with how many files there were), back, or unsure.
+   */
+  async eraseMember(
+    member: string,
+    check: () => Promise<'gone' | 'back' | 'unsure'>,
+  ): Promise<{ readonly outcome: 'erased'; readonly files: number } | { readonly outcome: 'back' | 'unsure' }> {
     const who = memberKey(member)
-    // Alone with this member: no change of one of their connections under way, none
-    // started until the end; then asked again whether they are gone, under that lock.
     if (this.#leaving.has(who) || [...this.#busy].some(key => key.startsWith(`${who}\n`))) throw new ConnectionBusy()
     this.#leaving.add(who)
     try {
-      if (stillGone !== undefined && !await stillGone()) return 0
+      const said = await check()
+      if (said !== 'gone') return { outcome: said }
       const folder = join(this.#dir, folderOf(member))
       let names: string[]
       try {
         names = await readdir(folder)
       } catch (error) {
-        if (absent(error)) return 0
+        if (absent(error)) return { outcome: 'erased', files: 0 }
         throw error
       }
       await rm(folder, { recursive: true, force: true })
       await syncFolder(this.#dir)
-      return names.filter(name => name.endsWith('.json')).length
+      return { outcome: 'erased', files: names.filter(name => name.endsWith('.json')).length }
     } finally {
       this.#leaving.delete(who)
+    }
+  }
+
+  /**
+   * Whether a member still has a vault folder (connections, or files of one).
+   * @param member - the member. @returns whether their folder exists.
+   */
+  async holdsAny(member: string): Promise<boolean> {
+    try {
+      return (await readdir(join(this.#dir, folderOf(member)))).length > 0
+    } catch (error) {
+      if (absent(error)) return false
+      throw error
     }
   }
 

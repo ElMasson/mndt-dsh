@@ -215,6 +215,15 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
   let line: Promise<unknown> = Promise.resolve()
   let retry: ReturnType<typeof setTimeout> | undefined
   let closed = false
+  /**
+   * Ledger lines of removals the table already holds, that could not be written yet:
+   * kept here and written again until they are (D). Lost with the process: after a
+   * restart nothing is deduced from the table (an absence is no removal); the person
+   * is said absent, and removing them again records the removal (C).
+   */
+  const owed: Array<Readonly<Record<string, unknown>>> = []
+  /** An « intended » left pending, or owed lines: the retry runs until neither. */
+  let ledgerBehind = false
 
   /** One change at a time: the table is read again inside the section. */
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
@@ -242,7 +251,7 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     if (closed || retry !== undefined) return
     retry = setTimeout(() => {
       retry = undefined
-      void serial(reconcileNow).then((state) => { if (state.state !== 'in-step') scheduleRetry() })
+      void serial(reconcileNow).then((state) => { if (state.state !== 'in-step' || ledgerBehind) scheduleRetry() })
     }, options.retryMs ?? MEMBERS_RETRY_MS)
     retry.unref()
   }
@@ -273,25 +282,40 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
    * readable, not empty, with an owner. Otherwise it stays pending. Inside the section.
    */
   const settleIntended = async (): Promise<void> => {
+    // First the lines owed: in their order, each one at most once.
+    while (owed.length > 0) {
+      try {
+        await append(ledgerFile, owed[0] as Readonly<Record<string, unknown>>)
+        owed.shift()
+      } catch {
+        break
+      }
+    }
     const ledger = await readLedger(ledgerFile)
     if (!ledger.ok) {
       warn(`mndt members: the changes' ledger ${ledgerFile} cannot be read (${ledger.reason})`)
+      ledgerBehind = true
       return
     }
+    ledgerBehind = owed.length > 0
     if (ledger.damaged > 0) warn(`mndt members: ${ledger.damaged} line(s) of ${ledgerFile} cannot be read: the workbench erases nothing until it is repaired`)
     const open_ = ledger.changes.filter(change => change.state === 'intended')
     if (open_.length === 0) return
     const text = await readFile(options.grantsFile, 'utf8').catch(() => undefined)
     for (const change of open_) {
+      // A line owed for it is written above, or still owed: never settled from the table then.
+      if (owed.some(line => line.id === change.id)) continue
       const ended = settledFrom(change, text)
       if (ended === undefined) {
         warn(`mndt members: change ${change.id} (${change.subject}) is left pending: the role table cannot say whether it holds`)
+        ledgerBehind = true
         continue
       }
       try {
         await append(ledgerFile, { id: change.id, state: ended, at: new Date(now()).toISOString() })
       } catch (error) {
         warn(`mndt members: change ${change.id} could not be settled in ${ledgerFile} (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
+        ledgerBehind = true
       }
     }
   }
@@ -350,7 +374,7 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
   const change = async (actor: string, input: Record<string, unknown>, revoke: boolean): Promise<MembersAnswer> => {
     // What a previous change left out of step is put right first.
     const before = await reconcileNow()
-    if (before.state === 'failed' && before.reason === 'list-unwritable') scheduleRetry()
+    if ((before.state === 'failed' && before.reason === 'list-unwritable') || ledgerBehind) scheduleRetry()
     const raw = input.subject
     if (typeof raw !== 'string' || raw.trim() === '' || !isPlainAscii(raw)) return refuse(400, 'invalid-subject', 'subject must be a plain ASCII e-mail')
     const subject = raw.trim().toLowerCase()
@@ -372,9 +396,28 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     if (!table.ok) return refuse(503, 'grants-unreadable', 'the role table cannot be read: nothing changed')
     const grants = grantsOf(table.rows)
     const was = roleOf(grants, subject)
-    if (revoke && !table.rows.some(row => isRowOf(row, subject))) return refuse(404, 'not-member', `${subject} holds no role in this team`)
     // Changing roles is rights.write (admins and owners), whatever the change.
-    if (!can(grants, actor, 'rights.write').allowed) return refuse(403, 'not-allowed', `${actor} may not change roles in this team`)
+    const mayWrite = can(grants, actor, 'rights.write').allowed
+    if (revoke && !table.rows.some(row => isRowOf(row, subject))) {
+      // Already without a row: removing them again records the removal, so that their
+      // connections are erased (an absence alone never erases anything). The page offers
+      // it for the people the workbench says unerased (GET /members `unerased`).
+      if (input.erase !== true) return refuse(404, 'not-member', `${subject} holds no role in this team`)
+      if (!mayWrite) return refuse(403, 'not-allowed', `${actor} may not change roles in this team`)
+      if (subject === owner) return refuse(403, 'instance-owner', 'the owner of this space is changed at installation (create-tenant.sh), not from the screen')
+      const id = newChangeId(now())
+      const at = new Date(now()).toISOString()
+      try {
+        await append(ledgerFile, { id, state: 'intended', subject, actor, at, before: null, after: null })
+        await append(ledgerFile, { id, state: 'applied', at })
+      } catch (error) {
+        warn(`mndt members: the changes' ledger ${ledgerFile} could not be written (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
+        ledgerBehind = true
+        return refuse(503, 'ledger-unwritable', 'the removal could not be recorded: nothing will be erased yet')
+      }
+      return { status: 200, body: { member: { subject, role: null }, before: null, sessions: 'closing', erasure: 'recorded' } }
+    }
+    if (!mayWrite) return refuse(403, 'not-allowed', `${actor} may not change roles in this team`)
     const refusal = roleChangeRefusal(grants, actor, subject, next)
     if (refusal !== undefined) return refuse(refusal.status, refusal.code, refusal.reason)
     let rows: unknown[]
@@ -414,32 +457,54 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
         warn(`mndt members: change ${id} could not be marked ${state} in ${ledgerFile} (${(error as NodeJS.ErrnoException).code ?? 'error'}); the next start settles it`)
       })
     }
+    const intendedLine = { id, state: 'intended', subject, actor, at: new Date(now()).toISOString(), before: was ?? null, after: revoke ? null : next }
+    let intendedWritten = true
     try {
-      await append(ledgerFile, {
-        id, state: 'intended', subject, actor, at: new Date(now()).toISOString(), before: was ?? null, after: revoke ? null : next,
-      })
+      await append(ledgerFile, intendedLine)
     } catch (error) {
       warn(`mndt members: the changes' ledger ${ledgerFile} could not be written (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
-      return refuse(503, 'ledger-unwritable', 'the changes could not be recorded: nothing changed')
+      // An addition waits for the ledger. Cutting access never does: a removal goes on,
+      // its lines kept here and written later (`erasure: 'not-recorded'` until then).
+      if (!revoke) return refuse(503, 'ledger-unwritable', 'the changes could not be recorded: nothing changed')
+      intendedWritten = false
     }
     try {
       await replaceFile(options.grantsFile, `${JSON.stringify({ ...table.whole, grants: rows }, null, 2)}\n`, 0o600)
     } catch (error) {
       warn(`mndt members: the role table ${options.grantsFile} could not be written (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
-      await ended('abandoned')
+      if (intendedWritten) await ended('abandoned')
       return refuse(503, 'grants-unwritable', 'the role table could not be written: nothing changed')
     }
     const member = revoke
       ? { subject, role: null }
       : { subject, role: next, ...(typeof written?.name === 'string' ? { name: written.name } : {}) }
     const listed = await writeList(list.text)
-    if (revoke || listed) await ended('applied')
     if (revoke) {
-      if (listed) return { status: 200, body: { member, before: was ?? null, sessions: 'closing' } }
+      // The table holds the removal: its ledger lines are written now, or owed (D).
+      const appliedLine = { id, state: 'applied', at: new Date(now()).toISOString() }
+      let erasure: 'recorded' | 'not-recorded' = 'recorded'
+      if (!intendedWritten) {
+        owed.push(intendedLine, appliedLine)
+        erasure = 'not-recorded'
+      } else {
+        try {
+          await append(ledgerFile, appliedLine)
+        } catch {
+          owed.push(appliedLine)
+          erasure = 'not-recorded'
+        }
+      }
+      if (erasure === 'not-recorded') {
+        warn(`mndt members: ${subject} removed (no access), but the removal is not yet in ${ledgerFile}: written again until it is; their connections are erased only then`)
+        ledgerBehind = true
+        scheduleRetry()
+      }
+      if (listed) return { status: 200, body: { member, before: was ?? null, sessions: 'closing', erasure } }
       // Never undone: the API already refuses the person. The service tries again by itself.
       scheduleRetry()
-      return { status: 202, body: { member, before: was ?? null, sessions: 'still-open', reason: 'list-unwritable', retrying: true } }
+      return { status: 202, body: { member, before: was ?? null, sessions: 'still-open', reason: 'list-unwritable', retrying: true, erasure } }
     }
+    if (listed) await ended('applied')
     if (listed) return { status: 200, body: { member, before: was ?? null, signIn: 'ready' } }
     // An addition the proxy would not let in: undone, the previous table back.
     let restored = true
@@ -470,7 +535,7 @@ export function createMembersService(options: MembersServiceOptions): MembersSer
     reconcile() {
       return serial(async () => {
         const state = await reconcileNow()
-        if (state.state === 'failed' && state.reason === 'list-unwritable') scheduleRetry()
+        if ((state.state === 'failed' && state.reason === 'list-unwritable') || ledgerBehind) scheduleRetry()
         return state
       })
     },

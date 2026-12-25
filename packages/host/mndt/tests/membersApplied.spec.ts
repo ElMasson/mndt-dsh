@@ -31,12 +31,15 @@ function teamApi(rows: readonly unknown[], extra: { signIn?: string; vault?: (su
   const warnings: string[] = []
   const grants = fileGrants(grantsFile)
   const vault = {
-    removeMember: async (subject: string, stillGone?: () => Promise<boolean>) => {
-      if (stillGone !== undefined && !await stillGone()) return 0
-      if (extra.vault !== undefined) return await extra.vault(subject)
+    eraseMember: async (subject: string, check: () => Promise<'gone' | 'back' | 'unsure'>) => {
+      const verdict = await check()
+      if (verdict !== 'gone') return { outcome: verdict }
+      if (extra.vault !== undefined) return { outcome: 'erased' as const, files: await extra.vault(subject) }
       removed.push(subject)
-      return 1
+      return { outcome: 'erased' as const, files: 1 }
     },
+    holdsAny: async () => false,
+    removeMember: async () => 0,
   }
   const changesFile = join(dir, 'member-changes.json')
   const memberChanges = createMemberChanges({
@@ -219,6 +222,20 @@ describe('GET /members, for the screen', () => {
     expect(await grantable(admin)).toEqual(['viewer', 'operator'])
     expect(await grantable(operator)).toEqual([])
     expect(await grantable(viewer)).toEqual([])
+  })
+
+  it('serves the people without a role whose connections are not erased, to remove again (C)', async () => {
+    const t = teamApi([{ subject: owner, role: 'owner' }, { subject: viewer, role: 'viewer' }])
+    await t.memberChanges.follow()
+    t.table([{ subject: owner, role: 'owner' }])
+    await t.memberChanges.follow()
+    const unerased = async (who: string) => ((await t.api({ method: 'GET', path: '/members', headers: as(who) })).body as { unerased: string[] }).unerased
+    expect(await unerased(owner)).toEqual([viewer])
+    // Once their removal is recorded and followed: no longer.
+    await t.applied(owner, viewer, null, null, [{ subject: owner, role: 'owner' }])
+    await t.memberChanges.follow()
+    expect(await unerased(owner)).toEqual([])
+    expect(t.removed).toEqual([viewer])
   })
 
   it('says it does not know who can sign in when the list cannot be read', async () => {

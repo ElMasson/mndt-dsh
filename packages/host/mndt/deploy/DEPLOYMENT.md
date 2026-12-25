@@ -898,6 +898,11 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
   Le coffre refait cette vérification sous son propre verrou. Une personne revenue garde tout.
 - Une personne absente de la table sans retrait (ligne invalide, table modifiée à la main) n'a plus accès. Elle est signalée une fois, et rien n'est effacé.
 - `member-changes.json`, à côté de l'état, ne garde que l'avancement. Perdu ou modifié, il ne fait jamais effacer une personne présente.
+- Si le relevé ne peut pas s'écrire :
+  - un retrait passe quand même : la table et la liste sont écrites, l'accès est coupé, et la réponse porte `erasure: 'not-recorded'` ;
+  - le service garde les lignes du retrait en mémoire et les réécrit jusqu'à réussir ;
+  - s'il redémarre avant, il ne déduit rien de la table : la personne est signalée absente, et il faut la retirer de nouveau depuis l'écran ;
+  - un ajout est refusé (503 `ledger-unwritable`).
 - Une réponse 504 de la passerelle veut dire « état inconnu », jamais « rien n'a changé » : relire les membres.
 - Le propriétaire de l'instance garde l'accès même si sa propre ligne est invalide. L'avertissement du service dit comment réparer la table.
 
@@ -912,4 +917,6 @@ Le workbench exécute des agents : il ne doit pas pouvoir ouvrir l'accès en éc
 2. Relancer `create-tenant.sh` de la version précédente : il réécrit `authenticated_emails` à son ancien chemin et `oauth2.cfg`.
 3. `up -d` sur son image, puis `seed-team.sh`.
 
-Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` s'arrête tant que `live/grants.json` est là. Il dit quoi faire : recopier ce fichier sur `members/grants.json` si des rôles ont changé, puis le renommer en `grants.json.moved-to-members`. Il ne choisit jamais en silence. Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.
+Le service `members` ne figure plus dans l'ancien compose : il reste arrêté. Pour remonter ensuite à cette version, recopier d'abord `live/grants.json` sur `members/grants.json`, si des rôles ont changé entre-temps. Comme la marque de déplacement existe, `create-tenant.sh` s'arrête tant que `live/grants.json` est là. Il dit quoi faire : recopier ce fichier sur `members/grants.json` si des rôles ont changé, puis le renommer en `grants.json.moved-to-members`. Il ne choisit jamais en silence.
+
+Les personnes retirées pendant que l'ancienne version tournait perdent l'accès, mais leurs connexions ne sont pas effacées, car l'ancienne version ne tient pas le relevé. Une fois la nouvelle version démarrée, l'écran Réglages > Membres les liste parmi les personnes « sans rôle, connexions non effacées » (champ `unerased`). Les retirer de nouveau enregistre le retrait et lance l'effacement. C'est le même geste qu'après un retrait que le service n'a pas pu enregistrer (`erasure: 'not-recorded'` suivi d'un redémarrage). Les domaines donnés depuis cette version restent dans `member-domains.json` et ne sont pas relus par l'ancienne version. Ce retour arrière doit être répété sur image avant toute fusion.

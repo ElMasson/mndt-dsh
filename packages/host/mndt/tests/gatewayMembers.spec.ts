@@ -113,7 +113,7 @@ describe('the gateway relays a role change to the members service', () => {
     expect(fromGatewayItself({ headers, body: api.seen[0]?.body ?? '' }, 'secret-for-tests', '/members/applied', owner, Date.now())).toBe(true)
     expect(fromGatewayItself({ headers, body: '{}' }, 'secret-for-tests', '/members/applied', owner, Date.now())).toBe(false)
     const removed = await change(base, 'revoke', JSON.stringify({ subject: 'new@datanalysis.re' }))
-    expect(await removed.json()).toEqual({ member: { subject: 'new@datanalysis.re', role: null }, before: 'operator', sessions: 'closing', recorded: true })
+    expect(await removed.json()).toEqual({ member: { subject: 'new@datanalysis.re', role: null }, before: 'operator', sessions: 'closing', erasure: 'recorded', recorded: true })
   })
 
   it('refuses a change from another origin, without an origin, or a cross-site fetch: the service never sees it', async () => {

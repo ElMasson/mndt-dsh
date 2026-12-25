@@ -96,6 +96,16 @@ change $owner grant "{\"subject\":\"$newcomer\",\"role\":\"viewer\"}" >/dev/null
 change $owner revoke "{\"subject\":\"$newcomer\"}" >/dev/null; sleep 2
 check members-removal-erases "$([ "$(planted "$newcomer")" = no ] && echo 1)" "removed from the page: the newcomer's connection erased ($(planted "$newcomer") left)"
 docker run --rm --user 0 --network none -v "$data:/state" --entrypoint sh "$image" -c "rm -rf /state/vault/$(folder_of "$viewer")" >/dev/null 2>&1
+# D: the ledger cannot be written: the removal cuts access all the same, says the erasing is not
+# recorded, and the service writes it again by itself; the workbench then erases.
+ledger_mode() { docker run --rm --user 0 --network none -v "$members:/m" --entrypoint sh "$image" -c "touch /m/changes.jsonl && chown 65532:65532 /m/changes.jsonl && chmod $1 /m/changes.jsonl" >/dev/null 2>&1; }
+change $owner grant "{\"subject\":\"$newcomer\",\"role\":\"viewer\"}" >/dev/null; plant "$newcomer"
+ledger_mode 400
+cut_off=$(change $owner revoke "{\"subject\":\"$newcomer\"}")
+cut_status=$(status $newcomer /channels)
+ledger_mode 600; sleep 8; pass
+check members-d-ledger-unwritable "$([ "${cut_off%% *}" = 200 ] && grep -q '"erasure":"not-recorded"' <<<"$cut_off" && [ "$cut_status" = 403 ] && [ "$(planted "$newcomer")" = no ] && echo 1)" \
+  "removal with the ledger read-only: « $cut_off », the person answered $cut_status; the ledger writable again: their connection erased ($(planted "$newcomer") left)"
 
 table_after=$(as_root_cat "$members" grants.json | sha256sum | cut -c1-16)
 check members-table-back "$([ "$table_before" = "$table_after" ] && echo 1)" "the role table: $table_before before, $table_after after"
