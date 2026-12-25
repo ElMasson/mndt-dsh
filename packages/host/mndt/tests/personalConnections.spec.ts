@@ -840,7 +840,8 @@ describe('the routes, the card and the grid', () => {
   })
 
   it('the card is asked for the turn\'s actor only, from a turn, about a catalog connector', async () => {
-    expect((await propose('max', 'qonto')).body).toMatchObject({ code: 'not-allowed' })
+    // A Lecteur is refused before the route (#235, contrat-roles §0); the turn's actor rule is the next line's.
+    expect((await propose('max', 'qonto')).body).toMatchObject({ code: 'read-only' })
     expect((await call('POST', '/approvals', 'lea', { kind: 'propose_connection', payload: {}, connectionProposal: { connector: 'qonto', action: 'connect' } })).status).toBe(400)
     expect((await propose('lea', 'github')).body).toMatchObject({ code: 'not-in-catalog' })
     expect((await propose('lea', 'qonto', 'disconnect')).body).toMatchObject({ code: 'not-connected' })
@@ -918,7 +919,7 @@ describe('the routes, the card and the grid', () => {
     expect((await service.messages(channel.id)).length).toBe(before)
     // A writer without any connection writes, the vault closed or not.
     keys = []
-    expect((await call('POST', `/channels/${channel.id}/messages`, 'max', { text: 'bonjour' })).status).toBe(201)
+    expect((await call('POST', `/channels/${channel.id}/messages`, 'admin', { text: 'bonjour' })).status).toBe(201)
   })
 
   it('a damaged file of a connector out of the catalog is removed by its member: their messages go through again (C on #209)', async () => {
@@ -985,7 +986,8 @@ describe('the routes, the card and the grid', () => {
 
   it('a member\'s unreadable folder marks that member on the grid; the grid still answers', async () => {
     await call('POST', '/me/connections/qonto/key', 'lea', { key: QONTO_KEY })
-    await call('POST', '/me/connections/brevo/key', 'max', { key: BREVO_KEY })
+    // Max, a Lecteur, adds none now (C, 25/12): one kept from before, in his folder.
+    await vault.put(max, 'brevo', keyShape(BREVO_KEY) as string)
     // Max's folder becomes a file: reading it fails.
     const maxFolder = join(vaultDir, createHash('sha256').update(max).digest('hex').slice(0, 32))
     rmSync(maxFolder, { recursive: true })

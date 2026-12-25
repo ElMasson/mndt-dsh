@@ -17,8 +17,8 @@ import { mkdir } from 'node:fs/promises'
 import { dateLine, instanceTimeZone } from './core/index.ts'
 import type { Mission, MissionResult } from './core/index.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from './turns.ts'
-import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached } from './turns.ts'
-import { eurOf, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
+import { estimatedTokens, RESERVED_OUTPUT_TOKENS, RESERVED_TOOL_RESULT_TOKENS, ROUTE_UNREACHABLE_CODES, RouteUnreachable, TurnBudgetReached, TurnStopped } from './turns.ts'
+import { eurOf, MissionStopped, priceOf, PROMPT_TOO_LONG, Refusal, ROUTE_UNREACHABLE, routeKey } from './core/index.ts'
 import type { PriceGrid } from './core/index.ts'
 import { clearActor, exclusive, publishActor } from './machine-tools.ts'
 import { ALWAYS_SERVERS, channelPolicy, NO_TOOLS_POLICY, noCardsPolicy, readingPolicy, scopeToolPolicy } from './tool-policy.ts'
@@ -34,6 +34,8 @@ import type { ModelRolesRead } from './model-roles.ts'
 
 /** What the runner needs from the host. */
 export interface DshRunnerOptions {
+  /** The missions running, shared by every runner of the gateway: a departure stops its person's. */
+  readonly running?: MissionsRunning
   /** The price grid: a mission's cost is reported when its model's price is known. */
   readonly prices?: PriceGrid
   /** Extra framing per mission kind, prepended to the caller's instruction. */
@@ -117,6 +119,33 @@ export { NO_FACTS_NOTE } from './prompt-notes.ts'
 const FRAME_TOKENS = 15_000
 /** A mission stopped, or not started, at its declared bound (its kind is read from it: missionFailureKind). */
 const MISSION_OVER_BOUND = 'le coût de la mission a atteint sa borne'
+
+/** The missions running or waiting to run, by id: whose they are, and how to stop them. */
+export class MissionsRunning {
+  readonly #runs = new Map<string, { readonly createdBy: string; readonly controller: AbortController; readonly at: number }>()
+
+  /** @returns the signal of this mission's stop, and how to forget it once settled. */
+  add(id: string, createdBy: string): { readonly signal: AbortSignal; readonly done: () => void } {
+    const controller = new AbortController()
+    this.#runs.set(id, { createdBy: createdBy.trim().toLowerCase(), controller, at: performance.now() })
+    return { signal: controller.signal, done: () => { this.#runs.delete(id) } }
+  }
+
+  /**
+   * Stop the missions a person started (they left the space), before `before` (performance.now()) when given.
+   * @returns how many were stopped.
+   */
+  stop(filter: { readonly createdBy: string; readonly before?: number }): number {
+    const who = filter.createdBy.trim().toLowerCase()
+    let stopped = 0
+    for (const run of this.#runs.values()) {
+      if (run.createdBy !== who || run.controller.signal.aborted || (filter.before !== undefined && run.at >= filter.before)) continue
+      run.controller.abort()
+      stopped += 1
+    }
+    return stopped
+  }
+}
 /** The operator-log key of the « briefing without facts » warning. */
 const NO_FACTS_WARNING = 'briefing-without-facts'
 
@@ -144,7 +173,7 @@ export function defaultFrame(mission: Mission): string {
 
 /** The engine face the runner uses, structurally. */
 interface WorkflowEngineLike {
-  start(input: { script: string; meta: { name: string; description: string }; parent: unknown }): {
+  start(input: { script: string; meta: { name: string; description: string }; parent: unknown; signal: AbortSignal }): {
     readonly id: string
     readonly result: Promise<unknown>
     /** Awaits the script and its children's quiescence; idempotent. */
@@ -167,7 +196,7 @@ async function publishOrRelease(
     await publishActor(actor, runId, signal)
     if (signal?.aborted === true) throw new Error('turn stopped')
   } catch (error) {
-    await endRun(ctx, [clearActor, () => created.dispose()], unscope)
+    await endRun(ctx, [() => clearActor((line) => { warnOperator(ctx, line) }), () => created.dispose()], unscope)
     throw error
   }
 }
@@ -276,8 +305,14 @@ export class DshMissionRunner {
    * @returns the title and markdown the child produced.
    */
   async run(mission: Mission): Promise<MissionResult> {
-    // One queue with the agent turns: they publish the same actor record.
-    return exclusive(() => this.#run(mission))
+    // Registered before the queue: a mission waiting its turn is stopped too.
+    const registered = this.#options.running?.add(mission.id, mission.createdBy)
+    try {
+      // One queue with the agent turns: they publish the same actor record.
+      return await exclusive(() => this.#run(mission, registered?.signal))
+    } finally {
+      registered?.done()
+    }
   }
 
   /**
@@ -285,7 +320,11 @@ export class DshMissionRunner {
    * @param mission - the mission.
    * @returns the title and markdown the child produced.
    */
-  async #run(mission: Mission): Promise<MissionResult> {
+  async #run(mission: Mission, stop?: AbortSignal): Promise<MissionResult> {
+    const nothingUsed = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    // Read each time: its person may leave at any await.
+    const isStopped = (): boolean => stop?.aborted === true
+    if (isStopped()) throw new MissionStopped(nothingUsed)
     const engine = this.#ctx.get('workflowEngine') as WorkflowEngineLike | undefined
     if (engine === undefined) {
       throw new Error('mndt: this host does not mount the workflow engine, so a mission cannot run')
@@ -329,6 +368,7 @@ export class DshMissionRunner {
     if (missing.length > 0) {
       throw new Refusal(`outils indisponibles : ${missing.join(', ')} (démarrage en cours ou connecteur en panne) ; la mission n’a pas été lancée`)
     }
+    if (isStopped()) throw new MissionStopped(nothingUsed)
     const { created, unscope } = await createUnderPolicy(this.#ctx, this.#options.tools, mission.id, () => this.#ctx.agents.create({
       // A fresh session per mission keeps runs readable and disposable.
       sessionId: mission.id as never,
@@ -344,6 +384,21 @@ export class DshMissionRunner {
     // settled run carries no counters of its own, so they are summed here.
     const usageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     let overBudget = false
+    // Ends the run itself: disposing the root agent does not end a child whose model is answering.
+    const halt = new AbortController()
+    // Its person left: the run ends as at its bound, and says what it used.
+    // Its record goes at once: a tool still in flight acts for nobody from now (runOfToken).
+    const onStop = (): void => {
+      void clearActor((line) => { warnOperator(this.#ctx, line) })
+      halt.abort()
+      void created.dispose()
+    }
+    stop?.addEventListener('abort', onStop, { once: true })
+    const stopped = (): MissionStopped => {
+      const used = { ...usageTotals }
+      const price = selection === undefined || this.#options.prices === undefined ? undefined : priceOf(this.#options.prices, selection)
+      return new MissionStopped(used, price === undefined || used.input + used.output === 0 ? undefined : eurOf(used, price))
+    }
     // Its route could not be reached, by the engine's own code (after its retries).
     let routeDown = false
     const { outputCap } = limits
@@ -373,6 +428,7 @@ export class DshMissionRunner {
           if (bound !== undefined && boundPrice !== undefined && !overBudget && toolCalls > 0) {
             if (eurOf(usageTotals, boundPrice) + eurOf({ input: nextInput, output: outputCap }, boundPrice) > bound) {
               overBudget = true
+              halt.abort()
               void created.dispose()
             }
           }
@@ -402,12 +458,15 @@ export class DshMissionRunner {
       const reserved = { input: nextInput, output: outputCap }
       const first = boundPrice === undefined ? 0 : eurOf(reserved, boundPrice)
       if (bound !== undefined && first > bound) throw new Refusal(MISSION_OVER_BOUND)
+      if (isStopped()) throw stopped()
       run = engine.start({
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-mission', description: `mndt mission ${mission.kind}` },
         parent: created.agent,
+        signal: halt.signal,
       })
       const settled = await run.result.catch(async (error: unknown) => {
+        if (isStopped()) throw stopped()
         if (routeDown && selection !== undefined) {
           await this.#options.routes?.failed(routeKey(selection))
           warnOperator(this.#ctx, `mndt: mission ${mission.id}: ${failures.join('; ')}`)
@@ -417,6 +476,7 @@ export class DshMissionRunner {
         if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
         throw error
       })
+      if (isStopped()) throw stopped()
       if (overBudget) throw new Refusal(MISSION_OVER_BOUND)
       if (selection !== undefined) {
         if (routeDown) await this.#options.routes?.failed(routeKey(selection))
@@ -448,7 +508,9 @@ export class DshMissionRunner {
       // The policy is lifted last, and only once the workflow's children and
       // the agent are gone (endRun).
       const ending = run
-      await endRun(this.#ctx, [() => ending?.dispose?.(), stopAgentEnd, stopTurnEnd, clearActor, () => created.dispose()], unscope)
+      stop?.removeEventListener('abort', onStop)
+      const cleared = (): Promise<void> => clearActor((line) => { warnOperator(this.#ctx, line) })
+      await endRun(this.#ctx, [() => ending?.dispose?.(), stopAgentEnd, stopTurnEnd, cleared, () => created.dispose()], unscope)
     }
   }
 }
@@ -583,6 +645,8 @@ export class DshTurnRunner implements TurnEngine {
     // RESERVED_TOOL_RESULT_TOKENS by spill-policy); it writes up to the model's
     // own output cap (the routes' maxTokens, sent as max_completion_tokens).
     let overBudget = false
+    // Ends the run itself: disposing the root agent does not end a child whose model is answering.
+    const halt = new AbortController()
     const { outputCap } = limits
     // What the next message is estimated to read.
     let nextInput = estimatedTokens(input.prompt) + FRAME_TOKENS
@@ -632,6 +696,7 @@ export class DshTurnRunner implements TurnEngine {
             const next = eurOf({ input: nextInput, output: outputCap }, budget.price)
             if (eurOf(usage, budget.price) + next > budget.eur) {
               overBudget = true
+              halt.abort()
               void created.dispose()
             }
           }
@@ -646,8 +711,13 @@ export class DshTurnRunner implements TurnEngine {
         }
       }
     })
-    // A deleted message or an agent leaving the channel stops the turn at once.
-    const abort = (): void => { void created.dispose() }
+    // A deleted message, an agent leaving the channel or its person leaving stops the turn at
+    // once, and its record goes with it: its token acts for nobody from now (runOfToken), so a
+    // computer's call still in flight cannot start the computer again.
+    const abort = (): void => {
+      void clearActor((line) => { warnOperator(this.#ctx, line) })
+      void created.dispose()
+    }
     input.signal.addEventListener('abort', abort, { once: true })
     let run: ReturnType<WorkflowEngineLike['start']> | undefined
     try {
@@ -656,14 +726,16 @@ export class DshTurnRunner implements TurnEngine {
         script: `return await agent(${JSON.stringify(prompt)})`,
         meta: { name: 'mndt-turn', description: `@${input.agent.handle} in #${input.channel.name}` },
         parent: created.agent,
+        signal: AbortSignal.any([input.signal, halt.signal]),
       })
       const settled = await run.result.catch((error: unknown) => {
+        if (input.signal.aborted) throw new TurnStopped({ ...usage })
         if (overBudget) throw new TurnBudgetReached({ ...usage })
         // The workflow fails with its agent: the route's code, seen above, decides.
         if (route.unreachable) throw new RouteUnreachable(error instanceof Error ? error.message : String(error))
         throw error
       })
-      if (input.signal.aborted) throw new Error('turn stopped')
+      if (input.signal.aborted) throw new TurnStopped({ ...usage })
       if (overBudget) throw new TurnBudgetReached({ ...usage })
       if (failures.length > 0) throw route.unreachable ? new RouteUnreachable(failures.join('; ')) : new Error(failures.join('; '))
       const text = textOf(settled)
@@ -681,7 +753,8 @@ export class DshTurnRunner implements TurnEngine {
       // the agent are gone (endRun).
       input.signal.removeEventListener('abort', abort)
       const ending = run
-      await endRun(this.#ctx, [() => ending?.dispose?.(), stopEvents, clearActor, () => created.dispose()], unscope)
+      const cleared = (): Promise<void> => clearActor((line) => { warnOperator(this.#ctx, line) })
+      await endRun(this.#ctx, [() => ending?.dispose?.(), stopEvents, cleared, () => created.dispose()], unscope)
     }
   }
 }

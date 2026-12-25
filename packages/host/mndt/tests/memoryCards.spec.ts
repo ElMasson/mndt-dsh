@@ -115,7 +115,8 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect(await cardOf('viewer', card.id)).toBeUndefined()
     expect(await cardOf('owner', card.id)).toBeUndefined()
     expect(await cardOf('operator', card.id)).toMatchObject({ canApprove: true, canDecide: true })
-    expect((await call('POST', `/approvals/${card.id}/decide`, 'viewer', { decision: 'approved' }, SHOWS)).status).toBe(404)
+    // A Lecteur approves nothing: refused before the card is even looked up (#235).
+    expect((await call('POST', `/approvals/${card.id}/decide`, 'viewer', { decision: 'approved' }, SHOWS)).body).toMatchObject({ code: 'read-only' })
     expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' })).body).toMatchObject({ code: 'shows-proposal-required' })
     expect((await call('POST', `/approvals/${card.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
     expect((await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ createdBy: operator, scope: { kind: 'person' } })
@@ -178,7 +179,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect(await field({ noteId: mine.id, scope: 'group' })).toEqual([400, 'memory-card-invalid', 'note-unreadable'])
     // A channel's note « moved » to that very channel: nothing to move.
     const group = (await propose({ kind: 'fact', text: 'Déjà dans le canal.', scope: 'group' })).body.approval as Card
-    expect((await call('POST', `/approvals/${group.id}/decide`, 'operator', { decision: 'approved' }, SHOWS)).status).toBe(200)
+    expect((await call('POST', `/approvals/${group.id}/decide`, 'admin', { decision: 'approved' }, SHOWS)).status).toBe(200)
     const there = (await texts('operator')).find(note => note.text === 'Déjà dans le canal.') as unknown as { id: string }
     // A channel's note never moves (its audience is the channel's): not-personal (C on #215).
     expect(await field({ noteId: there.id, scope: 'group' })).toEqual([400, 'memory-card-invalid', 'not-personal'])
@@ -204,7 +205,7 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     const lane = await service.laneOf(operator)
     const outside = (await call('POST', '/channels', 'owner', { name: 'direction', members: [admin] })).body.channel as Channel
     expect((await share('operator', mine.id, { kind: 'person', id: operator })).body).toMatchObject({ code: 'invalid' })
-    expect((await share('viewer', mine.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'not-found' })
+    expect((await share('viewer', mine.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'read-only' })
     expect((await share('operator', mine.id, { kind: 'group', id: 'chn_absent' })).body).toMatchObject({ code: 'unknown-channel' })
     expect((await share('operator', mine.id, { kind: 'group', id: lane.id })).body).toMatchObject({ code: 'unknown-channel' })
     expect((await share('operator', mine.id, { kind: 'group', id: outside.id })).body).toMatchObject({ code: 'not-a-member' })
@@ -214,8 +215,9 @@ describe.skipIf(unavailable !== undefined)('the memory\'s cards', { timeout: 120
     expect(shared.body.note).toMatchObject({ scope: { kind: 'group', id: channel.id }, createdBy: operator })
     expect((await texts('viewer')).find(note => note.text === 'Je préfère les relances le lundi.')).toMatchObject({ scope: { kind: 'group' } })
     const now = (await texts('operator')).find(note => note.text === 'Je préfère les relances le lundi.') as unknown as { id: string }
-    // Not its author: a member who reads it now does not move it.
-    expect((await share('viewer', now.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'not-author' })
+    // Not its author: a member who reads it now does not move it (a Lecteur is refused before, #235).
+    expect((await share('viewer', now.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'read-only' })
+    expect((await share('admin', now.id, { kind: 'group', id: channel.id })).body).toMatchObject({ code: 'not-author' })
     // A note that is not personal never moves this way, even by its author (C on #215): a channel's note
     // to another channel, a company note of a narrow audience to a channel, the target's reader sees nothing.
     const other = (await call('POST', '/channels', 'owner', { name: 'general', members: [operator, viewer, admin] })).body.channel as Channel

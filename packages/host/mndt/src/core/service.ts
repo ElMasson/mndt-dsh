@@ -489,7 +489,30 @@ export class UnreadableApproval extends Refusal {
   }
 }
 
+/** The reason a mission fails with when the person who started it left the space (runner.ts throws it). */
+export const MISSION_REQUESTER_LEFT = 'stopped: the person who started it left the space'
+
+/** A mission stopped because its person left, with what it had used (as reported: its last message, cut, is not in it). */
+export class MissionStopped extends Error {
+  readonly tokens: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number }
+  readonly eur?: number
+  constructor(tokens: MissionStopped['tokens'], eur?: number) {
+    super(MISSION_REQUESTER_LEFT)
+    this.name = 'MissionStopped'
+    this.tokens = tokens
+    if (eur !== undefined) this.eur = eur
+  }
+}
+
 /**
+ * @param error - what a mission's run threw.
+ * @returns what it used when it was stopped, for failMission; nothing for any other failure.
+ */
+export function usedWhenStopped(error: unknown): { readonly tokens?: Mission['tokens']; readonly eur?: number } | undefined {
+  if (!(error instanceof MissionStopped) || error.tokens.input + error.tokens.output === 0) return undefined
+  return { tokens: error.tokens, ...(error.eur === undefined ? {} : { eur: error.eur }) }
+}
+
 /**
  * The kind of a mission's failure, read from the host's own wording of it (the
  * runner's and the service's messages, a technical format, not a judgment):
@@ -499,6 +522,7 @@ export class UnreadableApproval extends Refusal {
  */
 export function missionFailureKind(reason: string): MissionFailureKind {
   if (reason.startsWith('cancelled by ')) return 'cancelled'
+  if (reason === MISSION_REQUESTER_LEFT) return 'cancelled'
   if (reason.startsWith('outils indisponibles')) return 'tools'
   if (reason.startsWith('le coût de la mission a atteint sa borne')) return 'budget'
   if (reason.startsWith(ROUTE_UNREACHABLE)) return 'route-unreachable'
@@ -883,7 +907,7 @@ export class WorkbenchService {
    * @param reason - why it failed; an empty reason is refused.
    * @returns the failed mission.
    */
-  failMission(id: string, reason: string): Promise<Mission> {
+  failMission(id: string, reason: string, used?: { readonly tokens?: Mission['tokens']; readonly eur?: number }): Promise<Mission> {
     // An empty reason (an error thrown without a message) must not leave the
     // mission running: it fails with a reason of its own, said as « failed ».
     const detail = reason.trim() === '' ? 'the run failed without a reason' : reason.trim()
@@ -893,10 +917,16 @@ export class WorkbenchService {
       if (mission.status === 'done' || mission.status === 'failed') throw new Refusal(`mission ${id} already ${mission.status}`)
       const at = this.#at()
       const kind = missionFailureKind(detail)
-      const sentence = failureSentence(kind, undefined, detail.startsWith('interrupted by a workbench restart'))
+      const sentence = detail === MISSION_REQUESTER_LEFT
+        ? 'arrêté : la personne qui l’a lancé n’a plus accès à cet espace.'
+        : failureSentence(kind, undefined, detail.startsWith('interrupted by a workbench restart'))
       // The runtime's own words, for the operator only (web.log): never served.
       this.#options.warn?.(`mndt: mission ${id} (${mission.kind}) failed: ${detail}`)
-      const next: Mission = { ...mission, status: 'failed', finishedAt: at, error: asError(sentence), reasonKind: kind }
+      // What it used before it was cut counts, as a turn's (a stopped mission).
+      const next: Mission = {
+        ...mission, status: 'failed', finishedAt: at, error: asError(sentence), reasonKind: kind,
+        ...(used?.tokens === undefined ? {} : { tokens: used.tokens }), ...(used?.eur === undefined ? {} : { eur: used.eur }),
+      }
       const missions = state.missions.map(candidate => (candidate.id === id ? next : candidate))
       const published = this.#inLane({ ...state, missions }, next, failedLine(sentence), at, kind)
       return {
@@ -2056,12 +2086,15 @@ export class WorkbenchService {
   async recordRoleChange(
     actor: string,
     subject: string,
-    change: { readonly before: string | undefined; readonly after: string | undefined; readonly outcome: string },
+    change: { readonly before: string | undefined; readonly after: string | undefined; readonly outcome: string; readonly id?: string },
   ): Promise<void> {
-    const detail = `${change.before ?? 'none'} -> ${change.after ?? 'none'}: ${change.outcome}`
+    // A change of the members' ledger carries its id: journalled once, whoever asks again.
+    const detail = `${change.before ?? 'none'} -> ${change.after ?? 'none'}: ${change.outcome}${change.id === undefined ? '' : ` (${change.id})`}`
     await this.#write(state => ({
       state,
-      event: { at: this.#at(), actor, action: 'member.role', subject, detail },
+      event: change.id !== undefined && state.events.some(event => event.action === 'member.role' && event.detail === detail)
+        ? []
+        : { at: this.#at(), actor, action: 'member.role', subject, detail },
       value: undefined,
     }))
   }
@@ -2103,6 +2136,38 @@ export class WorkbenchService {
         state: { ...state, approvals },
         event: settled.map(card => ({ at, actor: card.requestedBy, action: 'approval.approved', subject: card.id, detail: `connection ${done}` })),
         value: settled,
+      }
+    })
+  }
+
+  /**
+   * Close the pending cards of a person who left that engaged them alone (contrat-roles.md,
+   * §2): their connection cards, the cards of their own notes, the tasks of their own lane.
+   * Rejected with the sentence the screen shows; a card that touches the team stays pending
+   * (served `requesterLeft`, rejected by a decider). Without effect done twice.
+   * @param member - the person who left. @returns the cards closed.
+   */
+  closeCardsOfRequester(member: string): Promise<readonly Approval[]> {
+    const who = member.trim().toLowerCase()
+    return this.#write((state) => {
+      const at = this.#at()
+      const closed: Approval[] = []
+      const theirsAlone = (card: Approval): boolean => card.kind === 'propose_connection'
+        || card.memoryScopeProposal !== undefined
+        // A personal note: theirs alone only when it is for them (an agent proposing it for someone else stays).
+        || (card.memoryProposal?.scope.kind === 'person' && card.memoryProposal.scope.id.trim().toLowerCase() === who)
+        || (card.kind === 'propose_schedule' && card.scheduleProposal?.destination.kind === 'lane'
+          && card.scheduleProposal.destination.member.trim().toLowerCase() === who)
+      const approvals = state.approvals.map((card) => {
+        if (card.state !== 'pending' || card.requestedBy.trim().toLowerCase() !== who || !theirsAlone(card)) return card
+        const next: Approval = { ...card, state: 'rejected', decidedBy: REQUESTER_LEFT_ACTOR, decidedAt: at, reason: REQUESTER_LEFT_SENTENCE }
+        closed.push(next)
+        return next
+      })
+      return {
+        state: { ...state, approvals },
+        event: closed.map(card => ({ at, actor: REQUESTER_LEFT_ACTOR, action: 'approval.rejected', subject: card.id, detail: REQUESTER_LEFT_SENTENCE })),
+        value: closed,
       }
     })
   }
@@ -3355,3 +3420,8 @@ function serversRefusal(servers: readonly string[]): string | undefined {
   const bad = servers.filter(server => typeof server !== 'string' || !SERVER.test(server))
   return bad.length === 0 ? undefined : `not an MCP server name: ${bad.join(', ')}`
 }
+
+/** Who closes the cards of a person who left (closeCardsOfRequester): the host. */
+export const REQUESTER_LEFT_ACTOR = 'mndt'
+/** Why such a card is closed, as the screen says it. */
+export const REQUESTER_LEFT_SENTENCE = 'Close : la personne qui l’a demandée n’a plus accès à cet espace.'

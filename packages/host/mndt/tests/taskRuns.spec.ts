@@ -551,6 +551,49 @@ describe('the pauses the host makes', () => {
     expect((await b.schedule(task.id))?.runningSince).toBeUndefined()
   })
 
+  it('the role table unreadable just before the run: nothing starts, the task stays as it was, its mark of a run cleared, said', async () => {
+    const b = await bench()
+    const task = await b.approve()
+    let reads = 0
+    const unreadableAfterPass: GrantSource = {
+      grants: async () => {
+        reads += 1
+        return reads === 1 ? { ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }] } : { ok: false, reason: 'unreadable' }
+      },
+    }
+    const tasks = b.scheduler(unreadableAfterPass)
+    b.set(reunion(26, 8, 1))
+    await tasks.tick()
+    await tasks.settled()
+    expect(b.engine.runs).toHaveLength(0)
+    expect(await b.schedule(task.id)).toMatchObject({ state: 'active' })
+    expect((await b.schedule(task.id))?.runningSince).toBeUndefined()
+    expect(b.lines.some(line => line.includes('not started: the roles cannot be read'))).toBe(true)
+  })
+
+  it('B1: roles that cannot be read (empty, no owner, a row set aside): not paused, not run; repaired past its window, its due run goes once', async () => {
+    for (const broken of [
+      [],
+      [{ subject: operator, role: 'operator' as const }],
+    ]) {
+      const b = await bench()
+      const task = await b.approve()
+      b.setGrants(broken)
+      b.set(reunion(26, 8, 1))
+      await b.pass()
+      expect(b.engine.runs, JSON.stringify(broken)).toHaveLength(0)
+      expect(await b.schedule(task.id)).toMatchObject({ state: 'active' })
+      expect((await b.schedule(task.id))?.pausedBecause).toBeUndefined()
+      // Repaired an hour later, out of its window: the run owed goes, once.
+      b.setGrants([{ subject: owner, role: 'owner' }, { subject: operator, role: 'operator' }])
+      b.set(reunion(26, 9, 0))
+      await b.pass()
+      expect(b.engine.runs).toHaveLength(1)
+      await b.pass()
+      expect(b.engine.runs).toHaveLength(1)
+    }
+  })
+
   it('resumed: the slots that fell while it was paused are not missed', async () => {
     const b = await bench()
     const task = await b.approve()
@@ -719,5 +762,32 @@ describe('a task\'s run reads the team\'s memory (memory PR 2)', () => {
     const { b, published } = await runWith(async () => { throw new Error('down') })
     expect(b.engine.runs[0]?.prompt).toContain('indisponible pour ce tour')
     expect([published?.mission?.status, published?.mission?.memoryUnavailable]).toEqual(['done', true])
+  })
+})
+
+describe('a requester who leaves the space (POST /members/applied)', () => {
+  it('their run at its engine is stopped, their other active tasks pause; nothing for someone else', async () => {
+    const b = await bench()
+    const running = await b.approve()
+    const waiting = await b.approve({ title: 'Point hebdo', cadence: { every: 'day', at: '18:00' } })
+    let release = (): void => undefined
+    b.engine.hold = new Promise((resolve) => { release = resolve })
+    b.set(reunion(26, 8, 2))
+    await b.tasks.tick()
+    await until(() => b.engine.runs.length === 1)
+    expect(await b.tasks.stopRequester(viewer)).toEqual({ stopped: 0, paused: 0 })
+    expect(b.engine.runs[0]?.signal.aborted).toBe(false)
+    expect(await b.tasks.stopRequester(operator.toUpperCase())).toEqual({ stopped: 1, paused: 1 })
+    expect(b.engine.runs[0]?.signal.aborted).toBe(true)
+    expect(await b.schedule(waiting.id)).toMatchObject({ state: 'paused', pausedBecause: 'requester-left' })
+    // The running one is not cut under its run: the next pass pauses it, its requester gone.
+    expect((await b.schedule(running.id))?.state).toBe('active')
+    release()
+    await b.tasks.settled()
+    b.setGrants([{ subject: owner, role: 'owner' }])
+    b.set(reunion(26, 8, 3))
+    await b.pass()
+    expect(await b.schedule(running.id)).toMatchObject({ state: 'paused', pausedBecause: 'requester-left' })
+    expect(b.engine.runs).toHaveLength(1)
   })
 })

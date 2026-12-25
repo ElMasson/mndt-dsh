@@ -3,8 +3,8 @@
  * E of the 14th, on a running rehearsal stack. (1-4) A member's turn opens a page
  * on their computer and waits before its capture (fake-llm « sonde-pc-longue »,
  * 40 s); its message is deleted (the turn stops) and the owner's turn, queued
- * behind, runs only once the stopped run, its call ended, lets the record go
- * (pc-run-order); nothing on the owner's computer (pc-run-bound). (5) The run's
+ * behind, runs only once the stopped run's record is removed, which never comes
+ * back, its call ended or not (pc-run-order, run-order.mjs); nothing on the owner's computer (pc-run-bound). (5) The run's
  * token on this image's own connector, its record swapped during a call
  * (pc-run-token-binds). (6) The engine's own path that gives the queue back
  * before a computer call ends, its 60 s per tool call (pc-run-timeout-bound).
@@ -16,6 +16,7 @@
  * then. Prints one OK or KO line per check; exit 1 when one is KO.
  */
 import { execFileSync, spawn } from 'node:child_process'
+import { orderFaults, stepsOf, WATCHER } from './run-order.mjs'
 
 const [project, owner, operator] = process.argv.slice(2)
 if (!project || !owner || !operator) {
@@ -90,38 +91,32 @@ const connectorUids = inside('for p in /proc/[0-9]*; do grep -qa machine-mcp.mjs
 const leftovers = inside('ls /state/actor | grep -c "\\.tmp$" || true')
 check('pc-run-record', record.startsWith('600 ') && connectorUids !== '' && connectorUids.split(' ').every(uid => uid === record.split(' ')[1]) && leftovers === '0',
   `the run record « ${record} » (mode, owner uid); the machine connector runs as uid « ${connectorUids} »; .tmp left: ${leftovers}`)
+// The published record, watched from before the stop, inside the workbench (its token is never read out).
+const watcher = spawn('docker', ['exec', '-i', `${project}-workbench`, 'node', '-e', WATCHER, '/state/actor/mission-actor.json'], { stdio: ['pipe', 'pipe', 'inherit'] })
+let watched = ''
+watcher.stdout.on('data', (chunk) => { watched += String(chunk) })
+const watchClosed = new Promise((resolve) => { watcher.on('close', resolve); watcher.on('error', resolve) })
+for (let i = 0; i < 100 && !watched.includes('\n'); i += 1) await sleep(100)
 // 2. The owner's turn, queued behind; then the member's message is deleted: its turn stops.
 const next = (await api('POST', `/channels/${room.id}/messages`, owner, { text: '@pcnav sonde-attente-5 et pour moi, rien sur l ordinateur' })).body.message
 // The API's deletion (api.ts: POST …/messages/<id>/delete), which stops the message's turn.
 const deleted = await api('POST', `/channels/${room.id}/messages/${asked?.id}/delete`, operator, {})
-// 3. In what order the record passes from the stopped run to the owner's (pc-run-order): the
-// actor of the published record, read every half second (never its token). The stopped run
-// keeps it until its call ended (its capture, after the connector's wait), and the owner's
-// run publishes only then: the owner's turn starts after the stopped call, never during it.
+// 3. In what order the record passes from the stopped run to the owner's (pc-run-order, judged
+// once the stopped call's wait is over): the stopped run may let go before its tool ended,
+// so the owner's turn may run beside it, but never before the stopped run's record is
+// removed; that record never comes back; and the owner's computer stays stopped all along.
 const recordActor = () => inside('cat /state/actor/mission-actor.json 2>/dev/null | node -e "let t=\'\';process.stdin.on(\'data\',d=>t+=d).on(\'end\',()=>{try{process.stdout.write(String(JSON.parse(t).actor??\'\'))}catch{}})"')
-const seen = []
+const ownerComputer = []
 let ownerTurn
-for (let i = 0; i < 240; i += 1) {
-  const actor = recordActor()
-  const who = actor === operator ? 'member' : actor === owner ? 'owner' : 'none'
-  if (seen.at(-1)?.who === who) seen.at(-1).times += 1
-  else seen.push({ who, times: 1 })
-  if (i % 2 === 0) {
-    const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
-    ownerTurn = messages.find(message => message.id === next?.id)?.turns?.[0]
-    if (ownerTurn !== undefined && !['queued', 'running'].includes(ownerTurn.status)) break
-  }
-  await sleep(500)
+for (let i = 0; i < 120; i += 1) {
+  ownerComputer.push(await machineOf(owner))
+  const messages = (await api('GET', `/channels/${room.id}/messages`, owner)).body.messages ?? []
+  ownerTurn = messages.find(message => message.id === next?.id)?.turns?.[0]
+  if (ownerTurn !== undefined && !['queued', 'running'].includes(ownerTurn.status) && Date.now() - openedAt > 50_000) break
+  await sleep(1000)
 }
-const order = seen.map(step => `${step.who}×${step.times}`).join(' → ')
-const firstOwner = seen.findIndex(step => step.who === 'owner')
-// The member's record held after the deletion answered, then the owner's (a moment of none between
-// or not: the 13th goes straight to the owner's), never back to the member's. An order, not a proof of
-// the token: the 13th serializes its runs too; pc-run-token-binds and pc-run-timeout-bound tell them apart.
-const ordered = deleted.status < 300 && seen[0]?.who === 'member' && seen[0].times >= 2
-  && firstOwner > 0 && seen.slice(firstOwner).every(step => step.who !== 'member') && ownerTurn?.status === 'done'
-check('pc-run-order', opened && ordered,
-  `the member's call opened its page (${opened}), its message deleted (${deleted.status}); the published record after the deletion: ${order}; the owner's turn ${ownerTurn?.status ?? 'absent'}: the owner's run published only once the stopped run, its call ended, had let go`)
+watcher.stdin.end()
+await Promise.race([watchClosed, sleep(10_000)])
 
 // 4. Past the wait: the stopped call tried its capture. Never on the owner's computer.
 await sleep(Math.max(0, 50_000 - (Date.now() - openedAt)))
@@ -133,6 +128,13 @@ const workbench = execFileSync('sh', ['-c', `docker logs --since 3m ${project}-w
 const tokenSeen = /x-mndt-run-token|"token":"[0-9a-f]{48}"/.test(workbench + fakeLog())
 check('pc-run-bound', ownerAfter === 'stopped' && activity.length === 0,
   `after the wait: the owner's computer ${ownerAfter} (stopped expected: the stopped turn's capture was not taken on it), the owner's turn carries ${activity.length} computer action(s)`)
+ownerComputer.push(ownerAfter)
+const seen = stepsOf(watched, operator, owner)
+const faults = orderFaults(seen, { status: ownerTurn?.status, computer: ownerComputer, actions: activity.length })
+if (!opened) faults.unshift('the member\'s call opened no page')
+if (deleted.status >= 300) faults.unshift(`the member's message was not deleted (${deleted.status})`)
+check('pc-run-order', faults.length === 0,
+  `the published record around the stop: ${seen.steps.join(' → ') || 'never read'} (at most ${seen.gap} ms between two reads); the owner's turn ${ownerTurn?.status ?? 'absent'}, their computer read ${ownerComputer.length} times: ${[...new Set(ownerComputer)].join(', ')}${faults.length === 0 ? '' : `; WRONG: ${faults.join('; ')}`}`)
 // An operator log that cannot be read, or is empty, proves nothing: a KO, never an « absent ».
 check('pc-run-token-unseen', operatorRead.trim() !== '' && !tokenSeen,
   `the run's token in the workbench's or the fake model's logs: ${operatorRead.trim() === '' ? 'operator log empty or unreadable' : tokenSeen ? 'FOUND' : 'absent'}`)

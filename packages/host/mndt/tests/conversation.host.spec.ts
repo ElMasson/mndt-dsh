@@ -610,10 +610,10 @@ describe('the connectors of a channel, added and removed one at a time', () => {
   it('is reserved to owners and admins: an operator or a viewer of the channel changes nothing', async () => {
     const b = bench()
     const id = await channel(b, 'lecture', [], [], [admin, viewer, operator])
-    for (const who of [asOperator, asViewer]) {
+    for (const [who, reason] of [[asOperator, 'rights.write'], [asViewer, 'ton rôle permet de lire ici']] as const) {
       const denied = await b.call('POST', `/channels/${id}/connectors`, who, { add: ['qonto'] })
       expect(denied.status).toBe(403)
-      expect((denied.body as { error: string }).error).toContain('rights.write')
+      expect((denied.body as { error: string }).error).toContain(reason)
       expect((await b.call('POST', `/channels/${id}/connectors`, who, { connectors: ['qonto'] })).status).toBe(403)
     }
     // The operator still manages the channel's agents and members (workflows.write).

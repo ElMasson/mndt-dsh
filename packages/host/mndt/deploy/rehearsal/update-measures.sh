@@ -51,12 +51,17 @@ measure_objects() { # <file>
   notes_owner=$(measure_api GET /memory | cut -d' ' -f2-)
   notes_admin=$(measure_api GET /memory '' "$admin" | cut -d' ' -f2-)
   local roles=null; [ -f "$data/roles.json" ] && roles=$(cat "$data/roles.json")
-  jq -n --argjson s "${state:-null}" --argjson no "${notes_owner:-null}" --argjson na "${notes_admin:-null}" --argjson r "$roles" --slurpfile g "$data/grants.json" '
+  # The role table the running workbench reads: in the members service's folder from the version
+  # that brings it (read there by the workbench, mounted read-only), in the state before. The file
+  # a tenant kept in the state is no longer read once moved: measuring it would be green for nothing.
+  local grants
+  grants=$(docker exec $project-workbench sh -c 'cat "${DSH_MNDT_GRANTS_FILE:-/state/grants.json}"' 2>/dev/null) || grants=null
+  jq -n --argjson s "${state:-null}" --argjson no "${notes_owner:-null}" --argjson na "${notes_admin:-null}" --argjson r "$roles" --argjson g0 "${grants:-null}" '
     def keyed($kind; $list): [($list // [])[] | {key: "\($kind):\(.id)", value: .}];
     (keyed("channel"; $s.channels) + keyed("message"; $s.messages) + keyed("card"; $s.approvals)
       + keyed("task"; $s.schedules) + keyed("agent"; $s.agents)
       + keyed("note-owner"; $no.notes) + keyed("note-admin"; $na.notes)
-      + [{key: "grants:file", value: $g[0]}] + (if $r == null then [] else [{key: "roles:file", value: $r}] end)) | from_entries' > "$1"
+      + [{key: "grants:file", value: $g0}] + (if $r == null then [] else [{key: "roles:file", value: $r}] end)) | from_entries' > "$1"
 }
 # Right after the update (B3), before the checks that write: the objects as the update left them.
 measure_snapshot() {
@@ -251,6 +256,11 @@ measure_rollback() {
     } 2>/dev/null | grep -v ' null$' | sort -u
   }
   ids_before=$(served_ids)
+  # A member removed from the page by the new version (the members service): after the way
+  # back, the old version must not let them in again (C on #233, point 4).
+  local gone_member=operateur@datanalysis.re removed_status removed_after copied_back
+  removed_status=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-forwarded-email: $owner" -H 'origin: http://127.0.0.1:18080' \
+    -H 'content-type: application/json' --data "{\"subject\":\"$gone_member\"}" http://127.0.0.1:18080/mndt-api/members/revoke)
   # DEPLOYMENT.md: services stopped (`docker compose stop`, never `down`): every container of the
   # project stopped, none removed.
   docker ps -q --filter "name=^$project-" | xargs -r docker stop >/dev/null 2>&1
@@ -268,6 +278,10 @@ measure_rollback() {
   fields_backup=$(on_disk 'cat "$(ls -t /state/state.json.before-rollback-* | head -1)"' | fourteenth_fields)
   # The backup: there, the owner's, readable by the owner alone (no group nor other bit).
   read -r backup_mode backup_uid <<< "$(on_disk 'stat -c "%a %u" "$(ls -t /state/state.json.before-rollback-* | head -1)"')"
+  # The guide's step for the role table: the current one copied back where the old version reads it.
+  copied_back=1
+  docker run --rm --user 0 --network none -v "$root/data/mndt/datanalysis/members:/m:ro" -v "$data:/state" --entrypoint sh "$new_image" -c \
+    'cp /m/grants.json /state/grants.json && chmod 600 /state/grants.json' 2>/dev/null && copied_back=0
   # Then, as DEPLOYMENT.md says, in its order: the old version's create-tenant.sh (same arguments,
   # its routes as phase A wrote them), up -d on its image, its seed-team.sh.
   tenant_back=1 seed_back=1
@@ -309,6 +323,22 @@ measure_rollback() {
     echo "OK  update-rollback-fourteenth-fields  written by the new version: $askedBefore card(s) with askedFrom, $kindsBefore turn(s) with traceReasoningKinds; all $project containers stopped (running: $stopped); as uid $uid (owner of state.json), count « $dry », --apply « $stripped »; after: $fields_after, the backup $fields_backup (mode $backup_mode, uid $backup_uid), the rest of state.json unchanged ($rest_after); then create-tenant.sh of the old version exit $tenant_back, up -d on $running_after, its seed-team.sh exit $seed_back, agents, channels, skills, tasks and settings unchanged by it ($kept_after); the old image $back, serves the $counted channel(s), message(s), note(s) and card(s) of before ($missing missing), takes a new message ($posted_back), serves the two fields $leaks time(s)"
   else
     echo "KO  update-rollback-fourteenth-fields  written by the new version (askedFrom, traceReasoningKinds): ${fields_before:-unreadable}; containers still running $stopped; uid ${uid:-none} (owner ${owner_uid:-?}); count « ${dry:-not run} », --apply « ${stripped:-not run} »; after: ${fields_after:-unreadable}, the backup ${fields_backup:-absent} (mode ${backup_mode:-?}, uid ${backup_uid:-?}), the rest $rest_before → $rest_after; create-tenant.sh exit $tenant_back, up -d on ${running_after:-nothing}, seed-team.sh exit $seed_back, agents/channels/skills/tasks/settings ${kept_before:-?} → ${kept_after:-?}; the old image $back, $missing of ${counted:-0} object(s) of before missing, a new message $posted_back; the two fields served $leaks time(s)"
+  fi
+  removed_after=$(measure_api GET /channels '' "$gone_member" | cut -d' ' -f1)
+  if [ "$removed_status" = 200 ] && [ "$copied_back" = 0 ] && [ "$removed_after" = 403 ] && [ "$back" = answers ]; then
+    echo "OK  update-rollback-removed-stays-out  $gone_member removed by the new version ($removed_status), the table copied back as the guide says, the old version refuses them ($removed_after)"
+  else
+    echo "KO  update-rollback-removed-stays-out  removal $removed_status, table copied back exit $copied_back, the old version answers them $removed_after (403 expected), old image $back"
+  fi
+  # E: going up again after the way back, the new create-tenant.sh stops on live/grants.json and
+  # says that the connections of people removed meanwhile are not erased, and how to erase them.
+  local up_again up_said
+  up_said=$(MNDT_ROOT=$root bash "$deploy/create-tenant.sh" datanalysis equipe.datanalysis.re --owner $owner \
+    --client-id 00000000-0000-0000-0000-000000000000 --client-secret-file /root/entra_client_secret --no-docker 2>&1 >/dev/null); up_again=$?
+  if [ "$up_again" = 1 ] && grep -q 'are not erased' <<<"$up_said" && grep -q 'remove them again' <<<"$up_said"; then
+    echo "OK  update-up-again-says-unerased  create-tenant.sh of the new version after the way back: exit $up_again, says what to copy and that the removed people's connections are to be erased by removing them again"
+  else
+    echo "KO  update-up-again-says-unerased  exit $up_again: $(tr '\n' ' ' <<<"$up_said" | cut -c1-300)"
   fi
   listed=$(measure_api GET /channels | cut -d' ' -f1)
   posted=$(measure_api POST "/channels/$general/messages" '{"text":"après le retour arrière"}' | cut -d' ' -f1)

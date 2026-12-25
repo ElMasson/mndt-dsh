@@ -73,6 +73,7 @@ import { ALWAYS_SERVERS } from './tool-policy.ts'
 import { dropTraces, hiddenCounts, liveTraceEnd, liveTraceStart, partOf, reasoningKinds, tracesFolder, TurnTrace, writeTrace } from './traces.ts'
 import type { TraceListener, TraceOrigin, TracePart } from './traces.ts'
 import type { ModelPrice, PriceGrid } from './core/index.ts'
+import { ROLES_UNREADABLE } from './members/standing.ts'
 
 /**
  * The output tokens reserved for one model message when a turn has a cost
@@ -146,6 +147,29 @@ export class TurnBudgetReached extends Refusal {
     this.name = 'TurnBudgetReached'
     this.tokens = tokens
   }
+}
+
+/**
+ * A call stopped with its turn, with what it had already used, as reported: no usage
+ * comes back for its last message, never finished, so what its provider may still bill
+ * for it (the input it read, at least) is not in here.
+ */
+export class TurnStopped extends Error {
+  readonly tokens: NonNullable<Mission['tokens']>
+  constructor(tokens: NonNullable<Mission['tokens']>) {
+    super('turn stopped')
+    this.name = 'TurnStopped'
+    this.tokens = tokens
+  }
+}
+
+/**
+ * @param error - what a call threw. @param price - its route's price.
+ * @returns what it had used when it was cut, by its bound or by a stop.
+ */
+function usedWhenCut(error: unknown, price: ModelPrice | undefined): { tokens?: NonNullable<Mission['tokens']>; eur?: number } {
+  if (!(error instanceof TurnBudgetReached || error instanceof TurnStopped) || error.tokens.input + error.tokens.output === 0) return {}
+  return { tokens: error.tokens, ...(price === undefined ? {} : { eur: eurOf(error.tokens, price) }) }
 }
 
 /**
@@ -245,6 +269,13 @@ export interface TurnSchedulerOptions {
   readonly captureDays?: number
   /** The clock (tests). */
   readonly now?: () => Date
+  /**
+   * Whether a person still holds a role in the space (team instances): a turn
+   * whose author no longer does is refused at its start and between its steps.
+   * Absent (a solo workstation): never asked. Undefined: the role table, read again,
+   * cannot say; nothing starts then (a broken file is no departure, but no proof either).
+   */
+  readonly authorHolds?: (subject: string) => Promise<boolean | undefined>
   /**
    * The space's policy of models by role (model-roles.ts, roles.json), read at
    * each turn. Absent: every step keeps its agent's model.
@@ -349,7 +380,15 @@ export class TurnScheduler {
   /** Turns waiting for their servers, before the queue: a stop reaches them too. */
   readonly #waiting = new Map<string, Running>()
   /** Every turn launched and not yet settled, wherever it is (waiting, queued, running). */
-  readonly #launched = new Map<string, { readonly messageId: string; readonly channelId: string; readonly agentId: string }>()
+  readonly #launched = new Map<string, {
+    readonly messageId: string
+    readonly channelId: string
+    readonly agentId: string
+    /** The person whose message asked for it, when a person did: a stop reaches their turns when they leave. */
+    readonly author?: string
+    /** When it was launched (performance.now()): a departure stops only what was launched before its reading. */
+    readonly launchedAt: number
+  }>()
   /**
    * Turns stop() was called for: set by stop() itself, so a turn stopped while
    * waiting or queued never starts, whatever the cause (not only one the state shows).
@@ -391,7 +430,10 @@ export class TurnScheduler {
   launch(message: Message): void {
     const channelId = message.channelId
     for (const turn of message.turns ?? []) {
-      this.#launched.set(turn.id, { messageId: message.id, channelId, agentId: turn.agentId })
+      const author = message.author.kind === 'human' ? message.author.email.toLowerCase() : undefined
+      this.#launched.set(turn.id, {
+        messageId: message.id, channelId, agentId: turn.agentId, launchedAt: performance.now(), ...(author === undefined ? {} : { author }),
+      })
       // The turn waits for its servers BEFORE the queue (it stays queued
       // meanwhile): a slow or broken connector delays its own channel's
       // turns, never the other channels'. A channel's turns keep their order:
@@ -420,28 +462,44 @@ export class TurnScheduler {
 
   /**
    * Stop the turns of a message (it was deleted), of an agent in a channel
-   * (it left) or of an agent everywhere (it was retired): a running one is
-   * aborted, a queued one will not start.
-   * @param filter - the message, the channel and the agent, or the agent alone.
+   * (it left), of an agent everywhere (it was retired) or asked by a person
+   * (they left the space): a running one is aborted, a queued one will not start.
+   * @param filter - the message, the channel and the agent, the agent alone, or the author (only
+   * what was launched before `before`, performance.now(): the role table was read then).
+   * @returns how many turns were not yet settled and are now stopped.
    */
   stop(
     filter:
       | { readonly messageId: string }
       | { readonly channelId: string; readonly agentId: string }
-      | { readonly agentId: string },
-  ): void {
-    const matches = (turn: { readonly messageId: string; readonly channelId: string; readonly agentId: string }): boolean =>
+      | { readonly agentId: string }
+      | { readonly author: string; readonly before?: number },
+  ): number {
+    type Launched = {
+      readonly messageId: string
+      readonly channelId: string
+      readonly agentId: string
+      readonly author?: string
+      readonly launchedAt?: number
+    }
+    const matches = (turn: Launched): boolean =>
       'messageId' in filter
         ? turn.messageId === filter.messageId
-        : 'channelId' in filter
-          ? turn.channelId === filter.channelId && turn.agentId === filter.agentId
-          : turn.agentId === filter.agentId
+        : 'author' in filter
+          ? turn.author !== undefined && turn.author === filter.author.toLowerCase()
+            && (filter.before === undefined || (turn.launchedAt !== undefined && turn.launchedAt < filter.before))
+          : 'channelId' in filter
+            ? turn.channelId === filter.channelId && turn.agentId === filter.agentId
+            : turn.agentId === filter.agentId
     // Marked first, in memory: a waiting or queued turn will not start, even
     // if the state does not show why.
-    for (const [turnId, turn] of this.#launched) if (matches(turn)) this.#stopped.add(turnId)
-    for (const running of [...this.#running.values(), ...this.#waiting.values()]) {
-      if (matches(running)) running.controller.abort()
+    const marked = [...this.#launched].filter(([, turn]) => matches(turn)).map(([turnId]) => turnId)
+    for (const turnId of marked) this.#stopped.add(turnId)
+    for (const [turnId, running] of [...this.#running, ...this.#waiting]) {
+      // A departure reaches a running turn by its launch alone (marked): never by its author alone.
+      if (marked.includes(turnId) || (!('author' in filter) && matches(running))) running.controller.abort()
     }
+    return marked.length
   }
 
   /**
@@ -513,7 +571,10 @@ export class TurnScheduler {
       } catch (error) {
         // A stop is not the worker's failure: the step says the turn was stopped.
         if (stopped(error)) {
-          steps.push({ role: 'worker', agentId: worker.id, verdict: 'skipped', notes: ['tour arrêté'] })
+          steps.push({
+            role: 'worker', agentId: worker.id, verdict: 'skipped', notes: ['tour arrêté'],
+            ...usedWhenCut(error, priceOf(prices, call.played(worker, `w${index + 1}`))),
+          })
           throw error
         }
         // The bound's sentence is the host's; anything else is said by its kind, its words to the log.
@@ -554,7 +615,10 @@ export class TurnScheduler {
       return { output: synthesis.output }
     } catch (error) {
       if (stopped(error)) {
-        steps.push({ role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'] })
+        steps.push({
+          role: 'synthesis', agentId: synthesizer.id, verdict: 'skipped', notes: ['tour arrêté'],
+          ...usedWhenCut(error, priceOf(prices, call.played(synthesizer, 's'))),
+        })
         throw error
       }
       // Refused at the call itself (its route marked since, its fallback over a ceiling), or
@@ -672,12 +736,13 @@ export class TurnScheduler {
             }
           }
         } catch (error) {
+          const price = priceOf(prices, call.played(peer, `h${index}${slot.toLowerCase()}`))
           if (stopped(error)) {
+            other += usedWhenCut(error, price).eur ?? 0
             help = { ...help, state: 'done', skipped: [...help.skipped, { slot, agentId: peer.id, reason: 'tour arrêté', reasonKind: 'cancelled' }], eur: spent() }
             await save()
             throw error
           }
-          const price = priceOf(prices, call.played(peer, `h${index}${slot.toLowerCase()}`))
           if (error instanceof TurnBudgetReached && price !== undefined) other += eurOf(error.tokens, price)
           const failed = turnFailure(error, this.#log, 'a peer\'s advice failed')
           help = { ...help, skipped: [...help.skipped, { slot, agentId: peer.id, reason: failed.reason, reasonKind: failed.kind }] }
@@ -721,8 +786,13 @@ export class TurnScheduler {
         other += read.eur ?? 0
         return parseHelpReading(read.output.text)
       } catch (error) {
-        if (stopped(error)) throw error
         const price = priceOf(prices, call.played(asker, `hr${index}`))
+        if (stopped(error)) {
+          other += usedWhenCut(error, price).eur ?? 0
+          help = { ...help, eur: spent() }
+          await save()
+          throw error
+        }
         if (error instanceof TurnBudgetReached && price !== undefined) other += eurOf(error.tokens, price)
         return { refused: turnFailure(error, this.#log, 'a help reading failed').reason }
       }
@@ -812,7 +882,14 @@ export class TurnScheduler {
           },
         }
       } catch (error) {
-        if (stopped(error)) throw error
+        if (stopped(error)) {
+          // What it used counts for its agent, by its slot as any other call of a member.
+          const slot = /^c[pc]([a-d])$/.exec(suffix)?.[1]?.toUpperCase() as CouncilSlot | undefined
+          const { eur } = usedWhenCut(error, price)
+          skip(who, { refused: 'tour arrêté', ...(eur === undefined ? {} : { eur }) }, slot)
+          await save()
+          throw error
+        }
         const reason = turnFailure(error, this.#log, 'a council call failed').reason
         return error instanceof TurnBudgetReached && price !== undefined
           ? { refused: reason, eur: eurOf(error.tokens, price) }
@@ -1034,6 +1111,7 @@ export class TurnScheduler {
   async #stale(
     messageId: string,
     agentId: string,
+    starting = false,
   ): Promise<{ message?: Message; channel?: Channel; reason?: string }> {
     const { service } = this.#options
     const message = await service.message(messageId)
@@ -1042,6 +1120,15 @@ export class TurnScheduler {
     const channel = await service.channel(message.channelId)
     if (channel === undefined || !channel.agents.includes(agentId)) {
       return { message, reason: 'L’agent a quitté le canal.' }
+    }
+    // Its author left the space (the role table no longer names them): nothing
+    // more starts for them, and a turn of theirs stops at its next step. Roles that
+    // cannot be read: nothing starts, but nothing running is stopped either.
+    const { authorHolds } = this.#options
+    if (message.author.kind === 'human' && authorHolds !== undefined) {
+      const holds = await authorHolds(message.author.email)
+      if (holds === undefined && starting) return { message, reason: ROLES_UNREADABLE }
+      if (holds === false) return { message, reason: 'Son auteur n’a plus accès à cet espace.' }
     }
     return { message, channel }
   }
@@ -1061,6 +1148,15 @@ export class TurnScheduler {
       const eur = sumEur(live)
       const tokens = sumTokens(live)
       return { steps: [...live], ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
+    }
+    // What every call of the turn used, the one a stop cut included: a stopped turn without steps records it.
+    const paidCalls: Pick<TurnStep, 'tokens' | 'eur'>[] = []
+    const stoppedSoFar = (): Partial<Pick<Turn, 'steps' | 'eur' | 'tokens'>> => {
+      if (live !== undefined && live.length > 0) return spentSoFar()
+      const calls = paidCalls as TurnStep[]
+      const eur = sumEur(calls)
+      const tokens = sumTokens(calls)
+      return { ...(eur === undefined ? {} : { eur }), ...(tokens === undefined ? {} : { tokens }) }
     }
     // The routes a step found unreachable and left for their fallback.
     const fell = new Set<string>()
@@ -1139,13 +1235,13 @@ export class TurnScheduler {
         reasonKind: kind,
         finishedAt,
         ...traced,
-        ...spentSoFar(),
+        ...stoppedSoFar(),
         ...refusedSoFar(),
         ...fellSoFar(),
         ...memoryFields(remembered),
       })
     }
-    const before = await this.#stale(messageId, turn.agentId)
+    const before = await this.#stale(messageId, turn.agentId, true)
     if (
       before.reason !== undefined ||
       before.message === undefined ||
@@ -1332,11 +1428,18 @@ export class TurnScheduler {
           signal: controller.signal,
         }).catch(async (error: unknown) => {
           if (error instanceof RouteUnreachable) await service.noteRouteFailure(routeKey(player))
+          const used = usedWhenCut(error, price)
+          paidCalls.push(used)
+          // A check or a correction cut by a stop keeps its line; the other steps write their own.
+          if (error instanceof TurnStopped && live !== undefined && (suffix === 'r' || suffix.startsWith('v'))) {
+            live.push({ role: suffix === 'r' ? 'revision' : 'verifier', agentId: who.id, verdict: 'skipped', notes: ['tour arrêté'], ...used })
+          }
           throw error
         })
         await service.clearRouteUnreachable(routeKey(player))
         const eur = output.tokens === undefined || price === undefined ? undefined : eurOf(output.tokens, price)
         paid.set(who.id, (paid.get(who.id) ?? 0) + (eur ?? 0))
+        paidCalls.push({ ...(output.tokens === undefined ? {} : { tokens: output.tokens }), ...(eur === undefined ? {} : { eur }) })
         return {
           output,
           eur,
@@ -1395,7 +1498,9 @@ export class TurnScheduler {
       const coordination = channel.coordination
       let notice: MessageNotice | undefined
       if (coordination?.mode === 'author-verifier' && coordination.authorId === agent.id) {
-        steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(first.eur === undefined ? {} : { eur: first.eur }) }]
+        // The help it asked counts for it, as on a turn without steps (a coordination lifted while it answered let one in).
+        const authorEur = helpEur === undefined ? first.eur : (first.eur ?? 0) + helpEur
+        steps = [{ role: 'author', agentId: agent.id, ...(first.model === undefined ? {} : { model: first.model }), ...(first.output.tokens === undefined ? {} : { tokens: first.output.tokens }), ...(authorEur === undefined ? {} : { eur: authorEur }) }]
         live = steps
         const verifier = agents.find(candidate =>
           candidate.id === coordination.verifierId && candidate.retiredAt === undefined && channel.agents.includes(candidate.id))
@@ -1492,7 +1597,7 @@ export class TurnScheduler {
             // The author's own ceiling, again, before it pays for a correction.
             const authorRefusal = verdict.kind === 'issues'
               ? ceilingRefusal(agent, prices,
-                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (first.eur ?? 0))
+                spentThisMonth((await service.snapshot()).messages ?? [], agent.id, new Date().toISOString()) + (authorEur ?? 0))
               : undefined
             if (verdict.kind === 'issues' && authorRefusal !== undefined) {
               notice = 'remarks-not-corrected'

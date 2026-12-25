@@ -224,3 +224,16 @@ describe('who may change whose role (members routes)', () => {
     expect(journal).toContain('viewer -> operator: not applied: authority did not answer in time')
   })
 })
+
+describe('where the roles come from (C on #233, point 8)', () => {
+  it('« members » only when the gateway that relays the changes is configured', async () => {
+    const { rolesSource } = await import('../src/gateway.ts')
+    const full = { authority: false, grantsFile: '/run/mndt-members/grants.json', membersService: '1', proxyUserHeader: 'x-forwarded-email', gatewaySecretFile: '/run/secrets/g' }
+    expect(rolesSource(full)).toBe('members')
+    expect(rolesSource({ ...full, gatewaySecretFile: '' })).toBe('file')
+    expect(rolesSource({ ...full, proxyUserHeader: undefined })).toBe('file')
+    expect(rolesSource({ ...full, membersService: undefined })).toBe('file')
+    expect(rolesSource({ ...full, grantsFile: undefined })).toBe('local')
+    expect(rolesSource({ ...full, authority: true })).toBe('authority')
+  })
+})

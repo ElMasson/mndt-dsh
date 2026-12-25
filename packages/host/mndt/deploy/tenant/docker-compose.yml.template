@@ -26,15 +26,48 @@ services:
       # is mounted, not built in, so `docker compose up -d` recreates the gateway
       # only because this value changes when the code does.
       MNDT_GATEWAY_CODE: "__GATEWAY_CODE__"
+      # A role change from the page goes to the members service, signed with
+      # its key (not the workbench's: it never holds it), from this origin only.
+      MEMBERS_URL: "http://members:8090"
+      MEMBERS_KEY_FILE: "/run/secrets/mndt-members"
+      PUBLIC_ORIGIN: "https://__DOMAIN__"
     volumes:
       - __APP__/gateway:/opt/gateway:ro
       - launch:/run/mndt-launch:ro
       - __CONF__/gateway_secret:/run/secrets/mndt-gateway:ro
       - __CONF__/proxy_signature_key:/run/secrets/mndt-proxy-signature:ro
+      - __MEMBERS_KEY__:/run/secrets/mndt-members:ro
     networks:
       front: {}
       ingress:
         aliases: [gateway-ingress]
+    restart: unless-stopped
+
+  # The members service (contrat-membres.md): the only writer of the role table
+  # and of the sign-in list. The proxy's user, its two folders and its key,
+  # nothing else; on the proxy's network only, where the gateway alone calls it.
+  members:
+    image: __IMAGE__
+    command: ["node", "--experimental-strip-types", "/app/packages/host/mndt/src/members/server.ts"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PORT: "8090"
+      NODE_OPTIONS: "--max-old-space-size=256"
+      MEMBERS_GRANTS_FILE: /members/grants.json
+      MEMBERS_LIST_FILE: /signin/authenticated_emails
+      MEMBERS_EMAIL_DOMAINS: "__EMAIL_DOMAINS__"
+      MEMBERS_OWNER: __OWNER__
+      MEMBERS_KEY_FILE: /run/secrets/mndt-members
+    volumes:
+      - __MEMBERS__:/members
+      - __CONF__/signin:/signin
+      - __MEMBERS_KEY__:/run/secrets/mndt-members:ro
+    networks:
+      ingress:
+        aliases: [members]
     restart: unless-stopped
 
   proxy:
@@ -47,9 +80,9 @@ services:
     # OAUTH2_PROXY_SIGNATURE_KEY (sha256:<key>): the proxy signs each request it
     # relays; the value stays in a 0400 file, never in this compose.
     environment:
-      # The fingerprint of oauth2.cfg and of the sign-in list, written by
-      # create-tenant.sh: `up -d` recreates the proxy when either changed (it
-      # reads the configuration once; it also watches the list).
+      # The fingerprint of oauth2.cfg, written by create-tenant.sh: `up -d`
+      # recreates the proxy when it changed (it reads it once). Not the sign-in
+      # list: the proxy watches it, and the members service changes it.
       MNDT_PROXY_CONF: "__PROXY_CONF__"
     env_file:
       - __CONF__/proxy_signature.env
@@ -121,8 +154,13 @@ services:
       DSH_MNDT_HOST: 0.0.0.0
       DSH_MNDT_TOKENS_FILE: /state/tokens.json
       DSH_MNDT_PROXY_USER_HEADER: x-forwarded-email
-      # The tenant's role table, read on every request (create-tenant.sh writes it with the owner).
-      DSH_MNDT_GRANTS_FILE: /state/grants.json
+      # The tenant's role table, read on every request, never written here: the
+      # members service writes it, in a folder this container mounts read-only,
+      # outside /state, /etc and /app (an agent's commands read those).
+      DSH_MNDT_GRANTS_FILE: /run/mndt-members/grants.json
+      DSH_MNDT_MEMBERS_SERVICE: "1"
+      # Who the proxy lets in, read-only: each member's « can sign in ».
+      DSH_MNDT_SIGN_IN_FILE: /run/mndt-signin/authenticated_emails
       # The memory base (memory/base.ts): its host on the memory network, and the
       # application's password alone; the owner's is memory-migrate's, never here.
       MNDT_MEMORY_HOST: memory-db
@@ -159,6 +197,10 @@ services:
       - __CONF__/machines_token:/run/secrets/mndt-machines:ro
       # The memory base's application password, outside /state: the API reads it, no connector does (Landlock).
       - __CONF__/memory_app:/run/secrets/mndt-memory-app:ro
+      # The role table and the sign-in list, read-only: folders, so a file the
+      # members service replaces (a rename) is seen at once.
+      - __MEMBERS__:/run/mndt-members:ro
+      - __CONF__/signin:/run/mndt-signin:ro
       # The vault's reader (mode 600, root), when it exists: this container alone. #__VAULT__
       - __CONF__/vault-reader.env:/run/secrets/mndt-vault-reader:ro #__VAULT__
       - launch:/run/mndt-launch

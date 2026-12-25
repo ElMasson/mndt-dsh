@@ -212,6 +212,21 @@ function machineCall(messages) {
   return { id: 'call_pc_0', type: 'function', function: { name: 'mcp__machine__machine_desktop_open', arguments: JSON.stringify({ url: 'https://example.org/', wait_ms: late ? 75000 : 40000 }) } }
 }
 
+/**
+ * The task probe (departure-checks.sh): « sonde-tache » in the message that mentions the
+ * agent makes it propose one daily task, once; its instructions hold « sonde-attente-120 »,
+ * so a run launched by hand holds its record two minutes.
+ * @param messages - the request's messages.
+ * @returns the propose_schedule call, or undefined.
+ */
+function taskCall(messages) {
+  const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
+  const mention = asked.split('Message qui te mentionne').at(1) ?? ''
+  if (!mention.includes('sonde-tache') || messages.some(message => message.role === 'tool')) return undefined
+  const args = { title: 'Tâche de répétition', instructions: 'Message qui te mentionne : sonde-attente-120', cadence: { every: 'day', at: '03:00' }, eurPerRun: 0.1 }
+  return { id: 'call_task_0', type: 'function', function: { name: 'mcp__approvals__propose_schedule', arguments: JSON.stringify(args) } }
+}
+
 /** @param messages - the request's messages. @param tag - the probe. Logs every tool result, by the tool it answers. */
 function logResults(messages, tag) {
   const names = new Map()
@@ -325,7 +340,7 @@ createServer((req, res) => {
     const qwen = request.model === 'fake-qwen'
     if (qwen) console.log(`fake-llm template ${calls} ${kind} enable_thinking=${JSON.stringify(request.chat_template_kwargs?.enable_thinking ?? null)}`)
     // Only the last call of a probe carries every result: log them there once.
-    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages) ?? machineCall(messages)
+    const call = nextCall(messages, tag) ?? helpCall(messages) ?? memoryCall(messages) ?? machineCall(messages) ?? taskCall(messages)
     if (call === undefined && tag !== '-') logResults(messages, tag)
     if (call === undefined) logMemoryResult(messages)
     // A template that leaks its thought, as the instance's did (27/11): every
