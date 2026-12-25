@@ -56,6 +56,7 @@ case "$1" in
     case "$*" in
       *" node -e "*) exit 0 ;;
       *pc-call.mjs*) body=$(cat)
+        case "$body" in *off-list*) echo '{"error":"the site is not open to the agents","code":"site-closed","status":403}'; exit 1 ;; esac
         case "$body" in *'"fail"'*) echo "RAW-DOCKER-TEXT: OCI runtime exec failed" >&2; exit 1 ;; esac
         printf '{"ok":true,"text":"page lue","host":"10.0.0.9","echo":%s}\\n' "$body"; exit 0 ;;
       *) for last in "$@"; do :; done
@@ -319,6 +320,12 @@ describe('an action on a member\'s computer (/pcs/act)', { timeout: 30_000 }, ()
     expect((read.body.echo as Record<string, unknown>).identity).toBeUndefined()
     // Bounded inside the computer too: past 80 s the call dies there, not only its docker exec client here.
     expect(s.calls()).toContainEqual(['exec', '-i', '-u', '1000:1000', `mndt-pc-${SMARION}`, 'timeout', '-k', '2', '80', 'node', '/app/pc-call.mjs', 'browser'])
+  })
+
+  it('a page its way out refused (a redirect off the owner\'s list) answers 403 site-closed, never a failure of the computer', async () => {
+    const s = await sidecar()
+    const closed = await s.call('POST', '/pcs/act', { identity: 'smarion@datanalysis.re', kind: 'browser', op: 'goto', url: 'https://example.org/off-list' })
+    expect(closed).toMatchObject({ status: 403, body: { code: 'site-closed' } })
   })
 
   it('a command that floods its output is clipped as it is read, and said so', async () => {

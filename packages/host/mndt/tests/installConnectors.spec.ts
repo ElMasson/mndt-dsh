@@ -19,6 +19,7 @@ import yaml from 'js-yaml'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import { startMndtApi } from '../src/api.ts'
+import { CONNECTOR_TOOLS } from './support/connectorTools.ts'
 
 const deploy = join(import.meta.dirname, '..', 'deploy')
 const install = join(deploy, 'tenant', 'install-connectors.sh')
@@ -87,15 +88,15 @@ describe('install-connectors.sh', { timeout: 30_000 }, () => {
     const expected: Record<string, [string, string]> = {
       approvals: ['request_approval,propose_agent,propose_context,propose_schedule,propose_memory,propose_memory_scope,ask_peers,list_pending_approvals,read_approval', 'decide_approval'],
       office365: ['mail_recent,mail_search,calendar_upcoming', ''],
-      qonto: ['list_*,get_*', 'get_attachment,get_statement,list_statements,list_transaction_attachments'],
-      dolibarr: ['get_*,search_*,list_*', 'dolibarr_raw_api'],
-      swing: ['list_*,get_*,search_*', 'get_rehydration_prompt'],
+      qonto: [CONNECTOR_TOOLS.qonto!.reads.join(), 'get_attachment,get_statement,list_statements,list_transaction_attachments'],
+      dolibarr: [CONNECTOR_TOOLS.dolibarr!.reads.join(), 'dolibarr_raw_api'],
+      swing: [CONNECTOR_TOOLS.swing!.reads.join(), 'get_rehydration_prompt'],
     }
     for (const [server, [allow, deny]] of Object.entries(expected)) {
       const script = mounted.get(server)!
       // The env file first, then the lists: a secret file cannot widen them.
       expect(script.indexOf(`. /state/connectors/${server}.env`)).toBeGreaterThan(0)
-      expect(script.indexOf(`export MCP_PROXY_ALLOW=${allow.includes('*') ? `'${allow}'` : allow};`)).toBeGreaterThan(script.indexOf('set +a'))
+      expect(script.indexOf(`export MCP_PROXY_ALLOW=${allow};`)).toBeGreaterThan(script.indexOf('set +a'))
       expect(script).toContain(`export MCP_PROXY_DENY=${deny === '' ? "''" : deny};`)
       // Under Landlock (render-connectors.py): the launcher's grants, then the proxy and the server.
       expect(script).toContain('exec "$L" "$@" -- /usr/local/bin/node /opt/mndt-tools/mcp-proxy.mjs ')

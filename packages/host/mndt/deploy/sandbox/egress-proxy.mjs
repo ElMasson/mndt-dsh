@@ -1,9 +1,16 @@
 #!/usr/bin/env node
 /**
  * The only way out of a member's computer (« Mon ordinateur », 26/11): an HTTP
- * proxy on its internal network that reaches the public web, and nothing else.
+ * proxy on its internal network that reaches the sites the owner named, and
+ * nothing else.
  *
- * - HTTP and HTTPS only: CONNECT to port 443, a plain request to port 80.
+ * - HTTPS only: CONNECT to port 443. A plain HTTP request is refused.
+ * - Only a site of EGRESS_SITES_FILE, the owner's list, read at each connection:
+ *   « exemple.fr » is that host, « *.exemple.fr » that domain and its subdomains.
+ *   No list, no way out. Checked before the name is resolved, so an unlisted name
+ *   never leaves, not even as a DNS question; and at every connection, so a
+ *   redirect, a script or a frame gets no further than the address asked for.
+ *   The host reads the same list before the page is asked (src/machine-sites.ts).
  * - The proxy resolves the name itself and refuses when any address is not a
  *   public one (private, loopback, link-local and 169.254.169.254, shared,
  *   reserved, multicast, documentation, IPv4-mapped or NAT64 forms of those),
@@ -13,16 +20,16 @@
  *   answers a public address then a private one (DNS rebinding) cannot pass.
  * - A refusal answers 403 with one line; it never says more of the network.
  * - Bounded: EGRESS_MAX_CONNECTIONS connections at once (256), an upstream that
- *   does not answer within 10 s is dropped, a tunnel or a request idle for
- *   EGRESS_IDLE_SECONDS (300) is closed. The computer's own proxy headers
- *   (proxy-authorization, proxy-connection) are never relayed upstream.
+ *   does not answer within 10 s is dropped, a tunnel idle for EGRESS_IDLE_SECONDS
+ *   (300) is closed.
  * - It refuses to start without EGRESS_DENY, or with an item that is neither an
  *   address nor a range: the instance's own addresses must be named (the
  *   compose names them), never forgotten, and a typo never opens one.
  *
- *   EGRESS_PORT=3128 EGRESS_DENY=51.159.161.149 node egress-proxy.mjs
+ *   EGRESS_PORT=3128 EGRESS_DENY=51.159.161.149 EGRESS_SITES_FILE=sites.txt node egress-proxy.mjs
  */
-import { createServer, request as httpRequest } from 'node:http'
+import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { connect, isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { fileURLToPath } from 'node:url'
@@ -30,13 +37,14 @@ import { fileURLToPath } from 'node:url'
 const CONNECT_TIMEOUT_MS = 10_000
 const IDLE_MS = Number(process.env.EGRESS_IDLE_SECONDS ?? 300) * 1000
 const MAX_CONNECTIONS = Number(process.env.EGRESS_MAX_CONNECTIONS ?? 256)
-/** Headers meant for this proxy or this hop: never sent upstream. */
-const HOP_HEADERS = ['proxy-authorization', 'proxy-connection', 'proxy-authenticate', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade']
+/** An entry of the owner's list: as src/machine-sites.ts reads it. */
+const SITE = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/
 
 const V4_DENIED = [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
   ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
   ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+  ['168.63.129.16', 32], // a cloud provider's own metadata, on a public address (Azure)
 ]
 
 /** @param ip - a dotted IPv4. @returns it as a number. */
@@ -118,18 +126,19 @@ export function isPublicAddress(ip, denied = []) {
   // ::/96: ::, ::1 and the deprecated IPv4-compatible ::a.b.c.d, all refused.
   if (groups.slice(0, 6).every(group => group === 0)) return false
   if (a === 0x2002) return false // 2002::/16, 6to4: an IPv4 inside, refused whole
-  if (a === 0x2001 && b === 0x0000) return false // 2001::/32, Teredo: an obfuscated IPv4 inside
+  if (a === 0x2001 && b < 0x0200) return false // 2001::/23, protocol assignments, Teredo (2001::/32) among them
   if (a === 0x0100 && groups.slice(1, 4).every(group => group === 0)) return false // 100::/64, discard
   if (a === 0x64 && b === 0xff9b && groups[2] === 1) return false // 64:ff9b:1::/48, local-use NAT64
   if ((a & 0xfe00) === 0xfc00) return false // fc00::/7, unique local
   if ((a & 0xffc0) === 0xfe80) return false // fe80::/10, link-local
   if ((a & 0xff00) === 0xff00) return false // multicast
   if (a === 0x2001 && b === 0x0db8) return false // documentation
+  if (a === 0x3fff && b < 0x1000) return false // 3fff::/20, documentation
   const embedded = `${groups[6] >> 8}.${groups[6] & 255}.${groups[7] >> 8}.${groups[7] & 255}`
   // ::ffff:a.b.c.d (mapped) and 64:ff9b::a.b.c.d (NAT64): the IPv4 inside decides.
   if (groups.slice(0, 5).every(group => group === 0) && groups[5] === 0xffff) return isPublicAddress(embedded, denied)
   if (a === 0x64 && b === 0xff9b && groups.slice(2, 6).every(group => group === 0)) return isPublicAddress(embedded, denied)
-  return true
+  return (a & 0xe000) === 0x2000 // 2000::/3 is all the public space there is: the rest is reserved
 }
 
 /**
@@ -145,52 +154,42 @@ export async function publicTarget(host, denied = []) {
   return addresses[0].address
 }
 
-/**
- * @param headers - a plain request's headers, from the computer.
- * @param host - the target's host.
- * @returns what is sent upstream: its headers without this proxy's or this hop's.
- */
-export function forwardedHeaders(headers, host) {
-  const forwarded = { ...headers, host }
-  for (const name of HOP_HEADERS) delete forwarded[name]
-  return forwarded
+/** @param text - the owner's list. @returns its entries; a line that is not one opens nothing. */
+export function parseSites(text) {
+  return text.split(/\r?\n/).map(line => line.replace(/#.*$/, '').trim()).filter(line => line.length <= 253 && SITE.test(line))
+}
+
+/** @param host - a host name. @param sites - the entries. @returns whether one of them names it. */
+export function siteListed(host, sites) {
+  const name = host.toLowerCase()
+  return sites.some(site => (site.startsWith('*.') ? name === site.slice(2) || name.endsWith(site.slice(1)) : name === site))
+}
+
+/** @param file - the owner's list. @returns its entries, none when it does not read. */
+function readSites(file) {
+  try { return parseSites(readFileSync(file, 'utf8')) } catch { return [] }
 }
 
 /**
  * @param denied - the instance's own addresses.
+ * @param sites - gives the owner's list, at each connection. Absent: nothing is open.
  * @returns the proxy server (not yet listening).
  */
-export function egressProxy(denied = []) {
-  const refuse = (socketOrResponse, isSocket) => {
-    if (isSocket) {
-      socketOrResponse.end('HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nonly the public web is reachable\n')
-    } else {
-      socketOrResponse.writeHead(403, { 'content-type': 'text/plain' })
-      socketOrResponse.end('only the public web is reachable\n')
-    }
-  }
-  const server = createServer(async (req, res) => {
-    // A plain HTTP request, absolute form: port 80 only.
-    let url
-    try { url = new URL(req.url ?? '') } catch { return refuse(res, false) }
-    if (url.protocol !== 'http:' || (url.port !== '' && url.port !== '80')) return refuse(res, false)
-    const address = await publicTarget(url.hostname, denied)
-    if (address === undefined) return refuse(res, false)
-    const headers = forwardedHeaders(req.headers, url.host)
-    const upstream = httpRequest({ host: address, port: 80, method: req.method, path: url.pathname + url.search, headers, timeout: CONNECT_TIMEOUT_MS }, (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answer.headers)
-      answer.pipe(res)
-    })
-    upstream.on('timeout', () => { upstream.destroy(new Error('upstream timeout')) })
-    upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end() })
-    req.socket.setTimeout(IDLE_MS, () => { upstream.destroy(); req.socket.destroy() })
-    req.pipe(upstream)
+export function egressProxy(denied = [], sites = () => []) {
+  const server = createServer((_req, res) => {
+    // A plain HTTP request: never relayed.
+    res.writeHead(403, { 'content-type': 'text/plain' })
+    res.end('only the sites the owner named are reachable, over https\n')
   })
+  const refuse = (socket) => {
+    socket.end('HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nonly the sites the owner named are reachable, over https\n')
+  }
   server.on('connect', async (req, socket, head) => {
     const [host, port] = String(req.url ?? '').split(/:(?=\d+$)/)
-    if (port !== '443' || host === undefined || host === '') return refuse(socket, true)
+    // Before anything is resolved.
+    if (port !== '443' || host === undefined || !siteListed(host, sites())) return refuse(socket)
     const address = await publicTarget(host, denied)
-    if (address === undefined) return refuse(socket, true)
+    if (address === undefined) return refuse(socket)
     const upstream = connect(443, address, () => {
       clearTimeout(connecting)
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
@@ -223,5 +222,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.stderr.write('egress-proxy: EGRESS_DENY is empty: name the instance\'s own addresses; refusing to start\n')
     process.exit(2)
   }
-  egressProxy(denied).listen(Number(process.env.EGRESS_PORT ?? 3128), '0.0.0.0')
+  egressProxy(denied, () => readSites(process.env.EGRESS_SITES_FILE ?? '')).listen(Number(process.env.EGRESS_PORT ?? 3128), '0.0.0.0')
 }

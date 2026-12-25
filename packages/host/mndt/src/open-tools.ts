@@ -46,7 +46,10 @@ function patternsOf(value: unknown): readonly string[] | undefined {
 /**
  * @param folder - the connectors' descriptors.
  * @returns by server, the tools it opens. A server absent here opens none: no
- * descriptor, one that does not read, or one without a list.
+ * descriptor, one that does not read, or one without a list. A server has one
+ * descriptor, named after it (mount-connector.sh): a file that names another
+ * server opens nothing and closes the server it names, whatever the order they
+ * are read in and whether or not the other one reads.
  */
 export function openTools(folder: string): OpenTools {
   const open = new Map<string, ServerTools>([...HOST_LISTS].map(([server, allow]) => [server, { allow, deny: [] }]))
@@ -56,18 +59,17 @@ export function openTools(folder: string): OpenTools {
   } catch {
     return open
   }
-  const met = new Set<string>()
+  const closed = new Set<string>()
   for (const name of names) {
     try {
       const { serverName, allow, deny } = JSON.parse(readFileSync(join(folder, name), 'utf8')) as Record<string, unknown>
-      const server = typeof serverName === 'string' && serverName !== '' ? serverName : name.slice(0, -'.json'.length)
+      const file = name.slice(0, -'.json'.length)
+      const server = typeof serverName === 'string' && serverName !== '' ? serverName : file
       if (HOST_LISTS.has(server) || !isServerName(server)) continue
-      // Two descriptors for one server: neither is trusted.
-      if (met.has(server)) {
-        open.delete(server)
+      if (server !== file) {
+        closed.add(server)
         continue
       }
-      met.add(server)
       const named = patternsOf(allow)
       const denied = deny === undefined ? [] : patternsOf(deny)
       if (named === undefined || named.length === 0 || denied === undefined) continue
@@ -78,6 +80,7 @@ export function openTools(folder: string): OpenTools {
       // A descriptor that does not read opens nothing.
     }
   }
+  for (const server of closed) open.delete(server)
   return open
 }
 

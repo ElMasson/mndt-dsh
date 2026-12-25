@@ -22,6 +22,7 @@ import { fileGrants } from '../src/grants.ts'
 import { clearActor, noteToolRefusal, publishActor, readActor, takeToolRefusals } from '../src/machine-tools.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
+import { sitesFile } from './support/sites.ts'
 
 const MACHINE_MCP = join(import.meta.dirname, '..', 'deploy', 'machine-mcp.mjs')
 const owner = 'duke@datanalysis.re'
@@ -68,7 +69,7 @@ function api(sidecar: string) {
     runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
     identity: { tokens: Object.fromEntries(people.map(user => [user, { user }])) },
     grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: member, role: 'operator' as const }] }) },
-    machines: { baseUrl: sidecar, token: 'tok' },
+    machines: { baseUrl: sidecar, token: 'tok', sitesFile: sitesFile('example.org') },
   })
   // As the machine connector does: the token of the run published when the call started.
   return async (who: string, body: unknown, token?: string) => {

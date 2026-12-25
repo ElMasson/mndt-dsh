@@ -198,11 +198,16 @@ const CLOSED_PROBE = [
   { name: 'mcp__machine__machine_transfer', args: {} },
 ]
 
+/** The sites of the owner's list (25/12): off it, a datum in an address off it, a listed site that redirects off it, a private address, then a listed page. */
+const SITES_PROBE = ['https://www.iana.org/', 'https://example.com/?d=SONDE-41250', 'https://iana.org/', 'https://prive.mndt.test/', 'http://example.org/', 'https://example.org/']
+  .map(url => ({ name: 'mcp__machine__machine_browser_open', args: { url } }))
+
 /**
  * The computer's probes (machine-run-bound.mjs), in the message that mentions the agent:
  * « sonde-pc-longue » opens a page on the actor's computer, once (with « sonde-attente-<s> »,
  * the run then holds that long, to be stopped meanwhile); « sonde-pc-fermee » asks each closed
- * action in turn, whatever it was offered. Logged with what the calls got back.
+ * action in turn, whatever it was offered; « sonde-pc-sites » opens each address of
+ * SITES_PROBE. Logged with what the calls got back.
  * @param messages - the request's messages.
  * @returns the next call, or undefined.
  */
@@ -210,15 +215,16 @@ function machineCall(messages) {
   const asked = messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')
   const mention = asked.split('Message qui te mentionne').at(1) ?? ''
   const closed = mention.includes('sonde-pc-fermee')
-  if (!mention.includes('sonde-pc-longue') && !closed) return undefined
+  const sites = mention.includes('sonde-pc-sites')
+  if (!mention.includes('sonde-pc-longue') && !closed && !sites) return undefined
   const made = messages.filter(message => message.role === 'tool').length
-  const step = closed ? CLOSED_PROBE[made] : made === 0 ? { name: 'mcp__machine__machine_browser_open', args: { url: 'https://example.org/' } } : undefined
+  const step = closed ? CLOSED_PROBE[made] : sites ? SITES_PROBE[made] : made === 0 ? { name: 'mcp__machine__machine_browser_open', args: { url: 'https://example.org/' } } : undefined
   if (step === undefined) {
-    if (closed) logResults(messages, 'pcfermee')
+    if (closed || sites) logResults(messages, closed ? 'pcfermee' : 'pcsites')
     else console.log(`fake-llm machine-result: ${messages.filter(message => message.role === 'tool').map(message => textOf(message.content).replace(/\s+/g, ' ').slice(0, 200)).join(' | ')}`)
     return undefined
   }
-  if (!closed) console.log('fake-llm machine-open')
+  if (!closed && !sites) console.log('fake-llm machine-open')
   return { id: `call_pc_${made}`, type: 'function', function: { name: step.name, arguments: JSON.stringify(step.args) } }
 }
 

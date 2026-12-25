@@ -18,6 +18,7 @@ import { clearActor, publishActor, readActor } from '../src/machine-tools.ts'
 import { TaskScheduler } from '../src/task-runs.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import type { TurnEngine, TurnInput, TurnOutput } from '../src/turns.ts'
+import { sitesFile } from './support/sites.ts'
 
 const owner = 'duke@datanalysis.re'
 const actor = 'smarion@datanalysis.re'
@@ -72,7 +73,7 @@ async function bench(operations: readonly Record<string, unknown>[], blocked = f
     service, turns, runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
     identity: { tokens: Object.fromEntries(people.map(user => [user, { user }])) },
     grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: actor, role: 'operator' }, { subject: viewer, role: 'viewer' }] }) },
-    machines: { baseUrl: await sidecar(), token: 'tok' },
+    machines: { baseUrl: await sidecar(), token: 'tok', sitesFile: sitesFile('*.example.org') },
     capturesDir: capturesFolder(dataDir),
   })
   const call = (method: string, path: string, who: string, body?: unknown) =>

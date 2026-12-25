@@ -278,7 +278,11 @@ export function scopeToolPolicy(host: PolicyHostLike, rootSessionId: string, pol
     }
     return false
   }
-  const stopGuard = host.tools.guard(execution => (inLineage(execution.agent) ? toolRefusal(execution.name, policy) : undefined))
+  // A call that names no agent cannot be told from the run's own: refused while a run is on.
+  const stopGuard = host.tools.guard((execution) => {
+    if (execution.agent === undefined) return ACTION_CLOSED
+    return inLineage(execution.agent) ? toolRefusal(execution.name, policy) : undefined
+  })
   // A child is announced before its first step: hide there what it may not call.
   // A throw here fails the child's creation, so the run fails closed.
   const stopCreated = host.on('agent/created', ({ agent }) => {

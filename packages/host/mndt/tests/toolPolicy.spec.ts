@@ -166,12 +166,13 @@ describe('the policy follows the session lineage of a run, not the agent it is s
     }
     // A child refused before it was announced is refused all the same.
     expect(refused('bash', agentOf('child_3', 'trn_1'))).toBeDefined()
-    // Another person's run, and a call with no agent: untouched.
+    // Another person's run: untouched. A call that names no agent: refused, even a tool the run has.
     const other = agentOf('trn_2')
     announce(other)
     expect(other.ctx.tools.allow).toBeUndefined()
     expect(refused('bash', other)).toBeUndefined()
-    expect(refused('bash')).toBeUndefined()
+    expect(refused('bash')).toBe(ACTION_CLOSED)
+    expect(refused('mcp__qonto__list_transactions')).toBe(ACTION_CLOSED)
     stop()
     expect(guards.size).toBe(0)
     expect(refused('bash', root)).toBeUndefined()

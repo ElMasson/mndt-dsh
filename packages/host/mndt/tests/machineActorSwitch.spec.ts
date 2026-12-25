@@ -22,6 +22,7 @@ import { MemoryStore, WorkbenchService } from '../src/core/index.ts'
 import { startMndtApi } from '../src/api.ts'
 import { clearActor, publishActor, readActor } from '../src/machine-tools.ts'
 import { takeMachineActivity } from '../src/machine-activity.ts'
+import { sitesFile } from './support/sites.ts'
 
 const MACHINE_MCP = join(import.meta.dirname, '..', 'deploy', 'machine-mcp.mjs')
 const APPROVALS_MCP = join(import.meta.dirname, '..', 'deploy', 'connectors', 'approvals-mcp.mjs')
@@ -73,7 +74,7 @@ async function product(machines: string): Promise<string> {
     runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
     identity: { proxyUserHeader: 'x-forwarded-email', gatewaySecret: SECRET },
     grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }, { subject: member, role: 'operator' as const }] }) },
-    machines: { baseUrl: machines, token: 'tok' },
+    machines: { baseUrl: machines, token: 'tok', sitesFile: sitesFile('www.datanalysis.re') },
     port: 0,
   })
   servers.push(server)

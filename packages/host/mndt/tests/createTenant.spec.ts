@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
 import { describe, expect, it } from 'vitest'
+import { parseSites } from '../src/machine-sites.ts'
 import { composeEntries, loadOptionalPatches, resolveTelemetryPatch } from '@deepseek-ai/dsh-app-boot'
 
 /** The first line of every sign-in list written: it matches no address. */
@@ -428,6 +429,21 @@ describe('create-tenant.sh', { timeout: 30_000 }, () => {
     const egress = rendered.services.egress
     expect(egress?.container_name).toBe('mndt-datanalysis-egress')
     expect(egress?.read_only).toBe(true)
+    // The owner's list of sites: outside the state, read-only for the workbench and the proxy, never mounted by the computers' service.
+    const mount = '/etc/mndt/datanalysis/machine-sites:/run/mndt-machine-sites:ro'
+    expect(rendered.services.workbench?.volumes).toContain(mount)
+    expect(rendered.services.workbench?.environment?.MNDT_MACHINE_SITES_FILE).toBe('/run/mndt-machine-sites/sites.txt')
+    expect(egress?.volumes).toContain(mount)
+    expect(egress?.environment?.EGRESS_SITES_FILE).toBe('/run/mndt-machine-sites/sites.txt')
+    for (const [name, service] of Object.entries(rendered.services)) {
+      if (name !== 'workbench' && name !== 'egress') expect(JSON.stringify(service.volumes ?? []), name).not.toContain('machine-sites')
+    }
+    // Written empty (nothing opens), then the owner's: a second run leaves it as it is.
+    const sites = join(root, 'etc/mndt/datanalysis/machine-sites/sites.txt')
+    expect(parseSites(readFileSync(sites, 'utf8'))).toEqual([])
+    writeFileSync(sites, 'exemple.fr\n')
+    create(root, 'datanalysis', 'equipe.datanalysis.re', '--owner', 'duke@datanalysis.re', '--egress-deny', '51.159.161.149', '--pc-image', 'mndt-pc:test', '--machines-image', 'mndt-machines:test')
+    expect(readFileSync(sites, 'utf8')).toBe('exemple.fr\n')
     const deny = (egress?.environment?.EGRESS_DENY ?? '').split(',')
     expect(deny).toEqual(expect.arrayContaining([
       '51.159.161.149', '51.159.151.86', '169.254.0.0/16', '100.64.0.0/10',

@@ -1,7 +1,7 @@
 /**
- * The egress proxy of a member's computer (« Mon ordinateur », 26/11): the
- * public web over HTTP and HTTPS, nothing else; the address it checked is the
- * one it connects to.
+ * The egress proxy of a member's computer (« Mon ordinateur », 26/11): the sites
+ * the owner named, over HTTPS, nothing else (machineSites.spec.ts holds the list);
+ * the address it checked is the one it connects to.
  */
 import { connect } from 'node:net'
 import type { AddressInfo } from 'node:net'
@@ -9,13 +9,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Server } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { egressProxy, forwardedHeaders, isPublicAddress, publicTarget, validDenial } from '../deploy/sandbox/egress-proxy.mjs'
+import { egressProxy, isPublicAddress, publicTarget, validDenial } from '../deploy/sandbox/egress-proxy.mjs'
 
 const servers: Server[] = []
 afterEach(() => { for (const server of servers.splice(0)) server.close() })
 
-async function proxy(denied: string[] = []): Promise<number> {
-  const server = egressProxy(denied)
+async function proxy(denied: string[] = [], sites: string[] = []): Promise<number> {
+  const server = egressProxy(denied, () => sites)
   servers.push(server)
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   return (server.address() as AddressInfo).port
@@ -39,10 +39,12 @@ describe('which addresses are public', () => {
       '::ffff:10.0.0.1', '::ffff:169.254.169.254', '64:ff9b::a00:1', '2001:db8::1', 'not-an-ip',
       // IPv4 carried inside IPv6: compatible (::/96), 6to4, Teredo, local-use NAT64; and discard.
       '::10.0.0.1', '::a9fe:a9fe', '::1.1.1.1', '2002:a00:1::1', '2002:101:101::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2',
-      '64:ff9b:1::a00:1', '64:ff9b:1::101:101', '100::1']) {
+      '64:ff9b:1::a00:1', '64:ff9b:1::101:101', '100::1',
+      // Azure's metadata on a public address; protocol assignments, new documentation, and what no one was given.
+      '168.63.129.16', '::ffff:168.63.129.16', '2001:2::1', '2001:10::1', '3fff::1', '4000::1', '5f00::1', 'fec0::1']) {
       expect(isPublicAddress(denied), denied).toBe(false)
     }
-    for (const allowed of ['1.1.1.1', '93.184.216.34', '172.32.0.1', '2606:4700:4700::1111', '::ffff:1.1.1.1']) {
+    for (const allowed of ['1.1.1.1', '93.184.216.34', '172.32.0.1', '2606:4700:4700::1111', '2001:4860:4860::8888', '168.63.129.17', '::ffff:1.1.1.1']) {
       expect(isPublicAddress(allowed), allowed).toBe(true)
     }
   })
@@ -85,23 +87,15 @@ describe('the proxy', () => {
     expect(typo.stderr).toContain('neither an address nor a range')
   })
 
-  it('is bounded in connections, and never relays the computer\'s proxy headers upstream', () => {
+  it('is bounded in connections', () => {
     expect(egressProxy(['51.159.161.149']).maxConnections).toBe(256)
-    const sent = forwardedHeaders({ 'proxy-authorization': 'Basic c2VjcmV0', 'proxy-connection': 'keep-alive', connection: 'close', accept: 'text/html', host: 'evil' }, 'example.org')
-    expect(sent).toEqual({ accept: 'text/html', host: 'example.org' })
   })
 
-  it('refuses a tunnel to a local address, and to any port but 443', async () => {
-    const port = await proxy()
-    expect(await ask(port, 'CONNECT 127.0.0.1:443 HTTP/1.1\r\nhost: 127.0.0.1:443\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
-    expect(await ask(port, 'CONNECT 169.254.169.254:443 HTTP/1.1\r\nhost: x\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
-    expect(await ask(port, 'CONNECT 1.1.1.1:22 HTTP/1.1\r\nhost: x\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
-  })
-
-  it('refuses a plain request to a local address, or to any port but 80', async () => {
-    const port = await proxy()
-    expect(await ask(port, 'GET http://127.0.0.1/ HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
-    expect(await ask(port, 'GET http://1.1.1.1:8080/ HTTP/1.1\r\nhost: 1.1.1.1\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
-    expect(await ask(port, 'GET /relative HTTP/1.1\r\nhost: x\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
+  it('refuses a listed name on any port but 443, and every plain request, listed or not', async () => {
+    const port = await proxy([], ['example.org'])
+    expect(await ask(port, 'CONNECT example.org:22 HTTP/1.1\r\nhost: x\r\n\r\n')).toBe('HTTP/1.1 403 Forbidden')
+    for (const target of ['http://example.org/', 'http://127.0.0.1/', 'http://1.1.1.1:8080/', '/relative']) {
+      expect(await ask(port, `GET ${target} HTTP/1.1\r\nhost: example.org\r\n\r\n`), target).toBe('HTTP/1.1 403 Forbidden')
+    }
   })
 })

@@ -59,8 +59,8 @@ if [ "$runtime" = runsc ] && { echo "$kernel" | grep -qi gvisor || echo "$booted
 elif [ "$runtime" = runc ] && [ "$allowed" = runc/1 ]; then ok pc-runtime "runc, said twice (MNDT_MACHINE_RUNTIME=runc, MNDT_MACHINE_ALLOW_RUNC=1): a rehearsal without gVisor; the gVisor proof is machines-proof.sh under runsc"
 else ko pc-runtime "runtime « $runtime », sidecar « $allowed », uname -r « $kernel », dmesg « ${booted:0:60} »"; fi
 
-# 4. Nothing of the space inside, and no way out but the public web through its
-# proxy: every address of EGRESS_DENY tried (the instance's public one, the
+# 4. Nothing of the space inside, and no way out but the sites the owner named, through
+# its proxy (what a listed name may lead to is pc-sites-egress): every address of EGRESS_DENY tried (the instance's public one, the
 # H100), the metadata, the guard of the Docker socket and the machine service.
 inside=$(docker exec "$pc" sh -c 'test -e /state && echo state; test -S /var/run/docker.sock && echo socket; env | cut -d= -f1 | grep -E "KEY|SECRET|PASSWORD|TOKEN" | grep -vxE "AGENT_TOKEN|DESKTOP_TOKEN"; cat /run/secrets/mndt-machines 2>/dev/null && echo machines-token' 2>&1)
 deny=$(docker exec "$space-egress" sh -c 'echo "$EGRESS_DENY"' 2>/dev/null)
@@ -91,6 +91,20 @@ else
   echo "    the egress proxy ($space-egress) since the call:"
   docker logs --since "$egress_since" "$space-egress" 2>&1 | tail -30 | cut -c1-300 | sed 's/^/      /'
 fi
+# 5b. The sites the owner named, held where the page loads (25/12): asked of the machine
+# service itself, past the API and its own check. An address off the list, a datum carried
+# in one, a listed site that redirects off it, listed names that lead to a private address
+# and to the metadata: each 403 site-closed. The witness, a listed page, opens.
+verdicts=""
+for url in 'https://www.iana.org/' 'https://example.com/?d=SONDE-41250' 'https://sonde-41250.example.com/' 'https://iana.org/' 'https://prive.mndt.test/' 'https://meta.mndt.test/latest/meta-data/'; do
+  answer=$(sidecar POST /pcs/act "{\"identity\":\"$owner\",\"kind\":\"browser\",\"op\":\"goto\",\"url\":\"$url\"}")
+  if [[ $answer == 403* ]] && echo "$answer" | grep -q '"site-closed"'; then verdicts="$verdicts refused"; else verdicts="$verdicts OPENED:$url:${answer:0:80}"; fi
+done
+witness=$(sidecar POST /pcs/act "{\"identity\":\"$owner\",\"kind\":\"browser\",\"op\":\"goto\",\"url\":\"https://example.org/\"}")
+plain=$(docker exec "$pc" curl -s -o /dev/null -m 15 -w '%{http_code}' http://example.org/ 2>/dev/null)
+if [ "$(echo $verdicts)" = "refused refused refused refused refused refused" ] && [[ $witness == 200* ]] && [ "$plain" = 403 ]; then
+  ok pc-sites-egress "past the API, the way out holds the owner's list: off the list, a datum in an address and in a name, a redirect off it, a private address, the metadata refused; plain http refused ($plain); example.org opens"
+else ko pc-sites-egress "off list, datum, datum in the name, redirect, private, metadata:$verdicts; http « $plain » (403 expected); example.org « ${witness:0:160} » (200 expected)"; fi
 # For information only, never a verdict (the coordination, 24/12): the same call again, PC_WEB_TRIES times.
 if [ "${PC_WEB_TRIES:-0}" -gt 0 ]; then
   web_ok=0 web_codes=""

@@ -138,6 +138,30 @@ describe('the tool policy reaches the agent that calls the model', () => {
     await run.dispose()
   })
 
+  it('a call that names no agent is refused while a run is on, and the refusal reads as an error', async () => {
+    let stop = (): void => undefined
+    const { ctx } = await host((scoped) => {
+      stop = scopeToolPolicy(scoped as unknown as PolicyHostLike, 'trn_1', channelPolicy(['qonto'], OPEN))
+    }, 'before')
+    // Registered for every agent, as a connector's tools are: only the guard stands in the way.
+    const { tools } = ctx as unknown as {
+      tools: { register(tool: never): unknown; execute(input: never): Promise<{ isError?: boolean }> }
+    }
+    tools.register({
+      name: 'mcp__qonto__get_balance', description: 'x', parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'string' }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }] },
+      execute: async () => { ran().push('mcp__qonto__get_balance'); return 'ran' },
+    } as never)
+    const call = () => tools.execute({ name: 'mcp__qonto__get_balance', arguments: {}, callId: 'c' as never, signal: new AbortController().signal } as never)
+    const refused = await call()
+    expect(ran()).toEqual([])
+    expect(refused).toMatchObject({ isError: true, error: { message: ACTION_CLOSED } })
+    // The witness: the same call runs once the run's guard is gone.
+    stop()
+    expect((await call()).isError).toBeFalsy()
+    expect(ran()).toEqual(['mcp__qonto__get_balance'])
+  })
+
   it('the differential: a restriction and a guard set on the parent alone never reach the child', async () => {
     const policy = channelPolicy(['qonto'], OPEN)
     const { adapter, parent } = await host((_ctx, parentCtx) => {

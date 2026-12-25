@@ -931,10 +931,48 @@ Les personnes retirées pendant que l'ancienne version tournait perdent l'accès
 
 **Règle.** L'hôte refuse, au point où l'appel passe, tout outil qu'aucune liste ne nomme. Cela vaut pour un tour, une tâche, une mission, une automatisation, une aide entre agents et un conseil. L'agent lit une seule phrase, « Je ne peux pas faire cette action depuis mndt pour le moment. ». Aucun réglage du serveur ne rouvre une action : il faut changer le code.
 
-- **Ordinateur des agents** : ouvrir une page, la lire, la capturer, la fermer. Le clic, la saisie, le terminal et le bureau sont refusés par l'API (403 `machine-action-closed`), même avec un ancien descripteur `machine_*`. Un nouvel espace ne donne plus l'ordinateur à @assistant.
+- **Ordinateur des agents** : ouvrir une page d'un site nommé par le propriétaire (plus bas), la lire, la capturer, la fermer. Le clic, la saisie, le terminal et le bureau sont refusés par l'API (403 `machine-action-closed`), même avec un ancien descripteur `machine_*`. Un nouvel espace ne donne plus l'ordinateur à @assistant.
 - **Missions et automatisations** : les outils de lecture du catalogue (`read`), les faits et les cartes. Jamais l'ordinateur, jamais un connecteur monté à la main, même avec `--allow`.
 - **Tâche dans une lane** : les connecteurs de son agent, sans l'ordinateur.
 - **Connecteur sans `--allow`** : aucun outil ouvert. Le journal le dit au démarrage et `GET /connectors` le porte (`closed`).
+
+- **Un outil par son nom** : le catalogue nomme chaque outil de Qonto, Dolibarr et Swing, sans `list_*` ni `get_*`. Un outil ajouté par une version future reste fermé tant que personne ne l'a lu et nommé. Qonto est un service distant, sans version figée : ces noms sont la seule protection.
+- **Un seul fichier par serveur**, à son nom (`qonto.json`). Un fichier qui annonce un autre serveur n'ouvre rien, et ferme celui qu'il annonce.
+
+**Les descripteurs déjà montés gardent leurs anciennes listes** (`list_*`) jusqu'à leur remontage. Après `create-tenant.sh`, depuis le dossier `deploy` de la nouvelle version :
+
+```bash
+D=/data/mndt/datanalysis/live; A=/opt/mndt/datanalysis
+for c in qonto dolibarr swing; do
+  [ -f "$D/connectors/$c.json" ] || continue
+  MNDT_HOME=$D MNDT_FRONT=$A RENDER_SCRIPT=$A/gateway/render-connectors.py CONNECTOR_CATALOG=$A/gateway/catalog.json \
+    bash mount-connector.sh "$c" --preset --no-restart
+done
+docker compose -f $A/docker-compose.yml restart workbench
+```
+
+Cette vérification ne doit ensuite rien rendre :
+
+```bash
+jq -r 'select(any((.allow // [])[], (.read // [])[]; endswith("*"))) | input_filename' /data/mndt/datanalysis/live/connectors/*.json
+```
+
+### Les sites que l'Ordinateur des agents peut ouvrir
+
+La liste est vide à l'installation : rien ne s'ouvre, et l'agent le dit. Le propriétaire de l'instance la tient sur le serveur, dans `/etc/mndt/<slug>/machine-sites/sites.txt`. `create-tenant.sh` crée ce fichier une fois, puis n'y touche plus. Aucun écran ni aucun agent ne peut le modifier : l'espace de travail et `egress` le montent en lecture seule.
+
+```
+exemple.fr        # ce site exactement ; www.exemple.fr est un autre site
+*.client.re       # client.re et tous ses sous-domaines
+```
+
+- Une ligne par site, en minuscules, sans `https://`, chemin ni port. Une ligne mal écrite n'ouvre rien. Un changement vaut dès la page suivante, sans redémarrage.
+- **Deux contrôles** : l'API avant de demander la page, puis `egress` à chaque connexion, avant de résoudre le nom. Une redirection, un script ou un cadre vers un site hors liste n'aboutit donc pas. Le `http` simple est refusé partout.
+- **Conséquence à connaître** : les images, polices et scripts d'une page venant d'un autre domaine ne se chargent pas, sauf si ce domaine est listé. La page peut s'afficher sans mise en forme.
+- **Ce que la liste ne protège pas** : un site listé reçoit ce que l'agent met dans l'adresse. Ne pas lister un site où n'importe qui peut lire ou publier (hébergeur de pages, raccourcisseur, réseau social, formulaire public), ni un suffixe partagé comme `*.github.io`.
+- Chaque ouverture part d'un navigateur vide, sans cookie ni session de la page précédente. Ce n'est jamais celui du bureau de la personne.
+
+Le navigateur vide et la phrase claire après une redirection refusée demandent de reconstruire les images `mndt-pc` et `mndt-machines` (`build-machines.sh`). Le refus lui-même est dans `egress` et n'en dépend pas.
 
 **Relevé avant installation**, en lecture seule. Il n'affiche ni commande, ni environnement, ni clé :
 

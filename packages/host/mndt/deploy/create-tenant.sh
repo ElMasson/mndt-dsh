@@ -431,6 +431,19 @@ install_file "$here/machine-mcp.mjs" "$root$data/tools/machine-mcp.mjs" || exit 
 # The egress proxy's code, mounted read-only by its container (fingerprinted above).
 mkdir -p "$root$app/egress"
 install_file "$here/sandbox/egress-proxy.mjs" "$root$app/egress/egress-proxy.mjs" || exit 1
+# The sites the agents' computer may open: the owner's file, written here once,
+# empty, then never touched. Mounted read-only by the workbench and the egress proxy.
+mkdir -p "$root$conf/machine-sites"; chmod 755 "$root$conf/machine-sites"
+sites="$root$conf/machine-sites/sites.txt"
+if [ ! -e "$sites" ] && [ ! -L "$sites" ]; then
+  cat > "$sites" <<'SITES' || exit 1
+# Sites que l'Ordinateur des agents peut ouvrir. Vide : aucun.
+# Une ligne par site, en minuscules, sans https:// ni chemin :
+#   exemple.fr      ce site exactement (www.exemple.fr est un autre site)
+#   *.exemple.fr    exemple.fr et tous ses sous-domaines
+SITES
+fi
+chmod 644 "$sites"
 # The members' folders: each handed to its computer's uid by the sidecar.
 chmod 711 "$root$data/users"
 mkdir -p "$root$data/home/profiles/web"

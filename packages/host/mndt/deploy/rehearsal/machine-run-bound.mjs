@@ -9,7 +9,9 @@
  * person's turn runs (pc-run-token-binds). (6) What the agents' computer no longer does
  * for an agent (lot 1a, 25/12): a click, a text typed, the desktop, a command, and a tool
  * nobody serves, asked by the model in a turn, then asked of the API by the connector
- * itself, past the tool list (pc-closed-actions).
+ * itself, past the tool list (pc-closed-actions). (7) The sites the owner named: in a
+ * member's turn, an address off the list, a datum carried in one, a redirect off it, a
+ * private address and plain http are refused in the host's words; a listed page opens (pc-sites).
  * pc-run-timeout-bound is gone with the desktop: no action an agent has lasts past the
  * engine's 60 s per tool call (a page opens or fails in 25 s). A call left in flight past
  * its run stays covered by machineActorSwitch.spec.ts.
@@ -242,6 +244,20 @@ inside('rm -f /tmp/probe-actor.json')
 check('pc-closed-actions', inTurn && unknownRefused && liveRecord && refusedDirect() === CLOSED.length,
   `asked by the model: ${CLOSED.map(tool => `${tool} « ${(results.get(tool) ?? 'no result').slice(0, 70)} »`).join(', ')}; a tool nobody serves « ${unknown.slice(0, 70)} »; `
     + `asked of the API by the connector on the running turn's record (${liveRecord}): ${refusedDirect()} of ${CLOSED.length} refused in the host's words`)
+
+// 7. The sites the owner named (machines-rehearsal.sh writes the list): the six addresses of
+// fake-llm's SITES_PROBE, asked by the model in a member's turn, in that order.
+const OFF = 'pas dans la liste des sites ouverts aux agents'
+const EXPECTED = [['off the list', OFF], ['a datum in an address', OFF], ['a redirect off the list', OFF], ['a private address', OFF], ['plain http', 'il faut une adresse https']]
+await api('POST', `/channels/${room.id}/messages`, operator, { text: '@pcnav sonde-pc-sites' })
+const visited = () => [...fakeLog().matchAll(/TOOL-RESULT pcsites mcp__machine__machine_browser_open: ([^\n]*)/g)].map(m => m[1])
+for (let i = 0; i < 180 && visited().length < EXPECTED.length + 1; i += 1) await sleep(1000)
+const visits = visited()
+const wrong = EXPECTED.flatMap(([name, sentence], index) => ((visits[index] ?? '').includes(sentence) ? [] : [`${name} « ${(visits[index] ?? 'no result').slice(0, 90)} »`]))
+const listed = visits[EXPECTED.length] ?? 'no result'
+const listedOpened = listed !== 'no result' && !/^Error|refus|pas dans la liste|the call failed/i.test(listed)
+check('pc-sites', wrong.length === 0 && listedOpened,
+  `${EXPECTED.length - wrong.length} of ${EXPECTED.length} refused in the host's words${wrong.length === 0 ? '' : ` (not: ${wrong.join(', ')})`}; example.org « ${listed.slice(0, 90)} »`)
 
 // After installation: the connector copies the workbench runs are this image's (create-tenant.sh ran).
 const copies = (operatorLog()

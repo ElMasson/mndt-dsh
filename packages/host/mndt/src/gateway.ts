@@ -562,7 +562,7 @@ export class WorkbenchGateway extends TypertRemoteService {
         schedulerAt: () => this.#schedulerAt,
         ...(process.env.MNDT_MACHINES_URL === undefined || machinesToken === undefined
           ? {}
-          : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken } }),
+          : { machines: { baseUrl: process.env.MNDT_MACHINES_URL, token: machinesToken, sitesFile: process.env.MNDT_MACHINE_SITES_FILE } }),
         ...(this.rolesFrom === 'authority' && baseUrl !== undefined && token !== undefined
           ? { authority: { baseUrl, token } }
           : { rolesFrom: this.rolesFrom === 'file' || this.rolesFrom === 'members' ? this.rolesFrom : 'local' as const }),

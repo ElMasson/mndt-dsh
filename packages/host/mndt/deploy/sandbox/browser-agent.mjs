@@ -17,6 +17,9 @@ const PROXY = process.env.HTTPS_PROXY ?? process.env.https_proxy ?? ''
 let browser = null
 let page = null
 
+/** A page the way out of this computer refused: its site is not one the owner opened. */
+class SiteClosed extends Error {}
+
 /** @returns the live page, launching Chromium on first use. */
 async function currentPage() {
   if (page !== null && !page.isClosed()) return page
@@ -28,6 +31,20 @@ async function currentPage() {
     ...(PROXY === '' ? {} : { proxy: { server: PROXY } }),
   })
   page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  return page
+}
+
+/**
+ * On a member's computer (a proxy is named), each address opens in a context of
+ * its own, empty: no cookie, no storage, no worker of the page before. It is never
+ * the desktop's browser, whose profile is in the member's files.
+ * @returns a blank page in a new, empty context.
+ */
+async function emptyPage() {
+  await currentPage()
+  for (const context of browser.contexts()) await context.close()
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block', acceptDownloads: false })
+  page = await context.newPage()
   return page
 }
 
@@ -53,13 +70,24 @@ async function run(body) {
     return { ok: true, closed: true }
   }
   if (op === 'status') return { ok: true, url: page?.url() ?? '', closed: page === null }
-  const target = await currentPage()
   if (op === 'goto') {
     const url = String(body.url ?? '').trim()
     if (!/^https?:\/\//.test(url)) throw new Error('url must start with http:// or https://')
-    await target.goto(url, { waitUntil: 'domcontentloaded', timeout: 25_000 })
-    return { ok: true, url: target.url(), title: await target.title() }
+    const opened = PROXY === '' ? await currentPage() : await emptyPage()
+    try {
+      await opened.goto(url, { waitUntil: 'domcontentloaded', timeout: 25_000 })
+      // Plain http answers the proxy's own refusal as if it were the page.
+      if (PROXY !== '' && !opened.url().startsWith('https://')) throw new SiteClosed('the page left https')
+    } catch (error) {
+      // The proxy refuses the connection (403 to CONNECT): the address itself, or where it redirected.
+      const closed = error instanceof SiteClosed || (PROXY !== '' && String(error).includes('ERR_TUNNEL_CONNECTION_FAILED'))
+      if (!closed) throw error
+      await opened.goto('about:blank').catch(() => undefined)
+      throw new SiteClosed('the site is not open to the agents')
+    }
+    return { ok: true, url: opened.url(), title: await opened.title() }
   }
+  const target = await currentPage()
   if (op === 'click') {
     await locatorOf(target, body.selector).first().click({ timeout: 15_000 })
     await target.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined)
@@ -113,7 +141,8 @@ const server = createServer((req, res) => {
       } catch (error) {
         // Its own words go to stderr; the caller reads one sentence.
         process.stderr.write(`browser-agent: an action failed: ${error instanceof Error ? error.message : String(error)}\n`)
-        reply(400, { error: 'the action failed' })
+        if (error instanceof SiteClosed) reply(403, { error: 'the site is not open to the agents', code: 'site-closed' })
+        else reply(400, { error: 'the action failed' })
       }
     })()
   })

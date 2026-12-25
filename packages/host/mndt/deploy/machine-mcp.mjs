@@ -291,7 +291,7 @@ const terminalTool = {
 const tools = [
   {
     name: 'machine_browser_open',
-    description: 'Ouvre une adresse dans le navigateur ephemeres de la personne et rend la capture.',
+    description: 'Ouvre une adresse https dans le navigateur ephemere de la personne et rend la capture. Seuls les sites que le proprietaire de cet espace a nommes peuvent etre ouverts.',
     inputSchema: {
       type: 'object',
       properties: { url: { type: 'string', description: 'adresse complete, https://...' } },

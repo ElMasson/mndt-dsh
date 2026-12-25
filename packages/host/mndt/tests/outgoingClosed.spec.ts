@@ -27,6 +27,7 @@ import type { ToolPolicy } from '../src/tool-policy.ts'
 import { ToolsReadiness } from '../src/tools-ready.ts'
 import { TurnScheduler } from '../src/turns.ts'
 import { CONNECTOR_TOOLS } from './support/connectorTools.ts'
+import { sitesFile } from './support/sites.ts'
 
 const SENTENCE = 'Je ne peux pas faire cette action depuis mndt pour le moment.'
 const deploy = join(import.meta.dirname, '..', 'deploy')
@@ -313,6 +314,34 @@ describe('the connectors, by their lists', () => {
     }
   })
 
+  it('the catalog opens tools by their exact names: one a later version adds stays closed', () => {
+    for (const [server, entry] of Object.entries(catalog)) {
+      if (server.startsWith('_')) continue
+      for (const list of ['allow', 'read', 'deny']) expect(((entry[list] ?? []) as string[]).filter(name => name.includes('*')), `${server} ${list}`).toEqual([])
+    }
+    const every = channelPolicy(['qonto', 'dolibarr', 'swing'], openTools(mounted()))
+    for (const tool of ['mcp__qonto__get_new_thing', 'mcp__qonto__list_and_pay', 'mcp__dolibarr__search_and_replace', 'mcp__swing__get_and_close']) {
+      expect(toolRefusal(tool, every), tool).toBe(ACTION_CLOSED)
+    }
+  })
+
+  it('two files for one server open nothing, in either order, the first one readable or not', () => {
+    const broken = '{"serverName": "crm2", "allow": ["read"]'
+    const other = JSON.stringify({ serverName: 'crm2', allow: ['read', 'delete_record'] })
+    // The server's own file does not read, and another file, read before or after, claims it.
+    for (const claims of ['aaa', 'zzz']) {
+      const folder = mounted()
+      writeFileSync(join(folder, 'crm2.json'), broken)
+      writeFileSync(join(folder, `${claims}.json`), other)
+      const open = openTools(folder)
+      expect([open.has('crm2'), open.has(claims)], claims).toEqual([false, false])
+      expect(closedConnectors(folder)).toEqual(expect.arrayContaining(['crm2', claims]))
+      // Both read: closed as well.
+      writeFileSync(join(folder, 'crm2.json'), other)
+      expect(openTools(folder).has('crm2'), claims).toBe(false)
+    }
+  })
+
   it('no list, an empty one, « * », a list that is not one, two descriptors for one server, a broken file: nothing is open', () => {
     const folder = mounted({ vide: { allow: [] }, joker: { allow: ['*'] }, nombre: { allow: [1] }, texte: { allow: 'list_*' }, deny: { allow: ['a_*'], deny: 'a_b' }, double: { serverName: 'jumeau', allow: ['x'] }, jumeau: { allow: ['x'] } })
     writeFileSync(join(folder, 'casse.json'), '{')
@@ -374,7 +403,7 @@ describe('the computer: the API refuses what can act, whoever asks', () => {
       const api = createMndtApi({
         service: new WorkbenchService({ store: new MemoryStore() }), runner: { run: async () => ({ title: 't', markdown: 'm', sources: [] }) },
         identity: { tokens: { owner: { user: owner } } }, grants: { grants: async () => ({ ok: true, grants: [{ subject: owner, role: 'owner' }] }) },
-        machines: { baseUrl: 'http://sidecar.test', token: 'tok' },
+        machines: { baseUrl: 'http://sidecar.test', token: 'tok', sitesFile: sitesFile('example.org') },
       })
       await publishActor(owner, 'turn-1')
       const token = (await readActor())?.token ?? ''
